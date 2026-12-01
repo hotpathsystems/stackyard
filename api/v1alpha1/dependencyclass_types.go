@@ -30,22 +30,25 @@ type PostgresClassSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	ConnectionLimit int32 `json:"connectionLimit,omitempty"`
-	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="duration must be positive"
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1ms')",message="duration must be at least 1ms"
 	// +optional
 	StatementTimeout *metav1.Duration `json:"statementTimeout,omitempty"`
-	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="duration must be positive"
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1ms')",message="duration must be at least 1ms"
 	// +optional
 	LockTimeout *metav1.Duration `json:"lockTimeout,omitempty"`
-	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="duration must be positive"
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1ms')",message="duration must be at least 1ms"
 	// +optional
 	IdleInTransactionSessionTimeout *metav1.Duration `json:"idleInTransactionSessionTimeout,omitempty"`
 	// PoolerServiceName adds a second DSN to the binding.
 	// +optional
 	PoolerServiceName string `json:"poolerServiceName,omitempty"`
-	// ReserveConnections is admission headroom on the cluster.
+	// ReserveConnections is admission headroom on the cluster, on top of
+	// PostgreSQL's superuser_reserved_connections. It must cover everything that
+	// connects outside stackyard's roles: the operator, replication, poolers and
+	// monitoring. Defaults to 10.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
-	ReserveConnections int32 `json:"reserveConnections,omitempty"`
+	ReserveConnections *int32 `json:"reserveConnections,omitempty"`
 }
 
 // ExternalClassSpec points at a pre-existing Secret holding the connection details.
@@ -54,6 +57,29 @@ type ExternalClassSpec struct {
 	SecretName string `json:"secretName"`
 	// +kubebuilder:validation:MinLength=1
 	SecretNamespace string `json:"secretNamespace"`
+	// Egress lists the destinations Environment pods may reach. The default-deny
+	// NetworkPolicy in every environment namespace otherwise blocks the
+	// external endpoint.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	Egress []ExternalEgress `json:"egress,omitempty"`
+}
+
+// ExternalEgress allows TCP egress to one CIDR on the listed ports.
+type ExternalEgress struct {
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self)",message="must be a CIDR"
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self).prefixLength() > 0",message="must not be a /0 (everything)"
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self).ip().family() != 4 || !(cidr(self).containsCIDR('169.254.0.0/16') || cidr('169.254.0.0/16').containsCIDR(self))",message="must not overlap link-local 169.254.0.0/16 (cloud metadata)"
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self).ip().family() != 6 || !(cidr(self).containsCIDR('fe80::/10') || cidr('fe80::/10').containsCIDR(self))",message="must not overlap link-local fe80::/10"
+	CIDR string `json:"cidr"`
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Minimum=1
+	// +kubebuilder:validation:items:Maximum=65535
+	// +listType=set
+	Ports []int32 `json:"ports"`
 }
 
 // +kubebuilder:object:root=true

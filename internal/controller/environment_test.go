@@ -261,10 +261,23 @@ func fixture(t *testing.T, commit string, mutate func(*v1.System, *v1.Environmen
 
 func reconcileOnce(t *testing.T, r *EnvironmentReconciler, env *v1.Environment) (*v1.Environment, reconcile.Result, error) {
 	t.Helper()
-	res, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
-	var got v1.Environment
-	if gerr := k8s.Get(t.Context(), client.ObjectKeyFromObject(env), &got); gerr != nil && !apierrors.IsNotFound(gerr) {
-		t.Fatal(gerr)
+	var (
+		res reconcile.Result
+		err error
+		got v1.Environment
+	)
+	// A just-created RoleBinding may not be visible to the authorizer yet; the
+	// reconciler reports that as RBACPropagating and expects a retry.
+	for range 50 {
+		res, err = r.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
+		got = v1.Environment{}
+		if gerr := k8s.Get(t.Context(), client.ObjectKeyFromObject(env), &got); gerr != nil && !apierrors.IsNotFound(gerr) {
+			t.Fatal(gerr)
+		}
+		if c := meta.FindStatusCondition(got.Status.Conditions, CondDeployed); c == nil || c.Reason != "RBACPropagating" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	return &got, res, err
 }
@@ -463,10 +476,10 @@ func TestStatusReasons(t *testing.T) {
 	}{
 		{"untrusted", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Trust = v1.TrustUntrusted },
 			CondResolved, metav1.ConditionFalse, "UntrustedNotSupported", terminal},
-		{"system with dependencies", commitGood, func(s *v1.System, _ *v1.Environment) {
+		{"system with dependencies but no provider", commitGood, func(s *v1.System, _ *v1.Environment) {
 			ensureClass(t, "pg-stub", v1.DependencyTypePostgres)
 			s.Spec.Dependencies = []v1.SystemDependency{{Name: "postgres", Type: v1.DependencyTypePostgres, DefaultClass: "pg-stub", AllowedClasses: []string{"pg-stub"}}}
-		}, CondDependenciesReady, metav1.ConditionFalse, "NotImplemented", terminal},
+		}, CondDependenciesReady, metav1.ConditionFalse, "DependencyFailed", requeue},
 		{"unpinned without github client", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Components = nil },
 			CondResolved, metav1.ConditionFalse, "ResolveFailed", retry},
 		{"missing system", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.SystemName = "nope" },
@@ -504,7 +517,7 @@ func TestStatusReasons(t *testing.T) {
 			if got.Status.Namespace != "" {
 				t.Errorf("namespace %q created for a non-deployable environment", got.Status.Namespace)
 			}
-			if tc.cond != CondDeployed && got.Status.DesiredRevision != "" {
+			if tc.cond == CondResolved && got.Status.DesiredRevision != "" {
 				t.Errorf("desiredRevision = %q, want none", got.Status.DesiredRevision)
 			}
 		})
@@ -656,8 +669,15 @@ func TestImpersonationIsConfined(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := []client.PatchOption{client.FieldOwner("test"), client.ForceOwnership}
-	if err := c.Patch(t.Context(), cm(got.Status.Namespace), client.Apply, opts...); err != nil {
-		t.Errorf("own namespace: %v", err)
+	// The RoleBinding was created moments ago: the authorizer may not have seen it yet.
+	var perr error
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if perr = c.Patch(t.Context(), cm(got.Status.Namespace), client.Apply, opts...); !apierrors.IsForbidden(perr) {
+			break
+		}
+	}
+	if perr != nil {
+		t.Errorf("own namespace: %v", perr)
 	}
 	if err := c.Patch(t.Context(), cm(env.Namespace), client.Apply, opts...); !apierrors.IsForbidden(err) {
 		t.Errorf("foreign namespace err = %v, want Forbidden", err)

@@ -1,0 +1,17 @@
+apiVersion: stackyard.dev/v1alpha1
+kind: System
+metadata:
+  name: shop-pg
+spec:
+  components:
+    - name: checkout-api
+      repo: stackyard-examples/shop-pg
+      chartPath: charts/checkout-api
+      image: registry.k8s.io/e2e-test-images/agnhost
+      defaultRef: main
+      needs: [postgres]
+  dependencies:
+    - name: postgres
+      type: postgres
+      defaultClass: pg-logical
+      allowedClasses: [pg-logical]

@@ -4,6 +4,7 @@ Each directory is one "repo" for the e2e suite (`test/e2e/fakegithub` serves
 `examples/<name>/` as the root of `stackyard-examples/<name>` at any commit):
 
 - `shop/` has three charts (`frontend`, `checkout-api`, `worker`), a `System` and an `Environment`.
+- `shop-pg/` has one chart whose pods read the postgres binding Secret (`stackyard.bindings.postgres`), a `System`, an `Environment` and the `DependencyClass` `pg-logical`. It needs the CloudNativePG cluster `hack/e2e/cnpg-cluster.yaml` (`hack/e2e-setup.sh` installs both) and the admin Role in `config/rbac/examples/`.
 - `bad/` has a chart that renders a ClusterRole; stackyard must refuse it (`Deployed=False/RenderRejected`).
 
 All workloads run [agnhost](https://github.com/kubernetes/kubernetes/tree/master/test/images/agnhost)

@@ -100,9 +100,10 @@ func (a *Applier) apply(ctx context.Context, c client.Client, obj runtime.Object
 }
 
 // EnsureNamespace creates or converges the workload namespace and its
-// guardrails, and returns the namespace name. It fails with
+// guardrails, and returns the namespace name. egress is what the environment's
+// dependencies need reachable (allow-dependencies). It fails with
 // ErrNamespaceConflict if the namespace exists without this environment's UID label.
-func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment) (string, error) {
+func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egress []networkingv1.NetworkPolicyEgressRule) (string, error) {
 	ns := NamespaceName(env.UID, env.Name)
 	var reader client.Reader = a.Client
 	if a.Reader != nil {
@@ -168,6 +169,16 @@ func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment) (str
 					}},
 					Ports: dnsPorts,
 				}},
+			},
+		},
+		// Always applied, so removing the last dependency empties it (it allows nothing when egress is empty).
+		&networkingv1.NetworkPolicy{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+			ObjectMeta: meta("allow-dependencies"),
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: allPods,
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+				Egress:      egress,
 			},
 		},
 		&corev1.ResourceQuota{

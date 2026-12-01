@@ -42,3 +42,38 @@ metadata:
 spec:
   policyName: stackyard-manager-scope
   validationActions: [Deny]
+---
+# The manager has no Secret permissions of its own; an admin Role in a CNPG
+# cluster's namespace (config/rbac/examples) lets it manage the generated role
+# password Secrets there. That Role cannot name them in advance, so this policy
+# does: the manager may only create, update or delete Secrets called
+# sy-<12 hex>-password, whatever namespaces it was granted.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-manager-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: manager-only
+      expression: "request.userInfo.username == 'system:serviceaccount:stackyard-system:stackyard-manager'"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: "variables.target.metadata.name.matches('^sy-[0-9a-f]{12}-password$')"
+      message: "the stackyard manager may only modify Secrets named sy-<12 hex>-password"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-manager-secrets
+spec:
+  policyName: stackyard-manager-secrets
+  validationActions: [Deny]

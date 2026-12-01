@@ -503,6 +503,30 @@ func TestManagerScopePolicy(t *testing.T) {
 	if err := mgrC.Delete(ctx, victim); !denied(err) {
 		t.Errorf("deleting a non-sy namespace: err = %v, want denied", err)
 	}
+	// Secrets: only the generated role password Secrets, wherever the manager has been granted access.
+	waitFor(t, "policy to deny an arbitrary Secret", func() bool {
+		err := mgrC.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "app-credentials", Namespace: "default"}})
+		return denied(err)
+	})
+	pw := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "sy-0123456789ab-password", Namespace: "default"}}
+	if err := mgrC.Create(ctx, pw); err != nil {
+		t.Errorf("a role password Secret must be allowed: %v", err)
+	}
+	if err := mgrC.Delete(ctx, pw); err != nil {
+		t.Errorf("deleting a role password Secret must be allowed: %v", err)
+	}
+	for _, name := range []string{"sy-0123456789ab-passwor", "sy-0123456789abc-password", "sy-0123456789zz-password", "shared-pg-superuser"} {
+		if err := mgrC.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}); !denied(err) {
+			t.Errorf("Secret %q: err = %v, want denied", name, err)
+		}
+	}
+	victim2 := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "someone-elses", Namespace: "default"}}
+	if err := k8s.Create(ctx, victim2); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgrC.Delete(ctx, victim2); !denied(err) {
+		t.Errorf("deleting an arbitrary Secret: err = %v, want denied", err)
+	}
 	// Other identities are not matched by the policy.
 	if err := k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "admin-ok-"}}); err != nil {
 		t.Errorf("non-manager user must be unaffected: %v", err)

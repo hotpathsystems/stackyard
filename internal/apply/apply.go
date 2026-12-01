@@ -2,12 +2,17 @@ package apply
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -148,4 +153,56 @@ func unionRefs(a, b []v1.InventoryRef) []v1.InventoryRef {
 		}
 	}
 	return out
+}
+
+// ApplyBindings writes the binding Secrets (name -> data) into ns as the
+// environment's apply ServiceAccount, so the manager itself needs no Secret
+// access in workload namespaces. They are not part of the inventory: chart
+// pruning never touches them, and they go with the namespace.
+func (a *Applier) ApplyBindings(ctx context.Context, env *v1.Environment, ns string, bindings map[string]map[string][]byte) error {
+	c, err := a.ImpersonatedClient(env, ns)
+	if err != nil {
+		return err
+	}
+	for name, data := range bindings {
+		s := &corev1.Secret{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{
+				LabelEnvUID: string(env.UID), "app.kubernetes.io/managed-by": "stackyard",
+			}, Annotations: map[string]string{AnnotationSourceHash: DataHash(data)}},
+			Type: corev1.SecretTypeOpaque,
+			Data: data,
+		}
+		if err := a.apply(ctx, c, s); err != nil {
+			return fmt.Errorf("apply binding Secret %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// AnnotationSourceHash on a binding Secret is a hash of its data, so that a
+// changed source (a rotated external Secret) is visible without reading the
+// values. Pods that already read the Secret are not restarted: they pick the
+// change up when they next start, or when the chart reloads it.
+const AnnotationSourceHash = "stackyard.dev/source-hash"
+
+// DataHash is a stable hash of a Secret's data.
+func DataHash(data map[string][]byte) string {
+	h := sha256.New()
+	for _, k := range slices.Sorted(maps.Keys(data)) {
+		fmt.Fprintf(h, "%d:%s=%d:", len(k), k, len(data[k]))
+		h.Write(data[k])
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// DeleteBinding deletes a binding Secret of env, as the environment's
+// apply ServiceAccount. A missing Secret or namespace is success.
+func (a *Applier) DeleteBinding(ctx context.Context, env *v1.Environment, ns, name string) error {
+	c, err := a.ImpersonatedClient(env, ns)
+	if err != nil {
+		return err
+	}
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
+	return client.IgnoreNotFound(c.Delete(ctx, s))
 }

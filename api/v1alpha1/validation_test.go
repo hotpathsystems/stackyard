@@ -106,15 +106,35 @@ func TestDependencyClass(t *testing.T) {
 		{"neither set", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres}, "exactly one"},
 		{"both set", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: pg, External: ext}, "exactly one"},
 		{"type mismatch", v1.DependencyClassSpec{Type: v1.DependencyTypeExternal, Postgres: pg}, "exactly one"},
-		{"zero statementTimeout", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n", StatementTimeout: &metav1.Duration{}}}, "duration must be positive"},
+		{"zero statementTimeout", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n", StatementTimeout: &metav1.Duration{}}}, "at least 1ms"},
 		{"positive timeouts ok", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n", StatementTimeout: &metav1.Duration{Duration: time.Second}, LockTimeout: &metav1.Duration{Duration: time.Second}, IdleInTransactionSessionTimeout: &metav1.Duration{Duration: time.Second}}}, ""},
 		{"bad type", v1.DependencyClassSpec{Type: "mysql", Postgres: pg}, "Unsupported value"},
+		{"external egress ok", v1.DependencyClassSpec{Type: v1.DependencyTypeExternal, External: &v1.ExternalClassSpec{SecretName: "s", SecretNamespace: "n",
+			Egress: []v1.ExternalEgress{{CIDR: "10.0.0.0/8", Ports: []int32{5432}}, {CIDR: "2001:db8::/32", Ports: []int32{5432, 6432}}}}}, ""},
+		{"external egress bad cidr", v1.DependencyClassSpec{Type: v1.DependencyTypeExternal, External: &v1.ExternalClassSpec{SecretName: "s", SecretNamespace: "n",
+			Egress: []v1.ExternalEgress{{CIDR: "db.example.com", Ports: []int32{5432}}}}}, "must be a CIDR"},
+		{"external egress /0", extEgress("0.0.0.0/0", 5432), "/0"},
+		{"external egress ipv6 /0", extEgress("::/0", 5432), "/0"},
+		{"external egress link-local", extEgress("169.254.169.254/32", 80), "link-local"},
+		{"external egress containing link-local", extEgress("169.0.0.0/8", 80), "link-local"},
+		{"external egress ipv6 link-local", extEgress("fe80::/64", 80), "link-local"},
+		{"external egress port 0", extEgress("10.0.0.0/8", 0), "greater than or equal to 1"},
+		{"external egress port too big", extEgress("10.0.0.0/8", 65536), "less than or equal to 65535"},
+		{"negative statementTimeout", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n", StatementTimeout: &metav1.Duration{Duration: -time.Second}}}, "at least 1ms"},
+		{"1ms lockTimeout ok", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n", LockTimeout: &metav1.Duration{Duration: time.Millisecond}}}, ""},
+		{"external egress without ports", v1.DependencyClassSpec{Type: v1.DependencyTypeExternal, External: &v1.ExternalClassSpec{SecretName: "s", SecretNamespace: "n",
+			Egress: []v1.ExternalEgress{{CIDR: "10.0.0.0/8"}}}}, "ports"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			check(t, &v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{GenerateName: "dc-"}, Spec: tc.spec}, tc.wantErr)
 		})
 	}
+}
+
+func extEgress(cidr string, port int32) v1.DependencyClassSpec {
+	return v1.DependencyClassSpec{Type: v1.DependencyTypeExternal, External: &v1.ExternalClassSpec{
+		SecretName: "s", SecretNamespace: "n", Egress: []v1.ExternalEgress{{CIDR: cidr, Ports: []int32{port}}}}}
 }
 
 func comp(name string, needs ...string) v1.SystemComponent {

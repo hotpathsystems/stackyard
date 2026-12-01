@@ -88,6 +88,23 @@ type EnvironmentStatus struct {
 	// +kubebuilder:validation:MaxItems=1000
 	// +optional
 	Inventory []InventoryRef `json:"inventory,omitempty"`
+	// Dependencies records every dependency stackyard has started provisioning
+	// for this Environment, written before the provider is first called. Teardown
+	// deprovisions exactly these: the System, the DependencyClass choice in the
+	// spec and the Revisions may all be gone (or changed) by then.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	Dependencies []ProvisionedDependency `json:"dependencies,omitempty"`
+}
+
+// ProvisionedDependency is a dependency, the class that provisioned it and a
+// snapshot of that class's spec, so teardown targets what was provisioned
+// even if the class has since been edited or deleted.
+type ProvisionedDependency struct {
+	Name      string              `json:"name"`
+	ClassName string              `json:"className"`
+	Class     DependencyClassSpec `json:"class"`
 }
 
 // +kubebuilder:object:root=true

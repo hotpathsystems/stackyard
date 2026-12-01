@@ -45,6 +45,16 @@ rules:
   verbs:
   - impersonate
 - apiGroups:
+  - apiextensions.k8s.io
+  resourceNames:
+  - clusters.postgresql.cnpg.io
+  - databaseroles.postgresql.cnpg.io
+  - databases.postgresql.cnpg.io
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - get
+- apiGroups:
   - apps
   resources:
   - deployments

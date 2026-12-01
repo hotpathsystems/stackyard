@@ -35,6 +35,7 @@ import (
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 	"github.com/Jacobbrewer1/stackyard/internal/apply"
+	"github.com/Jacobbrewer1/stackyard/internal/deps"
 	"github.com/Jacobbrewer1/stackyard/internal/github"
 	"github.com/Jacobbrewer1/stackyard/internal/registry"
 	"github.com/Jacobbrewer1/stackyard/internal/render"
@@ -96,6 +97,7 @@ type EnvironmentReconciler struct {
 	Tag           *template.Template
 	Now           func() time.Time // defaults to time.Now
 	Applier       *apply.Applier
+	Providers     deps.Registry        // by class type; a System with dependencies needs one per type
 	Recorder      record.EventRecorder // optional
 	Log           *slog.Logger
 	MaxConcurrent int
@@ -106,6 +108,9 @@ type EnvironmentReconciler struct {
 	// ResolutionTimeout bounds ImageNotFound before ResolutionTimedOut;
 	// DefaultResolutionTimeout when zero.
 	ResolutionTimeout time.Duration
+	// DependencyTimeout is how long teardown may wait on a dependency before
+	// Deprovisioned reports DependencyStuck; DefaultDependencyTimeout when zero.
+	DependencyTimeout time.Duration
 }
 
 func (r *EnvironmentReconciler) now() time.Time {
@@ -247,7 +252,7 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	orig := env.DeepCopy()
-	res, err := r.deploy(ctx, &env)
+	res, err := r.deploy(ctx, &env, orig)
 	env.Status.ObservedGeneration = env.Generation
 	if !equality.Semantic.DeepEqual(orig.Status, env.Status) {
 		if perr := r.Status().Patch(ctx, &env, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
@@ -284,7 +289,8 @@ func setCond(env *v1.Environment, t string, s metav1.ConditionStatus, reason, ms
 	})
 }
 
-func (r *EnvironmentReconciler) deploy(ctx context.Context, env *v1.Environment) (ctrl.Result, error) {
+// orig is the Environment as read; deploy may write status early (see provision) and keeps its resourceVersion current.
+func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Environment) (ctrl.Result, error) {
 	if env.Spec.Trust == v1.TrustUntrusted {
 		stop(env, CondResolved, metav1.ConditionFalse, "UntrustedNotSupported", "trust: Untrusted is not supported in v0.1")
 		failed("UntrustedNotSupported")
@@ -317,12 +323,10 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env *v1.Environment)
 	}
 	setCond(env, CondResolved, metav1.ConditionTrue, "Resolved", "all components are resolved to commits and digests")
 
-	if len(sys.Spec.Dependencies) > 0 {
-		stop(env, CondDependenciesReady, metav1.ConditionFalse, "NotImplemented", "dependencies are not implemented yet")
-		failed("DependenciesNotImplemented")
-		return ctrl.Result{}, reconcile.TerminalError(errors.New("dependencies are not implemented yet"))
+	bindings, egress, stopped, err := r.provision(ctx, env, orig, spec.Dependencies, classes)
+	if stopped != nil {
+		return *stopped, err
 	}
-	setCond(env, CondDependenciesReady, metav1.ConditionTrue, "NoDependencies", "the System declares no dependencies")
 
 	rev, err := r.ensureRevision(ctx, env, spec)
 	if err != nil {
@@ -351,7 +355,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env *v1.Environment)
 			return *res, err
 		}
 	}
-	ns, err := r.Applier.EnsureNamespace(ctx, env)
+	ns, err := r.Applier.EnsureNamespace(ctx, env, egress)
 	if err != nil {
 		reason := "NamespaceFailed"
 		if errors.Is(err, apply.ErrNamespaceConflict) {
@@ -363,12 +367,27 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env *v1.Environment)
 		return ctrl.Result{}, err
 	}
 	env.Status.Namespace = ns
+	if len(bindings) > 0 {
+		// Before the chart: its pods read these Secrets.
+		if err := r.Applier.ApplyBindings(ctx, env, ns, bindings); err != nil {
+			if res, ok := r.rbacPropagating(ctx, env, ns, err); ok {
+				return res, nil
+			}
+			r.log().Error("apply binding Secrets", "environment", env.Name, "namespace", ns, "err", err)
+			stop(env, CondDeployed, metav1.ConditionFalse, "BindingFailed", "writing the binding Secrets failed (details in the manager log)")
+			failed("BindingFailed")
+			return ctrl.Result{}, fmt.Errorf("apply bindings: %w", err)
+		}
+	}
 	if needApply {
 		done = phase("apply")
 		inv, err := r.Applier.Apply(ctx, env, ns, objs, env.Status.Inventory)
 		done()
 		env.Status.Inventory = inv
 		if err != nil {
+			if res, ok := r.rbacPropagating(ctx, env, ns, err); ok {
+				return res, nil
+			}
 			stop(env, CondDeployed, metav1.ConditionFalse, "ApplyFailed", err.Error())
 			failed("ApplyFailed")
 			return ctrl.Result{}, fmt.Errorf("apply: %w", err)
@@ -784,8 +803,16 @@ func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environmen
 		for _, ref := range env.Status.Inventory {
 			orphaned = append(orphaned, ref.Kind+"/"+ref.Name)
 		}
+		orphaned = append(orphaned, r.existingDependencies(ctx, env)...)
 		r.event(env, corev1.EventTypeWarning, "Orphaned", "left in place (orphan-on-delete): "+strings.Join(orphaned, ", "))
 		return r.release(ctx, env)
+	}
+
+	// Dependencies live outside the workload namespace, where nothing garbage
+	// collects them, so they go first. The namespace (and its pods' sessions)
+	// stays until they are gone.
+	if done, res, err := r.deprovision(ctx, env); !done {
+		return res, err
 	}
 
 	var ns corev1.Namespace

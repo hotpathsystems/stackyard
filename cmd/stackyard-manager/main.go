@@ -31,6 +31,9 @@ import (
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 	"github.com/Jacobbrewer1/stackyard/internal/apply"
 	"github.com/Jacobbrewer1/stackyard/internal/controller"
+	"github.com/Jacobbrewer1/stackyard/internal/deps"
+	"github.com/Jacobbrewer1/stackyard/internal/deps/external"
+	"github.com/Jacobbrewer1/stackyard/internal/deps/postgres"
 	"github.com/Jacobbrewer1/stackyard/internal/github"
 	"github.com/Jacobbrewer1/stackyard/internal/registry"
 	"github.com/Jacobbrewer1/stackyard/internal/resolve"
@@ -80,6 +83,7 @@ func run() error {
 		allowedRegs   = flag.String("allowed-registries", "ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io", "comma-separated registry hosts images may be looked up on")
 		registryAuth  = flag.String("registry-auth-file", "", "Docker config JSON with registry credentials (optional; anonymous otherwise)")
 		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
+		depTimeout    = flag.Duration("dependency-timeout", postgres.DefaultTimeout, "how long a dependency may take to provision before DependenciesReady reports DependencyFailed")
 	)
 	flag.Parse()
 	if *maxConcurrent < 1 {
@@ -115,6 +119,9 @@ func run() error {
 	}
 	if *resolveWait <= 0 {
 		return fmt.Errorf("resolution-timeout (%s) must be positive", *resolveWait)
+	}
+	if *depTimeout <= 0 {
+		return fmt.Errorf("dependency-timeout (%s) must be positive", *depTimeout)
 	}
 	tag, err := resolve.NewTagTemplate(*tagTemplate)
 	if err != nil {
@@ -202,6 +209,11 @@ func run() error {
 		Tag:               tag,
 		ResolutionTimeout: *resolveWait,
 		Applier:           &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: cfg, Scheme: scheme, Quota: quota},
+		Providers: deps.Registry{
+			v1.DependencyTypePostgres: &postgres.Provider{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Timeout: *depTimeout},
+			v1.DependencyTypeExternal: &external.Provider{Reader: mgr.GetAPIReader()},
+		},
+		DependencyTimeout: *depTimeout,
 		Log:               log,
 		MaxConcurrent:     *maxConcurrent,
 	}

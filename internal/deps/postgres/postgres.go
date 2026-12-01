@@ -1,0 +1,412 @@
+// Package postgres provisions a logical database per Environment on a shared
+// CloudNativePG cluster. CNPG objects are handled as unstructured so the CNPG
+// Go module (and its dependency tree) is not imported.
+//
+// Most settings go through CNPG's own Database and DatabaseRole CRs; direct
+// SQL (over the cluster's superuser Secret) is used only for what they cannot
+// express: revoking PUBLIC's access, per-role timeouts, taking ownership of a
+// template's objects, and force-dropping a database that has sessions.
+package postgres
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	"github.com/Jacobbrewer1/stackyard/internal/deps"
+)
+
+const (
+	// DefaultConnectionLimit applies when the class sets none.
+	DefaultConnectionLimit = 10
+	// DefaultMaxConnections is PostgreSQL's own default, used when the Cluster
+	// does not set max_connections.
+	DefaultMaxConnections = 100
+	// DefaultTimeout is how long the CNPG CRs get to become applied.
+	DefaultTimeout = 5 * time.Minute
+	// DefaultReserveConnections applies when the class sets none.
+	DefaultReserveConnections = 10
+	// DefaultSuperuserReserved is PostgreSQL's superuser_reserved_connections default.
+	DefaultSuperuserReserved = 3
+
+	port = 5432
+
+	labelEnvUID   = "stackyard.dev/environment-uid"
+	annConfigured = "stackyard.dev/configured"
+)
+
+var (
+	cnpg        = schema.GroupVersion{Group: "postgresql.cnpg.io", Version: "v1"}
+	gvkCluster  = cnpg.WithKind("Cluster")
+	gvkDatabase = cnpg.WithKind("Database")
+	gvkRole     = cnpg.WithKind("DatabaseRole")
+	crds        = []string{"clusters.postgresql.cnpg.io", "databases.postgresql.cnpg.io", "databaseroles.postgresql.cnpg.io"}
+)
+
+// Provider implements deps.Provider for class type postgres.
+type Provider struct {
+	// Client reads and writes CNPG objects (unstructured, so uncached) and
+	// CRDs, and creates the role password Secret. Reader reads Secrets uncached.
+	Client client.Client
+	Reader client.Reader
+	// Timeout bounds the wait for the CNPG CRs; DefaultTimeout when zero.
+	Timeout time.Duration
+	Now     func() time.Time // time.Now when nil
+	// Dial opens a superuser connection; pgx when nil.
+	Dial func(ctx context.Context, dsn string, caPEM []byte) (conn, error)
+
+	locks sync.Map // string -> *sync.Mutex
+}
+
+var _ deps.Provider = (*Provider)(nil)
+
+func (p *Provider) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+func (p *Provider) dial() func(context.Context, string, []byte) (conn, error) {
+	if p.Dial != nil {
+		return p.Dial
+	}
+	return dial
+}
+
+// lock serialises sections that must not interleave (admission, template copies).
+func (p *Provider) lock(key string) func() {
+	m, _ := p.locks.LoadOrStore(key, &sync.Mutex{})
+	m.(*sync.Mutex).Lock()
+	return m.(*sync.Mutex).Unlock
+}
+
+// Name is the database and role name for an Environment UID: sy_ plus 12 hex
+// characters of its sha256. It never depends on anything a user can edit.
+func Name(uid types.UID) string {
+	sum := sha256.Sum256([]byte(uid))
+	return "sy_" + hex.EncodeToString(sum[:6])
+}
+
+// objName is the Kubernetes name of the CRs and Secret derived from Name.
+func objName(name string) string { return "sy-" + name[3:] }
+
+func passwordSecretName(name string) string { return objName(name) + "-password" }
+
+func connLimit(s *v1.PostgresClassSpec) int64 {
+	if s.ConnectionLimit > 0 {
+		return int64(s.ConnectionLimit)
+	}
+	return DefaultConnectionLimit
+}
+
+// MaxConnections is the cluster's max_connections parameter, or the default.
+func MaxConnections(cluster *unstructured.Unstructured) (int64, error) {
+	v, found, err := unstructured.NestedString(cluster.Object, "spec", "postgresql", "parameters", "max_connections")
+	if err != nil || !found {
+		return DefaultMaxConnections, err
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("cluster max_connections %q is not a positive integer", v)
+	}
+	return n, nil
+}
+
+// SuperuserReserved is the cluster's superuser_reserved_connections parameter, or the default.
+func SuperuserReserved(cluster *unstructured.Unstructured) (int64, error) {
+	v, found, err := unstructured.NestedString(cluster.Object, "spec", "postgresql", "parameters", "superuser_reserved_connections")
+	if err != nil || !found {
+		return DefaultSuperuserReserved, err
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("cluster superuser_reserved_connections %q is not a non-negative integer", v)
+	}
+	return n, nil
+}
+
+func classReserve(s *v1.PostgresClassSpec) int64 {
+	if s.ReserveConnections != nil {
+		return int64(*s.ReserveConnections)
+	}
+	return DefaultReserveConnections
+}
+
+// Admit reports whether want more connections fit: the connection limits
+// already handed out plus want must not exceed max_connections minus reserve
+// (the superuser reserve and the class's reserveConnections together).
+func Admit(maxConns, reserve, used, want int64) error {
+	if budget := maxConns - reserve; used+want > budget {
+		return deps.Errorf(deps.ReasonCapacityExceeded,
+			"connection budget exhausted: %d of %d used (max_connections %d - reserve %d), need %d more", used, budget, maxConns, reserve, want)
+	}
+	return nil
+}
+
+// Endpoint names. The CNPG read-write Service is <cluster>-rw.
+func host(cluster, ns string) string { return fmt.Sprintf("%s-rw.%s.svc", cluster, ns) }
+
+func uri(user, pw, host, db string) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pw), Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: "/" + db, RawQuery: "sslmode=verify-full"}
+	return u.String()
+}
+
+// BindingData is the data of the binding Secret. ca is the cluster's CA
+// certificate: the URIs use sslmode=verify-full, so the client must be given it
+// (libpq: PGSSLROOTCERT or sslrootcert pointing at a mounted ca.crt).
+func BindingData(s *v1.PostgresClassSpec, name, password string, ca []byte) map[string][]byte {
+	h := host(s.ClusterName, s.ClusterNamespace)
+	d := map[string][]byte{
+		"host":     []byte(h),
+		"port":     []byte(strconv.Itoa(port)),
+		"dbname":   []byte(name),
+		"username": []byte(name),
+		"password": []byte(password),
+		"uri":      []byte(uri(name, password, h, name)),
+		"ca.crt":   ca,
+	}
+	if s.PoolerServiceName != "" {
+		d["pooler-uri"] = []byte(uri(name, password, s.PoolerServiceName+"."+s.ClusterNamespace+".svc", name))
+	}
+	return d
+}
+
+// Egress allows the environment's pods to reach the cluster (and pooler) pods.
+func (p *Provider) Egress(class v1.DependencyClass) []networkingv1.NetworkPolicyEgressRule {
+	s := class.Spec.Postgres
+	ns := &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": s.ClusterNamespace}}
+	peers := []networkingv1.NetworkPolicyPeer{{
+		NamespaceSelector: ns,
+		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"cnpg.io/cluster": s.ClusterName}},
+	}}
+	if s.PoolerServiceName != "" {
+		peers = append(peers, networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: ns,
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"cnpg.io/poolerName": s.PoolerServiceName}},
+		})
+	}
+	return []networkingv1.NetworkPolicyEgressRule{{
+		To:    peers,
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(port))}},
+	}}
+}
+
+func get(ctx context.Context, c client.Reader, gvk schema.GroupVersionKind, key types.NamespacedName) (*unstructured.Unstructured, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvk)
+	return u, c.Get(ctx, key, u)
+}
+
+// Preflight checks the CNPG CRDs are installed and established, and the
+// Cluster exists, is ready and allows superuser access (the SQL steps need it).
+func (p *Provider) Preflight(ctx context.Context, class v1.DependencyClass) error {
+	for _, name := range crds {
+		crd, err := get(ctx, p.Client, schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}, types.NamespacedName{Name: name})
+		switch {
+		case apierrors.IsNotFound(err):
+			return deps.Errorf(deps.ReasonOperatorMissing, "CustomResourceDefinition %s is not installed: is the CloudNativePG operator installed?", name)
+		case err != nil:
+			return deps.Errorf(deps.ReasonDependencyFailed, "reading CustomResourceDefinition %s: %v", name, err)
+		}
+		if !established(crd) {
+			return deps.Errorf(deps.ReasonOperatorMissing, "CustomResourceDefinition %s is not Established", name)
+		}
+	}
+	_, err := p.cluster(ctx, class.Spec.Postgres)
+	return err
+}
+
+func established(crd *unstructured.Unstructured) bool {
+	conds, _, _ := unstructured.NestedSlice(crd.Object, "status", "conditions")
+	for _, c := range conds {
+		if m, ok := c.(map[string]any); ok && m["type"] == "Established" && m["status"] == "True" {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Provider) cluster(ctx context.Context, s *v1.PostgresClassSpec) (*unstructured.Unstructured, error) {
+	key := types.NamespacedName{Namespace: s.ClusterNamespace, Name: s.ClusterName}
+	c, err := get(ctx, p.Client, gvkCluster, key)
+	switch {
+	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		return nil, deps.Errorf(deps.ReasonOperatorMissing, "CNPG Cluster %s not found", key)
+	case err != nil:
+		return nil, deps.Errorf(deps.ReasonDependencyFailed, "reading CNPG Cluster %s: %v", key, err)
+	}
+	if on, found, _ := unstructured.NestedBool(c.Object, "spec", "enableSuperuserAccess"); !found || !on {
+		return nil, deps.Errorf(deps.ReasonDependencyFailed,
+			"CNPG Cluster %s has enableSuperuserAccess disabled; stackyard needs it to harden and drop databases", key)
+	}
+	conds, _, _ := unstructured.NestedSlice(c.Object, "status", "conditions")
+	for _, cond := range conds {
+		if m, ok := cond.(map[string]any); ok && m["type"] == "Ready" && m["status"] == "True" {
+			return c, nil
+		}
+	}
+	return nil, deps.Errorf(deps.ReasonOperatorMissing, "CNPG Cluster %s is not ready", key)
+}
+
+// applied reports whether the CNPG controller has applied the current spec of
+// a Database or DatabaseRole, and the message it gave when it has not.
+func applied(u *unstructured.Unstructured) (bool, string) {
+	ok, _, _ := unstructured.NestedBool(u.Object, "status", "applied")
+	gen, _, _ := unstructured.NestedInt64(u.Object, "status", "observedGeneration")
+	msg, _, _ := unstructured.NestedString(u.Object, "status", "message")
+	return ok && gen == u.GetGeneration(), msg
+}
+
+func owned(u *unstructured.Unstructured, env *v1.Environment) bool {
+	return u.GetLabels()[labelEnvUID] == string(env.UID)
+}
+
+func labels(env *v1.Environment) map[string]string {
+	return map[string]string{labelEnvUID: string(env.UID), "app.kubernetes.io/managed-by": "stackyard"}
+}
+
+// Provision creates the role, then the database, then hardens it, and returns
+// the binding once everything is applied.
+func (p *Provider) Provision(ctx context.Context, req deps.Request) (deps.Binding, error) {
+	s := req.Class.Spec.Postgres
+	name := Name(req.Env.UID)
+
+	pw, err := p.password(ctx, s.ClusterNamespace, name, req.Env)
+	if err != nil {
+		return deps.Binding{}, err
+	}
+	role, wait, err := p.ensureRole(ctx, s, name, req.Env)
+	if err != nil {
+		return deps.Binding{}, err
+	}
+	if role == nil {
+		return deps.Binding{Message: wait}, nil
+	}
+	if ok, msg := applied(role); !ok {
+		return p.waiting(role, "DatabaseRole "+name, msg)
+	}
+	db, wait, err := p.ensureDatabase(ctx, s, name, req.Env)
+	if err != nil {
+		return deps.Binding{}, err
+	}
+	if db == nil {
+		return deps.Binding{Message: wait}, nil
+	}
+	if ok, msg := applied(db); !ok {
+		return p.waiting(db, "Database "+name, msg)
+	}
+	want, err := configHash(name, name, s)
+	if err != nil {
+		return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "class settings: %v", err)
+	}
+	if db.GetAnnotations()[annConfigured] != want {
+		sess, err := p.session(ctx, s)
+		if err == nil {
+			err = sess.harden(ctx, name, name, s)
+		}
+		if err != nil {
+			return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "configuring database %s: %v", name, err)
+		}
+		orig := db.DeepCopy()
+		ann := db.GetAnnotations()
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		ann[annConfigured] = want
+		db.SetAnnotations(ann)
+		if err := p.Client.Patch(ctx, db, client.MergeFrom(orig)); err != nil {
+			return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "recording configuration of %s: %v", name, err)
+		}
+	}
+	ca, err := p.caCert(ctx, s)
+	if err != nil {
+		return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "%v", err)
+	}
+	return deps.Binding{Ready: true, Data: BindingData(s, name, pw, ca)}, nil
+}
+
+func (p *Provider) timeout() time.Duration {
+	if p.Timeout > 0 {
+		return p.Timeout
+	}
+	return DefaultTimeout
+}
+
+// old reports whether u has existed for longer than the timeout. A CR with no
+// creation time (not yet stamped) is never old.
+func (p *Provider) old(u *unstructured.Unstructured) bool {
+	created := u.GetCreationTimestamp().Time
+	return !created.IsZero() && p.now().Sub(created) > p.timeout()
+}
+
+// waiting reports an unapplied CR as provisioning, or as failed once it has
+// been unapplied for longer than the timeout.
+func (p *Provider) waiting(u *unstructured.Unstructured, what, msg string) (deps.Binding, error) {
+	timeout := p.timeout()
+	if msg == "" {
+		msg = "not applied yet"
+	}
+	if p.old(u) {
+		return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "%s was not applied within %s: %s", what, timeout, msg)
+	}
+	return deps.Binding{Message: what + ": " + msg}, nil
+}
+
+// password returns the role's password, generating the Secret on first use.
+func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Environment) (string, error) {
+	key := types.NamespacedName{Namespace: ns, Name: passwordSecretName(name)}
+	var s corev1.Secret
+	err := p.Reader.Get(ctx, key, &s)
+	if apierrors.IsNotFound(err) {
+		b := make([]byte, 24)
+		if _, err := rand.Read(b); err != nil {
+			return "", deps.Errorf(deps.ReasonDependencyFailed, "generating password: %v", err)
+		}
+		s = corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: ns, Labels: labels(env)},
+			Type:       corev1.SecretTypeBasicAuth,
+			Data:       map[string][]byte{"username": []byte(name), "password": []byte(hex.EncodeToString(b))},
+		}
+		err = p.Client.Create(ctx, &s)
+		if apierrors.IsAlreadyExists(err) { // another reconcile won the race: use its password
+			err = p.Reader.Get(ctx, key, &s)
+		}
+	}
+	if err != nil {
+		return "", deps.Errorf(deps.ReasonDependencyFailed, "password Secret %s: %v", key, err)
+	}
+	if s.Labels[labelEnvUID] != string(env.UID) || len(s.Data["password"]) == 0 {
+		return "", deps.Errorf(deps.ReasonDependencyFailed, "Secret %s exists but is not this environment's role password", key)
+	}
+	return string(s.Data["password"]), nil
+}
+
+func newObj(gvk schema.GroupVersionKind, ns, name string, env *v1.Environment, spec map[string]any) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+	u.SetGroupVersionKind(gvk)
+	u.SetNamespace(ns)
+	u.SetName(name)
+	u.SetLabels(labels(env))
+	return u
+}
