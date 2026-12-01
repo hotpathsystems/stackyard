@@ -127,7 +127,7 @@ type ProvisionedDependency struct {
 // +kubebuilder:printcolumn:name="System",type=string,JSONPath=".spec.systemName"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=".status.namespace"
-// +kubebuilder:printcolumn:name="Expires",type=date,JSONPath=".status.expiresAt"
+// +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=".status.expiresAt"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 
 // Environment is an isolated instance of a System.

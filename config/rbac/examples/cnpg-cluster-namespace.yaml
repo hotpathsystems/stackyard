@@ -1,7 +1,7 @@
 # Example: what a cluster admin grants the stackyard manager in the namespace of
 # a shared CloudNativePG cluster used by a postgres DependencyClass. Hand-written;
 # edit the namespace and cluster name and apply it yourself. It is NOT part of
-# config/default: the manager's own ClusterRole has no access to CNPG objects or
+# the Helm chart: the manager's own ClusterRole has no access to CNPG objects or
 # Secrets, so a cluster only becomes usable once an admin binds this Role.
 #
 # - CNPG objects: Database and DatabaseRole (one of each per environment),

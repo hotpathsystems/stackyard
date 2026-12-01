@@ -1,0 +1,177 @@
+{{- if .Values.crds.install }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: environmentrevisions.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: EnvironmentRevision
+    listKind: EnvironmentRevisionList
+    plural: environmentrevisions
+    singular: environmentrevision
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.environmentName
+      name: Environment
+      type: string
+    - jsonPath: .spec.hash
+      name: Hash
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: EnvironmentRevision is an immutable snapshot of what an Environment
+          deploys.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              EnvironmentRevisionSpec is the immutable, fully resolved content of an Environment:
+              commits and digests only, never tags or branches.
+            properties:
+              components:
+                items:
+                  description: RevisionComponent is a component pinned to a chart
+                    commit and an image digest.
+                  properties:
+                    chartSource:
+                      properties:
+                        commit:
+                          pattern: ^[0-9a-f]{40}$
+                          type: string
+                        path:
+                          maxLength: 200
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: path must be relative and must not contain ..
+                            rule: '!self.startsWith(''/'') && !self.contains(''..'')'
+                        repo:
+                          maxLength: 200
+                          minLength: 1
+                          pattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: repo parts must not be . or ..
+                            rule: self.split('/').all(p, p != '.' && p != '..')
+                      required:
+                      - commit
+                      - path
+                      - repo
+                      type: object
+                    image:
+                      properties:
+                        digest:
+                          pattern: ^sha256:[0-9a-f]{64}$
+                          type: string
+                        repository:
+                          maxLength: 300
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: image must be a repository without tag or digest
+                            rule: '!self.contains(''@'') && !self.split(''/'')[size(self.split(''/''))
+                              - 1].contains('':'')'
+                      required:
+                      - digest
+                      - repository
+                      type: object
+                    name:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - chartSource
+                  - image
+                  - name
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              dependencies:
+                items:
+                  description: RevisionDependency binds a dependency to a class and
+                    its binding Secret.
+                  properties:
+                    bindingSecretName:
+                      description: BindingSecretName is a Secret name inside the environment
+                        namespace.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    className:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    name:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - bindingSecretName
+                  - className
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              environmentName:
+                minLength: 1
+                type: string
+              hash:
+                description: Hash is the sha256 of the canonical JSON spec.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              trust:
+                description: Trust says whether an Environment may run code from untrusted
+                  (fork) sources.
+                enum:
+                - Trusted
+                - Untrusted
+                type: string
+            required:
+            - environmentName
+            - hash
+            - trust
+            type: object
+            x-kubernetes-validations:
+            - message: spec is immutable
+              rule: self == oldSelf
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+{{- end }}

@@ -1,0 +1,101 @@
+# Install into its own namespace (the policies trust this release's
+# ServiceAccount by namespace/name):
+#   helm install stackyard <chart> -n stackyard-system --create-namespace
+# One release per cluster: the ClusterRoles, CRDs and policies have fixed names.
+
+image:
+  repository: ghcr.io/jacobbrewer1/stackyard
+  # Defaults to v<appVersion>. Ignored when digest is set.
+  tag: ""
+  # sha256:<64 hex>. Wins over tag; release charts ship with it set.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+replicas: 1
+
+serviceAccount:
+  name: stackyard-manager
+
+# CRDs are templates (not crds/) so `helm upgrade` updates them; they carry
+# helm.sh/resource-policy: keep, so uninstall leaves them (and every
+# Environment) in place. Set false to manage CRDs yourself.
+crds:
+  install: true
+
+# The two ValidatingAdmissionPolicies that confine the manager (it may only
+# touch sy-* namespaces, and only sy-<12 hex>-password Secrets). Turning them
+# off removes a security boundary; see docs/security.md.
+policies:
+  install: true
+
+github:
+  apiUrl: https://api.github.com
+  # http URLs are refused unless this is true (tests only).
+  allowInsecure: false
+  # Name of an existing Secret in the release namespace with key "token"
+  # (read-only access to the repos that hold your charts). Empty: GitHub is
+  # called unauthenticated and rate-limited to 60 requests/hour.
+  tokenSecret: ""
+
+registry:
+  # Hosts images may be looked up on (comma-joined into --allowed-registries).
+  allowedRegistries:
+    - ghcr.io
+    - docker.io
+    - index.docker.io
+    - registry.k8s.io
+    - quay.io
+    - gcr.io
+  # Existing Secret with key "config.json" (Docker config JSON). Empty: anonymous.
+  authSecret: ""
+
+# Image tag looked up for a commit when an Environment pins none (Go template
+# over .Commit and .ShortCommit). Empty: the manager's built-in default.
+imageTagTemplate: ""
+
+# Go durations.
+resolutionTimeout: 15m
+dependencyTimeout: 5m
+
+maxConcurrentReconciles: 4
+# Environments across all namespaces; later ones report CapacityExceeded.
+maxEnvironments: 400
+
+# ResourceQuota applied to every environment namespace.
+envQuota:
+  pods: "50"
+  requestsCpu: "8"
+  requestsMemory: 16Gi
+  secrets: "100"
+
+leaderElection:
+  # Required when replicas > 1.
+  enabled: true
+
+metrics:
+  # TLS, authenticated by TokenReview/SubjectAccessReview.
+  port: 8443
+
+health:
+  port: 8081
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# GOMEMLIMIT for the Go runtime. Keep it about 10% under resources.limits.memory
+# or empty to leave it unset.
+goMemLimit: 230MiB
+
+# Appended verbatim to the manager's arguments.
+extraArgs: []
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

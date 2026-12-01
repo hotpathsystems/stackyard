@@ -1,0 +1,27 @@
+stackyard {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}.
+
+Next steps:
+
+1. Label the namespace so the manager pod meets Pod Security "restricted":
+     kubectl label ns {{ .Release.Namespace }} pod-security.kubernetes.io/enforce=restricted
+{{- if not .Values.github.tokenSecret }}
+
+2. GitHub calls are unauthenticated (60 requests/hour). Create a read-only token Secret and
+   set github.tokenSecret:
+     kubectl -n {{ .Release.Namespace }} create secret generic stackyard-github --from-literal=token=<token>
+     helm upgrade stackyard <chart> -n {{ .Release.Namespace }} --reuse-values --set github.tokenSecret=stackyard-github
+{{- end }}
+
+Dependency classes are NOT granted by this chart. For a postgres class, a cluster admin binds a
+Role in the CloudNativePG cluster's namespace to the manager ServiceAccount
+({{ .Release.Namespace }}/{{ .Values.serviceAccount.name }}); for an external class, a Role that lets it get
+the one named Secret. Copy and edit the examples in config/rbac/examples/ of the stackyard
+repository (cnpg-cluster-namespace.yaml, external-secret.yaml).
+{{- if not .Values.crds.install }}
+
+crds.install=false: you must install the stackyard.dev CRDs yourself.
+{{- end }}
+{{- if not .Values.policies.install }}
+
+WARNING: policies.install=false. The manager is no longer confined to sy-* namespaces.
+{{- end }}
