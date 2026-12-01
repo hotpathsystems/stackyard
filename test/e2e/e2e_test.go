@@ -6,7 +6,6 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,31 +98,64 @@ func eventually(t *testing.T, timeout time.Duration, what string, f func(context
 	}
 }
 
-// dumpOnFailure prints manager logs and every Environment's status if t fails.
+// dumpOnFailure logs, if t fails, every Environment's status, Events and pod
+// status in the environments' namespaces, and manager and fakegithub logs.
+// Register it before any cleanup that deletes what it reads.
 func dumpOnFailure(t *testing.T) {
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
 		}
-		ctx := context.Background()
-		var envs v1.EnvironmentList
-		if err := c.List(ctx, &envs, client.InNamespace(teamNS)); err == nil {
-			for _, e := range envs.Items {
-				b, _ := yaml.Marshal(e.Status)
-				t.Logf("Environment %s status:\n%s", e.Name, b)
-			}
-		}
-		pods, _ := cs.CoreV1().Pods("stackyard-system").List(ctx, metav1.ListOptions{LabelSelector: "app=stackyard-manager"})
-		for _, p := range pods.Items {
-			rc, err := cs.CoreV1().Pods(p.Namespace).GetLogs(p.Name, &corev1.PodLogOptions{TailLines: ptr.To[int64](200)}).Stream(ctx)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		report := func(what string, err error) {
 			if err != nil {
-				t.Logf("manager logs: %v", err)
-				continue
+				t.Logf("dump: %s: %v", what, err)
 			}
-			b, _ := io.ReadAll(rc)
-			_ = rc.Close()
-			t.Logf("manager %s logs:\n%s", p.Name, b)
 		}
+		var envs v1.EnvironmentList
+		report("list environments", c.List(ctx, &envs, client.InNamespace(teamNS)))
+		for _, e := range envs.Items {
+			b, _ := yaml.Marshal(e.Status)
+			t.Logf("Environment %s status:\n%s", e.Name, b)
+		}
+		var nss corev1.NamespaceList
+		report("list namespaces", c.List(ctx, &nss, client.HasLabels{"stackyard.dev/environment-uid"}))
+		for _, n := range nss.Items {
+			var pods corev1.PodList
+			report("list pods in "+n.Name, c.List(ctx, &pods, client.InNamespace(n.Name)))
+			for _, p := range pods.Items {
+				b, _ := yaml.Marshal(p.Status)
+				t.Logf("pod %s/%s status:\n%s", n.Name, p.Name, b)
+			}
+			var evs corev1.EventList
+			report("list events in "+n.Name, c.List(ctx, &evs, client.InNamespace(n.Name)))
+			for _, e := range evs.Items {
+				t.Logf("event %s/%s: %s %s: %s", n.Name, e.InvolvedObject.Name, e.Type, e.Reason, e.Message)
+			}
+		}
+		for _, app := range []string{"stackyard-manager", "fakegithub"} {
+			var pods corev1.PodList
+			report("list "+app+" pods", c.List(ctx, &pods, client.InNamespace("stackyard-system"), client.MatchingLabels{"app": app}))
+			for _, p := range pods.Items {
+				b, err := cs.CoreV1().Pods(p.Namespace).GetLogs(p.Name, &corev1.PodLogOptions{TailLines: ptr.To[int64](200)}).DoRaw(ctx)
+				report("logs of "+p.Name, err)
+				t.Logf("%s logs:\n%s", p.Name, b)
+			}
+		}
+	})
+}
+
+// resetTeamNS deletes the team namespace (and with it every System and
+// Environment, whose finalizers the manager runs) and waits until it is gone.
+func resetTeamNS(ctx context.Context) error {
+	err := c.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: teamNS}})
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	return wait.PollUntilContextTimeout(ctx, time.Second, 4*time.Minute, true, func(ctx context.Context) (bool, error) {
+		err := c.Get(ctx, types.NamespacedName{Name: teamNS}, &corev1.Namespace{})
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 	})
 }
 
@@ -165,7 +197,20 @@ func TestE2E(t *testing.T) {
 	ctx := t.Context()
 	dumpOnFailure(t)
 
-	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: teamNS}}); client.IgnoreAlreadyExists(err) != nil {
+	// Start from nothing so a previous (failed) run cannot interfere; on
+	// success leave nothing behind. A failed run keeps its objects for debugging.
+	if err := resetTeamNS(ctx); err != nil {
+		t.Fatalf("reset %s: %v", teamNS, err)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			return
+		}
+		if err := resetTeamNS(context.Background()); err != nil {
+			t.Errorf("cleanup %s: %v", teamNS, err)
+		}
+	})
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: teamNS}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []string{"shop", "bad"} {
@@ -232,18 +277,29 @@ func TestE2E(t *testing.T) {
 			t.Fatal(err)
 		}
 		// ClusterIP, not DNS, so a failure is the NetworkPolicy and not name resolution.
+		var svcA corev1.Service
+		if err := c.Get(ctx, types.NamespacedName{Namespace: nsA, Name: "frontend"}, &svcA); err != nil {
+			t.Fatal(err)
+		}
 		cases := []struct {
-			name, target string
-			wantOK       bool
+			name, ns, target string
+			wantOK           bool
 		}{
-			{"own-frontend", "frontend:80", true},
-			{"other-env-frontend", svcB.Spec.ClusterIP + ":80", false},
+			{"a-to-own-frontend-by-dns", nsA, "frontend:80", true},
+			{"a-to-own-frontend-by-ip", nsA, svcA.Spec.ClusterIP + ":80", true},
+			{"b-to-own-frontend", nsB, svcB.Spec.ClusterIP + ":80", true},
+			{"a-to-b-frontend", nsA, svcB.Spec.ClusterIP + ":80", false},
+			{"b-to-a-frontend", nsB, svcA.Spec.ClusterIP + ":80", false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				got := runConnect(t, nsA, tc.name, tc.target)
-				if got != tc.wantOK {
-					t.Fatalf("connect %s from %s: reachable=%t, want %t", tc.target, nsA, got, tc.wantOK)
+				ok, out := runConnect(t, tc.ns, tc.name, tc.target)
+				switch {
+				case ok != tc.wantOK:
+					t.Fatalf("connect %s from %s: reachable=%t (%q), want %t", tc.target, tc.ns, ok, out, tc.wantOK)
+				case !ok && out != "TIMEOUT":
+					// A refusal, crash or bad argument is not isolation.
+					t.Fatalf("connect %s from %s failed, but not with a timeout: %q", tc.target, tc.ns, out)
 				}
 			})
 		}
@@ -324,8 +380,9 @@ func TestE2E(t *testing.T) {
 
 // runConnect runs agnhost connect from a pod in ns (made with admin
 // credentials, restricted-PSA compliant) and reports whether the TCP
-// connection succeeded.
-func runConnect(t *testing.T, ns, name, target string) bool {
+// connection succeeded, with the probe's output (agnhost prints TIMEOUT when
+// the connection attempt times out).
+func runConnect(t *testing.T, ns, name, target string) (ok bool, output string) {
 	t.Helper()
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "probe-" + name, Namespace: ns},
@@ -364,5 +421,9 @@ func runConnect(t *testing.T, ns, name, target string) bool {
 		phase = pod.Status.Phase
 		return phase == corev1.PodSucceeded || phase == corev1.PodFailed, nil
 	})
-	return phase == corev1.PodSucceeded
+	logs, err := cs.CoreV1().Pods(ns).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(t.Context())
+	if err != nil {
+		t.Fatalf("probe logs: %v", err)
+	}
+	return phase == corev1.PodSucceeded, strings.TrimSpace(string(logs))
 }

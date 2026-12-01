@@ -5,7 +5,7 @@ metadata:
 spec:
   components:
     - name: bad
-      repo: stackyard-examples/shop
-      chartPath: bad/chart
+      repo: stackyard-examples/bad
+      chartPath: charts/bad
       image: registry.k8s.io/e2e-test-images/agnhost
       defaultRef: main

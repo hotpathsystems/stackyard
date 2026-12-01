@@ -2,10 +2,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -45,6 +48,19 @@ func main() {
 	}
 }
 
+// checkGitHubURL requires https unless insecure is set, so a token is never
+// sent in clear text by accident.
+func checkGitHubURL(raw string, insecure bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("github-api-url %q is not a valid absolute URL", raw)
+	}
+	if u.Scheme != "https" && !(insecure && u.Scheme == "http") {
+		return fmt.Errorf("github-api-url %q must be https (--allow-insecure-github permits http for tests)", raw)
+	}
+	return nil
+}
+
 func run() error {
 	var (
 		metricsAddr   = flag.String("metrics-bind-address", ":8443", "address the (TLS, authenticated) metrics endpoint binds to")
@@ -52,6 +68,7 @@ func run() error {
 		leaderElect   = flag.Bool("leader-elect", false, "enable leader election")
 		maxConcurrent = flag.Int("max-concurrent-reconciles", 4, "concurrent Environment reconciles")
 		githubAPI     = flag.String("github-api-url", "https://api.github.com", "GitHub API base URL")
+		insecureGH    = flag.Bool("allow-insecure-github", false, "allow a non-https --github-api-url (tests only)")
 		githubToken   = flag.String("github-token-file", "", "file holding a GitHub token (optional)")
 		quotaPods     = flag.String("env-quota-pods", "50", "ResourceQuota pods per environment namespace")
 		quotaCPU      = flag.String("env-quota-requests-cpu", "8", "ResourceQuota requests.cpu per environment namespace")
@@ -61,6 +78,10 @@ func run() error {
 	flag.Parse()
 	if *maxConcurrent < 1 {
 		return fmt.Errorf("max-concurrent-reconciles (%d) must be >= 1", *maxConcurrent)
+	}
+
+	if err := checkGitHubURL(*githubAPI, *insecureGH); err != nil {
+		return err
 	}
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -88,11 +109,15 @@ func run() error {
 	}
 	var token string
 	if *githubToken != "" {
-		b, err := os.ReadFile(*githubToken)
-		if err != nil {
+		// The token Secret is optional in the shipped manifest, so a missing
+		// file means unauthenticated (rate-limited) GitHub access.
+		switch b, err := os.ReadFile(*githubToken); {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
 			return fmt.Errorf("read github token: %w", err)
+		default:
+			token = strings.TrimSpace(string(b))
 		}
-		token = strings.TrimSpace(string(b))
 	}
 
 	cfg, err := ctrl.GetConfig()

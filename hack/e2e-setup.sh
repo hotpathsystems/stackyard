@@ -20,9 +20,7 @@ docker build -t stackyard-manager:dev .
 docker build -t stackyard-fakegithub:dev -f test/e2e/fakegithub/Dockerfile .
 kind load docker-image --name "$CLUSTER" stackyard-manager:dev stackyard-fakegithub:dev
 
-kubectl apply --server-side -f config/crd/bases
-kubectl apply -f config/rbac/role.yaml -f config/rbac/env-apply-clusterrole.yaml -f config/policy
-sed 's#--github-api-url=https://api.github.com#--github-api-url=http://fakegithub.stackyard-system.svc#' config/manager/manager.yaml | kubectl apply -f -
+kubectl apply --server-side -k config/e2e
 kubectl apply -f test/e2e/fakegithub/deploy.yaml
 # Re-created pods must pick up a rebuilt :dev image.
 kubectl -n stackyard-system rollout restart deploy/stackyard-manager deploy/fakegithub

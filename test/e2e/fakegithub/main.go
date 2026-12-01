@@ -1,7 +1,7 @@
 // Command fakegithub serves GET /repos/{owner}/{repo}/tarball/{commit} for
-// e2e tests. Every repo under owner stackyard-examples at any commit is a
-// tarball of the directory given by -dir (the repo's examples/ tree, baked
-// into the image by the Dockerfile next to this file), under GitHub's
+// e2e tests. Repo stackyard-examples/<name> at any commit is a tarball of the
+// directory <dir>/<name> (dir is the repo's examples/ tree, baked into the
+// image by the Dockerfile next to this file), under GitHub's
 // <owner>-<repo>-<sha>/ top-level directory.
 package main
 
@@ -23,12 +23,13 @@ func main() {
 	flag.Parse()
 	http.HandleFunc("GET /repos/{owner}/{repo}/tarball/{commit}", func(w http.ResponseWriter, r *http.Request) {
 		owner, repo, commit := r.PathValue("owner"), r.PathValue("repo"), r.PathValue("commit")
-		if owner != "stackyard-examples" {
+		root := filepath.Join(*dir, repo)
+		if st, err := os.Stat(root); owner != "stackyard-examples" || repo == ".." || repo == "." || err != nil || !st.IsDir() {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-gzip")
-		if err := writeTarball(w, *dir, fmt.Sprintf("%s-%s-%s", owner, repo, commit)); err != nil {
+		if err := writeTarball(w, root, fmt.Sprintf("%s-%s-%s", owner, repo, commit)); err != nil {
 			log.Printf("tarball %s/%s@%s: %v", owner, repo, commit, err)
 		}
 	})

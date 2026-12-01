@@ -6,16 +6,16 @@ spec:
   components:
     - name: frontend
       repo: stackyard-examples/shop
-      chartPath: shop/charts/frontend
+      chartPath: charts/frontend
       image: registry.k8s.io/e2e-test-images/agnhost
       defaultRef: main
     - name: checkout-api
       repo: stackyard-examples/shop
-      chartPath: shop/charts/checkout-api
+      chartPath: charts/checkout-api
       image: registry.k8s.io/e2e-test-images/agnhost
       defaultRef: main
     - name: worker
       repo: stackyard-examples/shop
-      chartPath: shop/charts/worker
+      chartPath: charts/worker
       image: registry.k8s.io/e2e-test-images/agnhost
       defaultRef: main

@@ -1,11 +1,13 @@
-# Hand-written. Apply order: crd, rbac/role.yaml, rbac/env-apply-clusterrole.yaml,
-# policy, then this file (see hack/e2e-setup.sh).
+# Hand-written. Deploy through config/default (kubectl apply -k); the image is
+# a placeholder that kustomize `images:` rewrites.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: stackyard-system
   labels:
     pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -40,24 +42,26 @@ spec:
       labels: {app: stackyard-manager}
     spec:
       serviceAccountName: stackyard-manager
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: manager
-          image: stackyard-manager:dev
-          imagePullPolicy: IfNotPresent
+          image: stackyard-manager
           args:
             - --leader-elect
-            # Overridden by hack/e2e-setup.sh for the e2e fake GitHub.
             - --github-api-url=https://api.github.com
+            - --github-token-file=/var/run/stackyard/github/token
           ports:
             - {name: metrics, containerPort: 8443}
           livenessProbe:
             httpGet: {path: /healthz, port: 8081}
           readinessProbe:
             httpGet: {path: /readyz, port: 8081}
+          volumeMounts:
+            - {name: github, mountPath: /var/run/stackyard/github, readOnly: true}
           resources:
             requests: {cpu: 50m, memory: 64Mi}
             limits: {memory: 256Mi}
@@ -65,3 +69,18 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
+      volumes:
+        - name: github
+          secret:
+            secretName: stackyard-github # optional: key "token"; without it GitHub calls are unauthenticated
+            optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stackyard-manager-metrics
+  namespace: stackyard-system
+spec:
+  selector: {app: stackyard-manager}
+  ports:
+    - {name: metrics, port: 8443, targetPort: metrics}
