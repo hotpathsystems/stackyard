@@ -1,0 +1,98 @@
+package v1alpha1
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+// EnvironmentRevisionSpec is the immutable, fully resolved content of an Environment:
+// commits and digests only, never tags or branches.
+type EnvironmentRevisionSpec struct {
+	// +kubebuilder:validation:MinLength=1
+	EnvironmentName string `json:"environmentName"`
+	Trust           Trust  `json:"trust"`
+	// Hash is the sha256 of the canonical JSON spec.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	Hash string `json:"hash"`
+
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Components []RevisionComponent `json:"components,omitempty"`
+
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Dependencies []RevisionDependency `json:"dependencies,omitempty"`
+}
+
+// RevisionComponent is a component pinned to a chart commit and an image digest.
+type RevisionComponent struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name        string        `json:"name"`
+	ChartSource ChartSource   `json:"chartSource"`
+	Image       RevisionImage `json:"image"`
+}
+
+type ChartSource struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=200
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`
+	Repo string `json:"repo"`
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{40}$`
+	Commit string `json:"commit"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=200
+	// +kubebuilder:validation:XValidation:rule="!self.startsWith('/') && !self.contains('..')",message="path must be relative and must not contain .."
+	Path string `json:"path"`
+}
+
+type RevisionImage struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=300
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@') && !self.split('/')[size(self.split('/')) - 1].contains(':')",message="image must be a repository without tag or digest"
+	Repository string `json:"repository"`
+	// +kubebuilder:validation:Pattern=`^sha256:[0-9a-f]{64}$`
+	Digest string `json:"digest"`
+}
+
+// RevisionDependency binds a dependency to a class and its binding Secret.
+type RevisionDependency struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	ClassName string `json:"className"`
+	// BindingSecretName is a Secret name inside the environment namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	BindingSecretName string `json:"bindingSecretName"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:printcolumn:name="Environment",type=string,JSONPath=".spec.environmentName"
+// +kubebuilder:printcolumn:name="Hash",type=string,JSONPath=".spec.hash"
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
+
+// EnvironmentRevision is an immutable snapshot of what an Environment deploys.
+type EnvironmentRevision struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitzero"`
+
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
+	Spec EnvironmentRevisionSpec `json:"spec"`
+}
+
+// +kubebuilder:object:root=true
+
+// EnvironmentRevisionList is a list of EnvironmentRevision.
+type EnvironmentRevisionList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitzero"`
+	Items           []EnvironmentRevision `json:"items"`
+}
+
+func init() { SchemeBuilder.Register(&EnvironmentRevision{}, &EnvironmentRevisionList{}) }

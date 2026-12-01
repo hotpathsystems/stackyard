@@ -1,0 +1,347 @@
+package v1alpha1_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+)
+
+var k8s client.Client
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }
+
+func run(m *testing.M) int {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		// Tests call needEnv and skip visibly.
+		return m.Run()
+	}
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "start envtest:", err)
+		return 1
+	}
+	defer func() { _ = env.Stop() }()
+	scheme := runtime.NewScheme()
+	if err := errors.Join(corev1.AddToScheme(scheme), v1.AddToScheme(scheme)); err != nil {
+		fmt.Fprintln(os.Stderr, "scheme:", err)
+		return 1
+	}
+	k8s, err = client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "client:", err)
+		return 1
+	}
+	return m.Run()
+}
+
+// needEnv skips the test visibly when no envtest assets are available.
+func needEnv(t *testing.T) {
+	t.Helper()
+	if k8s == nil {
+		t.Skip("KUBEBUILDER_ASSETS is unset: run via `make test`")
+	}
+}
+
+// newNS creates a namespace unique to the test.
+func newNS(t *testing.T) string {
+	t.Helper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "t-"}}
+	if err := k8s.Create(context.Background(), ns); err != nil {
+		t.Fatal(err)
+	}
+	return ns.Name
+}
+
+// check creates obj and asserts it is accepted (wantErr == "") or rejected
+// as invalid with a message containing wantErr.
+func check(t *testing.T, obj client.Object, wantErr string) {
+	t.Helper()
+	err := k8s.Create(context.Background(), obj)
+	if wantErr == "" {
+		if err != nil {
+			t.Fatalf("want accepted, got %v", err)
+		}
+		return
+	}
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("want invalid containing %q, got %v", wantErr, err)
+	}
+}
+
+const (
+	sha40 = "3f2c3f2c3f2c3f2c3f2c3f2c3f2c3f2c3f2c3f2c"
+	dig   = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+func TestDependencyClass(t *testing.T) {
+	needEnv(t)
+	pg := &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n"}
+	ext := &v1.ExternalClassSpec{SecretName: "s", SecretNamespace: "n"}
+	tests := []struct {
+		name    string
+		spec    v1.DependencyClassSpec
+		wantErr string
+	}{
+		{"postgres ok", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: pg}, ""},
+		{"external ok", v1.DependencyClassSpec{Type: v1.DependencyTypeExternal, External: ext}, ""},
+		{"neither set", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres}, "exactly one"},
+		{"both set", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: pg, External: ext}, "exactly one"},
+		{"type mismatch", v1.DependencyClassSpec{Type: v1.DependencyTypeExternal, Postgres: pg}, "exactly one"},
+		{"zero statementTimeout", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n", StatementTimeout: &metav1.Duration{}}}, "duration must be positive"},
+		{"positive timeouts ok", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n", StatementTimeout: &metav1.Duration{Duration: time.Second}, LockTimeout: &metav1.Duration{Duration: time.Second}, IdleInTransactionSessionTimeout: &metav1.Duration{Duration: time.Second}}}, ""},
+		{"bad type", v1.DependencyClassSpec{Type: "mysql", Postgres: pg}, "Unsupported value"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			check(t, &v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{GenerateName: "dc-"}, Spec: tc.spec}, tc.wantErr)
+		})
+	}
+}
+
+func comp(name string, needs ...string) v1.SystemComponent {
+	return v1.SystemComponent{Name: name, Repo: "acme/" + name, ChartPath: "chart", Image: "ghcr.io/acme/" + name, DefaultRef: "main", Needs: needs}
+}
+
+func mod(c v1.SystemComponent, f func(*v1.SystemComponent)) v1.SystemComponent {
+	f(&c)
+	return c
+}
+
+func dep(name, def string, allowed ...string) v1.SystemDependency {
+	return v1.SystemDependency{Name: name, Type: v1.DependencyTypePostgres, DefaultClass: def, AllowedClasses: allowed}
+}
+
+func sys(c v1.SystemComponent) v1.SystemSpec {
+	return v1.SystemSpec{Components: []v1.SystemComponent{c}}
+}
+
+func TestSystem(t *testing.T) {
+	needEnv(t)
+	var cs33 []v1.SystemComponent
+	var ds17 []v1.SystemDependency
+	for i := range 33 {
+		cs33 = append(cs33, comp(fmt.Sprintf("c%d", i)))
+	}
+	for i := range 17 {
+		ds17 = append(ds17, dep(fmt.Sprintf("d%d", i), "a", "a"))
+	}
+	tests := []struct {
+		name    string
+		spec    v1.SystemSpec
+		wantErr string
+	}{
+		{"ok", v1.SystemSpec{Components: []v1.SystemComponent{comp("api", "pg")}, Dependencies: []v1.SystemDependency{dep("pg", "a", "a", "b")}}, ""},
+		{"default not allowed", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("pg", "z", "a")}}, "defaultClass must be in allowedClasses"},
+		{"needs unknown dependency", v1.SystemSpec{Components: []v1.SystemComponent{comp("api", "nope")}, Dependencies: []v1.SystemDependency{dep("pg", "a", "a")}}, "must name an entry in dependencies"},
+		{"repo without owner", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Repo = "acme" })), "should match"},
+		{"repo with spaces", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Repo = "acme/a b" })), "should match"},
+		{"empty repo", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Repo = "" })), "should be at least 1"},
+		{"empty chartPath", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ChartPath = "" })), "should be at least 1"},
+		{"empty image", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "" })), "should be at least 1"},
+		{"empty defaultRef", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.DefaultRef = "" })), "should be at least 1"},
+		{"absolute chartPath", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ChartPath = "/etc" })), "path must be relative"},
+		{"dotdot chartPath", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ChartPath = "a/../b" })), "path must be relative"},
+		{"image with tag", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "ghcr.io/acme/api:v1" })), "without tag or digest"},
+		{"image with digest", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "ghcr.io/acme/api@" + dig })), "without tag or digest"},
+		{"image with registry port ok", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "localhost:5000/acme/api" })), ""},
+		{"uppercase component name", sys(comp("API")), "should match"},
+		{"uppercase dependency name", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("PG", "a", "a")}}, "should match"},
+		{"empty defaultClass", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("pg", "", "a")}}, "should be at least 1"},
+		{"duplicate component", v1.SystemSpec{Components: []v1.SystemComponent{comp("api"), comp("api")}}, "Duplicate value"},
+		{"duplicate dependency", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("pg", "a", "a"), dep("pg", "a", "a")}}, "Duplicate value"},
+		{"33 components", v1.SystemSpec{Components: cs33}, "must have at most 32"},
+		{"32 components ok", v1.SystemSpec{Components: cs33[:32]}, ""},
+		{"17 dependencies", v1.SystemSpec{Dependencies: ds17}, "must have at most 16"},
+		{"16 dependencies ok", v1.SystemSpec{Dependencies: ds17[:16]}, ""},
+	}
+	ns := newNS(t)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			check(t, &v1.System{ObjectMeta: metav1.ObjectMeta{GenerateName: "s-", Namespace: ns}, Spec: tc.spec}, tc.wantErr)
+		})
+	}
+}
+
+func TestEnvironment(t *testing.T) {
+	needEnv(t)
+	one := func(c v1.ComponentOverride) v1.EnvironmentSpec {
+		return v1.EnvironmentSpec{SystemName: "s", Components: map[string]v1.ComponentOverride{"api": c}}
+	}
+	ttl := func(h int) v1.EnvironmentSpec {
+		return v1.EnvironmentSpec{SystemName: "s", TTL: &metav1.Duration{Duration: time.Duration(h) * time.Hour}}
+	}
+	tests := []struct {
+		name    string
+		spec    v1.EnvironmentSpec
+		wantErr string
+	}{
+		{"commit ok", one(v1.ComponentOverride{Commit: sha40, ImageDigest: dig}), ""},
+		{"ref ok", one(v1.ComponentOverride{Ref: "main"}), ""},
+		{"pr ok", one(v1.ComponentOverride{PullRequest: ptr.To[int32](7)}), ""},
+		{"empty override ok", one(v1.ComponentOverride{}), ""},
+		{"commit and ref", one(v1.ComponentOverride{Commit: sha40, Ref: "main"}), "at most one of"},
+		{"ref and pr", one(v1.ComponentOverride{Ref: "main", PullRequest: ptr.To[int32](1)}), "at most one of"},
+		{"all three", one(v1.ComponentOverride{Commit: sha40, Ref: "main", PullRequest: ptr.To[int32](1)}), "at most one of"},
+		{"short commit", one(v1.ComponentOverride{Commit: "abc123"}), "should match"},
+		{"upper-case commit", one(v1.ComponentOverride{Commit: strings.ToUpper(sha40)}), "should match"},
+		{"bad digest", one(v1.ComponentOverride{Commit: sha40, ImageDigest: "sha256:abc"}), "should match"},
+		{"digest without commit", one(v1.ComponentOverride{ImageDigest: dig}), "imageDigest requires commit"},
+		{"digest with ref", one(v1.ComponentOverride{Ref: "main", ImageDigest: dig}), "imageDigest requires commit"},
+		{"pr zero", one(v1.ComponentOverride{PullRequest: ptr.To[int32](0)}), "greater than or equal to 1"},
+		{"ttl zero", ttl(0), "ttl must be positive"},
+		{"ttl negative", ttl(-1), "ttl must be positive"},
+		{"ttl 1h ok", ttl(1), ""},
+		{"bad component key", v1.EnvironmentSpec{SystemName: "s", Components: map[string]v1.ComponentOverride{"Bad_Key": {}}}, "keys must be DNS labels"},
+		{"long component key", v1.EnvironmentSpec{SystemName: "s", Components: map[string]v1.ComponentOverride{strings.Repeat("a", 64): {}}}, "keys must be DNS labels"},
+		{"bad dependency key", v1.EnvironmentSpec{SystemName: "s", Dependencies: map[string]v1.DependencyBinding{"-x": {ClassName: "c"}}}, "keys must be DNS labels"},
+		{"dependency ok", v1.EnvironmentSpec{SystemName: "s", Dependencies: map[string]v1.DependencyBinding{"pg": {ClassName: "c"}}}, ""},
+		{"ttl max ok", ttl(720), ""},
+		{"ttl too long", ttl(721), "ttl must be at most 720h"},
+		{"bad trust", v1.EnvironmentSpec{SystemName: "s", Trust: "Maybe"}, "Unsupported value"},
+	}
+	ns := newNS(t)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			check(t, &v1.Environment{ObjectMeta: metav1.ObjectMeta{GenerateName: "e-", Namespace: ns}, Spec: tc.spec}, tc.wantErr)
+		})
+	}
+}
+
+func TestEnvironmentImmutableFields(t *testing.T) {
+	needEnv(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*v1.Environment)
+	}{
+		{"systemName", "systemName is immutable", func(e *v1.Environment) { e.Spec.SystemName = "other" }},
+		{"trust", "trust is immutable", func(e *v1.Environment) { e.Spec.Trust = v1.TrustUntrusted }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &v1.Environment{ObjectMeta: metav1.ObjectMeta{GenerateName: "e-", Namespace: newNS(t)}, Spec: v1.EnvironmentSpec{SystemName: "s"}}
+			check(t, e, "")
+			tc.mutate(e)
+			if err := k8s.Update(ctx, e); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+	t.Run("ttl mutable", func(t *testing.T) {
+		e := &v1.Environment{ObjectMeta: metav1.ObjectMeta{GenerateName: "e-", Namespace: newNS(t)}, Spec: v1.EnvironmentSpec{SystemName: "s"}}
+		check(t, e, "")
+		e.Spec.TTL = &metav1.Duration{Duration: time.Hour}
+		if err := k8s.Update(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestEnvironmentTrustDefault(t *testing.T) {
+	needEnv(t)
+	e := &v1.Environment{ObjectMeta: metav1.ObjectMeta{GenerateName: "e-", Namespace: newNS(t)}, Spec: v1.EnvironmentSpec{SystemName: "s"}}
+	check(t, e, "")
+	if e.Spec.Trust != v1.TrustTrusted {
+		t.Fatalf("trust = %q, want Trusted", e.Spec.Trust)
+	}
+}
+
+func TestEnvironmentRevision(t *testing.T) {
+	needEnv(t)
+	rev := func() *v1.EnvironmentRevision {
+		return &v1.EnvironmentRevision{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "r-", Namespace: newNS(t)},
+			Spec: v1.EnvironmentRevisionSpec{
+				EnvironmentName: "e", Trust: v1.TrustTrusted, Hash: strings.Repeat("a", 64),
+				Components: []v1.RevisionComponent{{
+					Name:        "api",
+					ChartSource: v1.ChartSource{Repo: "acme/api", Commit: sha40, Path: "chart"},
+					Image:       v1.RevisionImage{Repository: "ghcr.io/acme/api", Digest: dig},
+				}},
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*v1.EnvironmentRevision)
+		want   string
+	}{
+		{"empty repo", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Repo = "" }, "should be at least 1"},
+		{"repo without owner", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Repo = "acme" }, "should match"},
+		{"empty path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "" }, "should be at least 1"},
+		{"absolute path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "/x" }, "path must be relative"},
+		{"dotdot path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "../x" }, "path must be relative"},
+		{"empty image repository", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Image.Repository = "" }, "should be at least 1"},
+		{"image repository with tag", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Image.Repository = "ghcr.io/a/b:v1" }, "without tag or digest"},
+		{"bad component name", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Name = "Api" }, "should match"},
+		{"empty trust", func(r *v1.EnvironmentRevision) { r.Spec.Trust = "" }, "Unsupported value"},
+		{"empty className", func(r *v1.EnvironmentRevision) {
+			r.Spec.Dependencies = []v1.RevisionDependency{{Name: "pg", ClassName: "", BindingSecretName: "b"}}
+		}, "should be at least 1"},
+		{"empty bindingSecretName", func(r *v1.EnvironmentRevision) {
+			r.Spec.Dependencies = []v1.RevisionDependency{{Name: "pg", ClassName: "c", BindingSecretName: ""}}
+		}, "should be at least 1"},
+		{"bad dependency name", func(r *v1.EnvironmentRevision) {
+			r.Spec.Dependencies = []v1.RevisionDependency{{Name: "PG", ClassName: "c", BindingSecretName: "b"}}
+		}, "should match"},
+		{"dependency ok", func(r *v1.EnvironmentRevision) {
+			r.Spec.Dependencies = []v1.RevisionDependency{{Name: "pg", ClassName: "c", BindingSecretName: "b"}}
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rev()
+			tc.mutate(r)
+			check(t, r, tc.want)
+		})
+	}
+	t.Run("bad hash", func(t *testing.T) {
+		r := rev()
+		r.Spec.Hash = "xyz"
+		check(t, r, "should match")
+	})
+	t.Run("bad commit", func(t *testing.T) {
+		r := rev()
+		r.Spec.Components[0].ChartSource.Commit = "main"
+		check(t, r, "should match")
+	})
+	t.Run("bad digest", func(t *testing.T) {
+		r := rev()
+		r.Spec.Components[0].Image.Digest = "latest"
+		check(t, r, "should match")
+	})
+	t.Run("spec immutable", func(t *testing.T) {
+		r := rev()
+		check(t, r, "")
+		r.Spec.Components[0].ChartSource.Path = "other"
+		err := k8s.Update(context.Background(), r)
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec is immutable") {
+			t.Fatalf("want immutable rejection, got %v", err)
+		}
+	})
+	t.Run("metadata mutable", func(t *testing.T) {
+		r := rev()
+		check(t, r, "")
+		r.Labels = map[string]string{"k": "v"}
+		if err := k8s.Update(context.Background(), r); err != nil {
+			t.Fatalf("label update rejected: %v", err)
+		}
+	})
+}
