@@ -1,0 +1,659 @@
+// Package controller wires resolve, render and apply into the Environment
+// reconciler. It is the only package that imports the others.
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	"github.com/Jacobbrewer1/stackyard/internal/apply"
+	"github.com/Jacobbrewer1/stackyard/internal/github"
+	"github.com/Jacobbrewer1/stackyard/internal/render"
+	"github.com/Jacobbrewer1/stackyard/internal/resolve"
+)
+
+const (
+	Finalizer = "stackyard.dev/teardown"
+	// KeepRevisions is how many Revisions are kept per Environment.
+	KeepRevisions = 5
+	// AnnotationSequence orders an Environment's Revisions (monotonic, set by the controller).
+	AnnotationSequence = "stackyard.dev/sequence"
+	// AnnotationOrphan, set to "true" on an Environment, makes teardown leave its objects in place.
+	AnnotationOrphan = "stackyard.dev/orphan-on-delete"
+
+	CondResolved          = "Resolved"
+	CondDependenciesReady = "DependenciesReady"
+	CondDeployed          = "Deployed"
+	CondReady             = "Ready"
+
+	fetchTimeout     = 30 * time.Second
+	idxStatusNS      = "status.namespace"
+	resolveRetry     = time.Minute
+	systemRetry      = 30 * time.Second
+	pruneRetry       = time.Minute
+	defaultPoll      = 10 * time.Second
+	defaultReadyPoll = 5 * time.Minute
+)
+
+// +kubebuilder:rbac:groups=stackyard.dev,resources=environments,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=stackyard.dev,resources=environments/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=stackyard.dev,resources=environments/finalizers,verbs=update
+// +kubebuilder:rbac:groups=stackyard.dev,resources=systems,verbs=get;list;watch
+// +kubebuilder:rbac:groups=stackyard.dev,resources=environmentrevisions,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=serviceaccounts;resourcequotas;limitranges,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=stackyard-env-apply
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=impersonate,resourceNames=stackyard-apply
+
+// EnvironmentReconciler drives an Environment through resolve, render,
+// validate and apply. Reconcile is idempotent and driven by status.
+type EnvironmentReconciler struct {
+	client.Client
+	APIReader     client.Reader // uncached reads: readiness, teardown, revision sequencing
+	Scheme        *runtime.Scheme
+	Charts        *github.TarballClient
+	Applier       *apply.Applier
+	Recorder      record.EventRecorder // optional
+	Log           *slog.Logger
+	MaxConcurrent int
+	// RequeueAfter is the poll interval while workloads are not Available;
+	// ReadyRequeueAfter is the resync interval once Ready.
+	RequeueAfter      time.Duration
+	ReadyRequeueAfter time.Duration
+}
+
+// SetupWithManager registers the reconciler. It watches Environments (spec
+// changes and deletion), the Deployments stackyard applied, and Systems.
+func (r *EnvironmentReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
+	err := mgr.GetFieldIndexer().IndexField(ctx, &v1.Environment{}, idxStatusNS, func(o client.Object) []string {
+		if ns := o.(*v1.Environment).Status.Namespace; ns != "" {
+			return []string{ns}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("index %s: %w", idxStatusNS, err)
+	}
+	deleting := predicate.NewPredicateFuncs(func(o client.Object) bool { return !o.GetDeletionTimestamp().IsZero() })
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&v1.Environment{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, deleting))).
+		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.envsForDeployment)).
+		Watches(&v1.System{}, handler.EnqueueRequestsFromMapFunc(r.envsForSystem)).
+		WithOptions(controller.Options{MaxConcurrentReconciles: max(r.MaxConcurrent, 1)}).
+		Complete(r)
+}
+
+func (r *EnvironmentReconciler) envsForDeployment(ctx context.Context, o client.Object) []reconcile.Request {
+	var list v1.EnvironmentList
+	if err := r.List(ctx, &list, client.MatchingFields{idxStatusNS: o.GetNamespace()}); err != nil {
+		r.log().Error("list environments for deployment", "namespace", o.GetNamespace(), "err", err)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, e := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&e)})
+	}
+	return reqs
+}
+
+func (r *EnvironmentReconciler) envsForSystem(ctx context.Context, o client.Object) []reconcile.Request {
+	var list v1.EnvironmentList
+	if err := r.List(ctx, &list, client.InNamespace(o.GetNamespace())); err != nil {
+		r.log().Error("list environments for system", "system", o.GetName(), "err", err)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, e := range list.Items {
+		if e.Spec.SystemName == o.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&e)})
+		}
+	}
+	return reqs
+}
+
+func (r *EnvironmentReconciler) log() *slog.Logger {
+	if r.Log != nil {
+		return r.Log
+	}
+	return slog.Default()
+}
+
+func durOr(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
+}
+
+func (r *EnvironmentReconciler) event(env *v1.Environment, eventType, reason, msg string) {
+	if r.Recorder != nil {
+		if len(msg) > 1000 {
+			msg = msg[:1000] + "..."
+		}
+		r.Recorder.Event(env, eventType, reason, msg)
+	}
+}
+
+// Reconcile implements reconcile.Reconciler.
+func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var env v1.Environment
+	if err := r.Get(ctx, req.NamespacedName, &env); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.Applier.Forget(req.NamespacedName)
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if !env.DeletionTimestamp.IsZero() {
+		return r.teardown(ctx, &env)
+	}
+	if controllerutil.AddFinalizer(&env, Finalizer) {
+		// A metadata change does not bump generation, so carry on instead of waiting for an event.
+		if err := r.Update(ctx, &env); err != nil {
+			failed("Finalizer")
+			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+		}
+	}
+
+	orig := env.DeepCopy()
+	res, err := r.deploy(ctx, &env)
+	env.Status.ObservedGeneration = env.Generation
+	if !equality.Semantic.DeepEqual(orig.Status, env.Status) {
+		if perr := r.Status().Patch(ctx, &env, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
+			failed("StatusPatch")
+			if err != nil {
+				r.log().Error("reconcile failed and status patch failed", "environment", env.Name, "err", err)
+			}
+			// Never wrapped with a terminal error: a lost status write must be retried.
+			return ctrl.Result{}, fmt.Errorf("patch status: %w", perr)
+		}
+	}
+	return res, err
+}
+
+// stop records a not-Ready outcome for cond and marks the conditions after it
+// Unknown so stale Trues are not left behind. Ready mirrors the reason.
+func stop(env *v1.Environment, cond string, status metav1.ConditionStatus, reason, msg string) {
+	order := []string{CondResolved, CondDependenciesReady, CondDeployed}
+	setCond(env, cond, status, reason, msg)
+	if i := slices.Index(order, cond); i >= 0 {
+		for _, later := range order[i+1:] {
+			setCond(env, later, metav1.ConditionUnknown, "Blocked", "waiting on "+cond)
+		}
+	}
+	setCond(env, CondReady, metav1.ConditionFalse, reason, msg)
+}
+
+func setCond(env *v1.Environment, t string, s metav1.ConditionStatus, reason, msg string) {
+	if len(msg) > 4000 {
+		msg = msg[:4000] + "..."
+	}
+	meta.SetStatusCondition(&env.Status.Conditions, metav1.Condition{
+		Type: t, Status: s, Reason: reason, Message: msg, ObservedGeneration: env.Generation,
+	})
+}
+
+func (r *EnvironmentReconciler) deploy(ctx context.Context, env *v1.Environment) (ctrl.Result, error) {
+	if env.Spec.Trust == v1.TrustUntrusted {
+		stop(env, CondResolved, metav1.ConditionFalse, "UntrustedNotSupported", "trust: Untrusted is not supported in v0.1")
+		failed("UntrustedNotSupported")
+		return ctrl.Result{}, reconcile.TerminalError(errors.New("untrusted environments are not supported"))
+	}
+
+	var sys v1.System
+	if err := r.Get(ctx, types.NamespacedName{Namespace: env.Namespace, Name: env.Spec.SystemName}, &sys); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The System watch re-queues us when it appears; the timer is a backstop.
+			stop(env, CondResolved, metav1.ConditionFalse, "SystemNotFound", fmt.Sprintf("System %q not found", env.Spec.SystemName))
+			failed("SystemNotFound")
+			return ctrl.Result{RequeueAfter: systemRetry}, nil
+		}
+		failed("SystemGet")
+		return ctrl.Result{}, fmt.Errorf("get system: %w", err)
+	}
+
+	done := phase("resolve")
+	spec, err := resolve.Literal(env, &sys)
+	done()
+	if err != nil {
+		reason := "ResolveFailed"
+		if errors.Is(err, resolve.ErrResolutionNotImplemented) {
+			reason = "ResolutionNotImplemented"
+		}
+		stop(env, CondResolved, metav1.ConditionFalse, reason, err.Error())
+		failed(reason)
+		// Not terminal: the System may change (watched), so poll rather than give up.
+		return ctrl.Result{RequeueAfter: resolveRetry}, nil
+	}
+	setCond(env, CondResolved, metav1.ConditionTrue, "Resolved", "all components are pinned")
+
+	if len(sys.Spec.Dependencies) > 0 {
+		stop(env, CondDependenciesReady, metav1.ConditionFalse, "NotImplemented", "dependencies are not implemented yet")
+		failed("DependenciesNotImplemented")
+		return ctrl.Result{}, reconcile.TerminalError(errors.New("dependencies are not implemented yet"))
+	}
+	setCond(env, CondDependenciesReady, metav1.ConditionTrue, "NoDependencies", "the System declares no dependencies")
+
+	rev, err := r.ensureRevision(ctx, env, spec)
+	if err != nil {
+		failed("RevisionCreate")
+		return ctrl.Result{}, fmt.Errorf("ensure revision: %w", err)
+	}
+	env.Status.DesiredRevision = rev.Name
+
+	// ponytail: an applied revision's workloads are not re-rendered, so
+	// out-of-band drift is not corrected until the revision changes or one of
+	// its Deployments disappears. Re-apply on a timer if that proves too weak.
+	needApply := env.Status.AppliedRevision != rev.Name || !meta.IsStatusConditionTrue(env.Status.Conditions, CondDeployed)
+	if !needApply {
+		_, missing, err := r.inventoryDeployments(ctx, env)
+		if err != nil {
+			failed("ListDeployments")
+			return ctrl.Result{}, err
+		}
+		needApply = len(missing) > 0
+	}
+
+	var objs []*unstructured.Unstructured
+	if needApply {
+		var res *ctrl.Result
+		if objs, res, err = r.renderAll(ctx, env, rev); res != nil {
+			return *res, err
+		}
+	}
+	ns, err := r.Applier.EnsureNamespace(ctx, env)
+	if err != nil {
+		reason := "NamespaceFailed"
+		if errors.Is(err, apply.ErrNamespaceConflict) {
+			reason = "NamespaceConflict"
+			err = reconcile.TerminalError(err)
+		}
+		stop(env, CondDeployed, metav1.ConditionFalse, reason, err.Error())
+		failed(reason)
+		return ctrl.Result{}, err
+	}
+	env.Status.Namespace = ns
+	if needApply {
+		done = phase("apply")
+		inv, err := r.Applier.Apply(ctx, env, ns, objs, env.Status.Inventory)
+		done()
+		env.Status.Inventory = inv
+		if err != nil {
+			stop(env, CondDeployed, metav1.ConditionFalse, "ApplyFailed", err.Error())
+			failed("ApplyFailed")
+			return ctrl.Result{}, fmt.Errorf("apply: %w", err)
+		}
+		env.Status.AppliedRevision = rev.Name
+		setCond(env, CondDeployed, metav1.ConditionTrue, "Applied", "revision "+rev.Name+" applied")
+	}
+
+	res, err := r.readiness(ctx, env)
+	if err != nil {
+		return res, err
+	}
+	if perr := r.pruneRevisions(ctx, env); perr != nil {
+		// Housekeeping: never fails the deploy, but is retried.
+		failed("RevisionPrune")
+		r.log().Warn("prune revisions", "environment", env.Name, "err", perr)
+		if res.RequeueAfter == 0 || res.RequeueAfter > pruneRetry {
+			res.RequeueAfter = pruneRetry
+		}
+	}
+	return res, nil
+}
+
+// ensureRevision creates the immutable Revision for spec if absent, stamping
+// it with the next sequence number. Re-selecting an older Revision bumps its
+// sequence so that "newest" always means "most recently desired".
+func (r *EnvironmentReconciler) ensureRevision(ctx context.Context, env *v1.Environment, spec v1.EnvironmentRevisionSpec) (*v1.EnvironmentRevision, error) {
+	name := resolve.RevisionName(env.Name, spec.Hash)
+	if env.Status.DesiredRevision == name {
+		var rev v1.EnvironmentRevision
+		if err := r.Get(ctx, types.NamespacedName{Namespace: env.Namespace, Name: name}, &rev); err == nil {
+			return &rev, nil
+		}
+	}
+	var list v1.EnvironmentRevisionList
+	if err := r.APIReader.List(ctx, &list, client.InNamespace(env.Namespace)); err != nil {
+		return nil, fmt.Errorf("list revisions: %w", err)
+	}
+	var (
+		maxSeq   int
+		existing *v1.EnvironmentRevision
+	)
+	for i := range list.Items {
+		rev := &list.Items[i]
+		if !metav1.IsControlledBy(rev, env) {
+			continue
+		}
+		maxSeq = max(maxSeq, sequence(rev))
+		if rev.Name == name {
+			existing = rev
+		}
+	}
+	if existing != nil {
+		if sequence(existing) < maxSeq {
+			orig := existing.DeepCopy()
+			setSequence(existing, maxSeq+1)
+			if err := r.Patch(ctx, existing, client.MergeFrom(orig)); err != nil {
+				return nil, fmt.Errorf("bump revision sequence: %w", err)
+			}
+		}
+		return existing, nil
+	}
+	rev := &v1.EnvironmentRevision{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: env.Namespace},
+		Spec:       spec,
+	}
+	setSequence(rev, maxSeq+1)
+	if err := controllerutil.SetControllerReference(env, rev, r.Scheme); err != nil {
+		return nil, fmt.Errorf("set owner: %w", err)
+	}
+	if err := r.Create(ctx, rev); client.IgnoreAlreadyExists(err) != nil {
+		return nil, fmt.Errorf("create: %w", err)
+	}
+	return rev, nil
+}
+
+func sequence(rev *v1.EnvironmentRevision) int {
+	n, _ := strconv.Atoi(rev.Annotations[AnnotationSequence])
+	return n
+}
+
+func setSequence(rev *v1.EnvironmentRevision, n int) {
+	if rev.Annotations == nil {
+		rev.Annotations = map[string]string{}
+	}
+	rev.Annotations[AnnotationSequence] = strconv.Itoa(n)
+}
+
+// renderAll fetches, renders and validates every component. A non-nil result
+// means the reconcile must stop and return it with the error.
+func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environment, rev *v1.EnvironmentRevision) ([]*unstructured.Unstructured, *ctrl.Result, error) {
+	ns := apply.NamespaceName(env.UID, env.Name)
+	bindings := map[string]string{}
+	for _, d := range rev.Spec.Dependencies {
+		bindings[d.Name] = d.BindingSecretName
+	}
+
+	defer phase("render")()
+	var (
+		all  []*unstructured.Unstructured
+		seen = map[v1.InventoryRef]bool{}
+	)
+	for _, c := range rev.Spec.Components {
+		files, err := r.fetch(ctx, c)
+		if err != nil {
+			res, err := r.fetchFailure(env, c.Name, err)
+			return nil, &res, err
+		}
+		objs, err := render.Render(ctx, files, render.Input{
+			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings,
+		})
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				stop(env, CondDeployed, metav1.ConditionFalse, "RenderTimeout", fmt.Sprintf("component %q: %v", c.Name, err))
+				failed("RenderTimeout")
+				return nil, &ctrl.Result{}, fmt.Errorf("render component %q: %w", c.Name, err) // retryable
+			}
+			stop(env, CondDeployed, metav1.ConditionFalse, "RenderRejected", fmt.Sprintf("component %q: %v", c.Name, err))
+			failed("RenderRejected")
+			return nil, &ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("component %q: %w", c.Name, err))
+		}
+		for _, o := range objs {
+			gvk := o.GroupVersionKind()
+			ref := v1.InventoryRef{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Name: o.GetName()}
+			if seen[ref] {
+				msg := fmt.Sprintf("component %q: %s %q is rendered more than once", c.Name, gvk.Kind, o.GetName())
+				stop(env, CondDeployed, metav1.ConditionFalse, "RenderRejected", msg)
+				failed("RenderRejected")
+				return nil, &ctrl.Result{}, reconcile.TerminalError(errors.New(msg))
+			}
+			seen[ref] = true
+		}
+		all = append(all, objs...)
+	}
+	return all, nil, nil
+}
+
+func (r *EnvironmentReconciler) fetch(ctx context.Context, c v1.RevisionComponent) (map[string][]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	return r.Charts.FetchChart(ctx, c.ChartSource.Repo, c.ChartSource.Commit, c.ChartSource.Path)
+}
+
+// fetchFailure turns a fetch error into a condition, a metric and the result
+// to return: terminal for faults a retry cannot fix, delayed for rate limits,
+// retried with backoff for everything else.
+func (r *EnvironmentReconciler) fetchFailure(env *v1.Environment, component string, err error) (ctrl.Result, error) {
+	var se *github.StatusError
+	isStatus := errors.As(err, &se)
+	msg := fmt.Sprintf("component %q: %v", component, err)
+	var reason string
+	switch {
+	case errors.Is(err, github.ErrInvalid), errors.Is(err, github.ErrNoChart), isStatus && se.Code == 404:
+		reason = "ChartNotFound"
+	case errors.Is(err, github.ErrBadArchive):
+		reason = "ChartRejected"
+	case isStatus && se.RateLimited:
+		stop(env, CondDeployed, metav1.ConditionFalse, "RateLimited", msg)
+		failed("RateLimited")
+		return ctrl.Result{RequeueAfter: max(se.RetryAfter, systemRetry)}, nil
+	case isStatus && (se.Code == 401 || se.Code == 403):
+		reason = "FetchUnauthorized"
+	default:
+		stop(env, CondDeployed, metav1.ConditionFalse, "FetchFailed", msg)
+		failed("FetchFailed")
+		return ctrl.Result{}, fmt.Errorf("fetch chart %q: %w", component, err)
+	}
+	stop(env, CondDeployed, metav1.ConditionFalse, reason, msg)
+	failed(reason)
+	return ctrl.Result{}, reconcile.TerminalError(errors.New(msg))
+}
+
+// inventoryDeployments reads, uncached, every Deployment in the applied
+// inventory. Missing ones are reported by name.
+func (r *EnvironmentReconciler) inventoryDeployments(ctx context.Context, env *v1.Environment) (deps []*appsv1.Deployment, missing []string, err error) {
+	if env.Status.Namespace == "" {
+		return nil, nil, nil
+	}
+	for _, ref := range env.Status.Inventory {
+		if ref.Group != "apps" || ref.Kind != "Deployment" {
+			continue
+		}
+		var d appsv1.Deployment
+		switch err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: env.Status.Namespace, Name: ref.Name}, &d); {
+		case apierrors.IsNotFound(err):
+			missing = append(missing, ref.Name)
+		case err != nil:
+			return nil, nil, fmt.Errorf("get deployment %q: %w", ref.Name, err)
+		default:
+			deps = append(deps, &d)
+		}
+	}
+	return deps, missing, nil
+}
+
+// readiness sets Ready from the Deployments in the applied inventory.
+func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environment) (ctrl.Result, error) {
+	defer phase("readiness")()
+	deps, missing, err := r.inventoryDeployments(ctx, env)
+	if err != nil {
+		failed("ListDeployments")
+		return ctrl.Result{}, err
+	}
+	var waiting []string
+	for _, m := range missing {
+		waiting = append(waiting, m+" (missing)")
+	}
+	for _, d := range deps {
+		if reason := notAvailable(d); reason != "" {
+			waiting = append(waiting, d.Name+" ("+reason+")")
+		}
+	}
+	if len(waiting) > 0 {
+		slices.Sort(waiting)
+		setCond(env, CondReady, metav1.ConditionFalse, "WorkloadsNotAvailable", "waiting for Deployments: "+strings.Join(waiting, ", "))
+		return ctrl.Result{RequeueAfter: durOr(r.RequeueAfter, defaultPoll)}, nil
+	}
+	setCond(env, CondReady, metav1.ConditionTrue, "Ready", "all workloads are available")
+	return ctrl.Result{RequeueAfter: durOr(r.ReadyRequeueAfter, defaultReadyPoll)}, nil
+}
+
+// notAvailable returns why d is not Available, or "" if it is.
+func notAvailable(d *appsv1.Deployment) string {
+	if d.Status.ObservedGeneration < d.Generation {
+		return "spec not yet observed"
+	}
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentProgressing && c.Reason == "ProgressDeadlineExceeded" {
+			return "ProgressDeadlineExceeded: " + c.Message
+		}
+	}
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentAvailable && c.Status == corev1.ConditionTrue {
+			return ""
+		}
+	}
+	return "not Available"
+}
+
+// pruneRevisions keeps at most KeepRevisions Revisions owned by env, always
+// including the applied and desired ones.
+func (r *EnvironmentReconciler) pruneRevisions(ctx context.Context, env *v1.Environment) error {
+	var list v1.EnvironmentRevisionList
+	if err := r.List(ctx, &list, client.InNamespace(env.Namespace)); err != nil {
+		return fmt.Errorf("list revisions: %w", err)
+	}
+	var owned []v1.EnvironmentRevision
+	for _, rev := range list.Items {
+		if metav1.IsControlledBy(&rev, env) {
+			owned = append(owned, rev)
+		}
+	}
+	var errs []error
+	for _, name := range revisionsToDelete(owned, KeepRevisions, env.Status.AppliedRevision, env.Status.DesiredRevision) {
+		rev := &v1.EnvironmentRevision{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: env.Namespace}}
+		errs = append(errs, client.IgnoreNotFound(r.Delete(ctx, rev)))
+	}
+	return errors.Join(errs...)
+}
+
+// revisionsToDelete returns the names to delete so that at most keep remain:
+// protected revisions always stay, and the highest-sequence others fill the rest.
+func revisionsToDelete(revs []v1.EnvironmentRevision, keep int, protected ...string) []string {
+	slices.SortFunc(revs, func(a, b v1.EnvironmentRevision) int {
+		if c := sequence(&b) - sequence(&a); c != 0 {
+			return c
+		}
+		if c := b.CreationTimestamp.Compare(a.CreationTimestamp.Time); c != 0 {
+			return c
+		}
+		return strings.Compare(b.Name, a.Name)
+	})
+	room := keep
+	for _, rev := range revs {
+		if slices.Contains(protected, rev.Name) {
+			room--
+		}
+	}
+	var del []string
+	for _, rev := range revs {
+		switch {
+		case slices.Contains(protected, rev.Name):
+		case room > 0:
+			room--
+		default:
+			del = append(del, rev.Name)
+		}
+	}
+	return del
+}
+
+// teardown deletes the workload namespace, then releases the finalizer once
+// the namespace is gone or terminating. With the orphan annotation it leaves
+// everything in place and records what it left.
+func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environment) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(env, Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	defer phase("teardown")()
+	name := apply.NamespaceName(env.UID, env.Name)
+
+	if env.Annotations[AnnotationOrphan] == "true" {
+		orphaned := []string{"Namespace/" + name}
+		for _, ref := range env.Status.Inventory {
+			orphaned = append(orphaned, ref.Kind+"/"+ref.Name)
+		}
+		r.event(env, corev1.EventTypeWarning, "Orphaned", "left in place (orphan-on-delete): "+strings.Join(orphaned, ", "))
+		return r.release(ctx, env)
+	}
+
+	var ns corev1.Namespace
+	err := r.APIReader.Get(ctx, types.NamespacedName{Name: name}, &ns)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		failed("NamespaceGet")
+		return ctrl.Result{}, fmt.Errorf("get namespace: %w", err)
+	case ns.Labels[apply.LabelEnvUID] != string(env.UID):
+		// Not ours: never delete a namespace we did not create.
+		failed("ForeignNamespace")
+		r.event(env, corev1.EventTypeWarning, "ForeignNamespace", fmt.Sprintf("namespace %q is not owned by this environment; left in place", name))
+		r.log().Warn("namespace is not owned by this environment; leaving it", "namespace", name, "environment", env.Name)
+	case ns.DeletionTimestamp.IsZero():
+		if err := r.Delete(ctx, &ns, client.Preconditions{UID: &ns.UID}); client.IgnoreNotFound(err) != nil {
+			failed("NamespaceDelete")
+			return ctrl.Result{}, fmt.Errorf("delete namespace: %w", err)
+		}
+	}
+	// Re-read: the namespace controller finishes asynchronously (and does not exist in envtest).
+	err = r.APIReader.Get(ctx, types.NamespacedName{Name: name}, &ns)
+	switch {
+	case err != nil && !apierrors.IsNotFound(err):
+		failed("NamespaceGet")
+		return ctrl.Result{}, fmt.Errorf("get namespace: %w", err)
+	case err == nil && ns.DeletionTimestamp.IsZero() && ns.Labels[apply.LabelEnvUID] == string(env.UID):
+		return ctrl.Result{RequeueAfter: durOr(r.RequeueAfter, defaultPoll)}, nil
+	}
+	return r.release(ctx, env)
+}
+
+func (r *EnvironmentReconciler) release(ctx context.Context, env *v1.Environment) (ctrl.Result, error) {
+	r.Applier.Forget(client.ObjectKeyFromObject(env))
+	controllerutil.RemoveFinalizer(env, Finalizer)
+	if err := r.Update(ctx, env); err != nil {
+		failed("Finalizer")
+		return ctrl.Result{}, client.IgnoreNotFound(fmt.Errorf("remove finalizer: %w", err))
+	}
+	return ctrl.Result{}, nil
+}

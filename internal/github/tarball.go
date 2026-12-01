@@ -1,0 +1,210 @@
+// Package github fetches chart sources from GitHub's tarball API.
+package github
+
+import (
+	"archive/tar"
+	"cmp"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultMaxBytes caps the decompressed size of a fetched tarball.
+	DefaultMaxBytes = 20 << 20
+	maxFiles        = 2000
+	maxFileBytes    = 5 << 20
+)
+
+var (
+	repoRE   = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	commitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+var (
+	// ErrInvalid wraps a repo, commit or path that can never be fetched.
+	ErrInvalid = errors.New("invalid chart reference")
+	// ErrNoChart means the commit has no files under the chart path.
+	ErrNoChart = errors.New("no files under chart path")
+)
+
+// StatusError is returned when GitHub answers with a non-200 status.
+type StatusError struct {
+	Code int
+	// RateLimited is set for 429 and for 403 responses that carry rate-limit
+	// headers; RetryAfter says how long to wait (zero if unknown).
+	RateLimited bool
+	RetryAfter  time.Duration
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("github: unexpected status %d (rate limited: %t)", e.Code, e.RateLimited)
+}
+
+func statusError(resp *http.Response, now time.Time) *StatusError {
+	e := &StatusError{Code: resp.StatusCode}
+	h := resp.Header
+	if secs, err := strconv.Atoi(h.Get("Retry-After")); err == nil {
+		e.RetryAfter = time.Duration(secs) * time.Second
+	}
+	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && e.RetryAfter == 0 && h.Get("X-RateLimit-Remaining") == "0" {
+		e.RetryAfter = max(time.Unix(reset, 0).Sub(now), 0)
+	}
+	e.RateLimited = resp.StatusCode == http.StatusTooManyRequests ||
+		(resp.StatusCode == http.StatusForbidden && (h.Get("Retry-After") != "" || h.Get("X-RateLimit-Remaining") == "0"))
+	return e
+}
+
+// TarballClient downloads a repository at a commit and extracts one directory.
+type TarballClient struct {
+	BaseURL  string // e.g. https://api.github.com
+	Token    string // optional
+	HTTP     *http.Client
+	MaxBytes int64 // decompressed cap; DefaultMaxBytes when zero
+	// RateLimitRemaining, if set, receives X-RateLimit-Remaining from every response.
+	RateLimitRemaining func(int)
+}
+
+// FetchChart returns the regular files under dir at repo@commit, keyed by
+// their path relative to dir. Symlinks, hardlinks, absolute paths and ".."
+// are rejected, as are tarballs over the size or file-count caps.
+func (c *TarballClient) FetchChart(ctx context.Context, repo, commit, dir string) (map[string][]byte, error) {
+	if !repoRE.MatchString(repo) || !commitRE.MatchString(commit) {
+		return nil, fmt.Errorf("%w: repo %q or commit %q", ErrInvalid, repo, commit)
+	}
+	prefix := path.Clean(dir)
+	if path.IsAbs(dir) || prefix == ".." || strings.HasPrefix(prefix, "../") {
+		return nil, fmt.Errorf("%w: chart path %q", ErrInvalid, dir)
+	}
+	if prefix == "." {
+		prefix = ""
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.BaseURL, "/")+"/repos/"+repo+"/tarball/"+commit, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := cmp.Or(c.HTTP, http.DefaultClient).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch tarball: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && c.RateLimitRemaining != nil {
+		c.RateLimitRemaining(n)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(resp, time.Now())
+	}
+	files, err := extract(resp.Body, prefix, cmp.Or(c.MaxBytes, DefaultMaxBytes))
+	if err != nil {
+		return nil, fmt.Errorf("extract %s@%s: %w", repo, commit, err)
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("%w: %q in %s@%s", ErrNoChart, dir, repo, commit)
+	}
+	return files, nil
+}
+
+// ErrBadArchive wraps a tarball that breaks the extraction rules; it is a
+// property of the commit, so retrying cannot help.
+var ErrBadArchive = errors.New("unacceptable chart archive")
+
+var errTooBig = fmt.Errorf("%w: tarball exceeds size cap", ErrBadArchive)
+
+// capReader fails once more than n bytes have been read (bounds gzip bombs).
+type capReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	if c.n <= 0 {
+		return 0, errTooBig
+	}
+	if int64(len(p)) > c.n {
+		p = p[:c.n]
+	}
+	n, err := c.r.Read(p)
+	c.n -= int64(n)
+	return n, err
+}
+
+func extract(r io.Reader, prefix string, maxBytes int64) (map[string][]byte, error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, fmt.Errorf("gzip: %w", err)
+	}
+	cr := &capReader{r: gz, n: maxBytes}
+	tr := tar.NewReader(cr)
+	files := map[string][]byte{}
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			// Drain so gzip verifies its CRC and length trailer.
+			if _, err := io.Copy(io.Discard, cr); err != nil {
+				return nil, fmt.Errorf("gzip trailer: %w", err)
+			}
+			return files, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tar: %w", err)
+		}
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+		name := h.Name
+		if strings.HasPrefix(name, "/") || slices.Contains(strings.Split(name, "/"), "..") {
+			return nil, fmt.Errorf("%w: unsafe path %q", ErrBadArchive, name)
+		}
+		// Strip GitHub's <owner>-<repo>-<sha>/ top-level directory.
+		_, rel, ok := strings.Cut(path.Clean(name), "/")
+		if !ok {
+			continue
+		}
+		if prefix != "" {
+			if rel != prefix && !strings.HasPrefix(rel, prefix+"/") {
+				continue
+			}
+			rel = strings.TrimPrefix(strings.TrimPrefix(rel, prefix), "/")
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			continue
+		case tar.TypeReg:
+		default: // symlink, hardlink, device, fifo, GNU sparse
+			return nil, fmt.Errorf("%w: %q: unsupported entry type %q", ErrBadArchive, name, string(h.Typeflag))
+		}
+		for k := range h.PAXRecords {
+			if strings.HasPrefix(k, "GNU.sparse") {
+				return nil, fmt.Errorf("%w: %q: sparse files are not allowed", ErrBadArchive, name)
+			}
+		}
+		if ext := strings.ToLower(path.Ext(rel)); ext == ".tgz" || ext == ".tar" || strings.HasSuffix(strings.ToLower(rel), ".tar.gz") {
+			return nil, fmt.Errorf("%w: %q: packaged archives are not allowed", ErrBadArchive, name)
+		}
+		if h.Size > maxFileBytes || h.Size > cr.n {
+			return nil, fmt.Errorf("%q: %w", name, errTooBig)
+		}
+		if len(files) >= maxFiles {
+			return nil, fmt.Errorf("%w: more than %d files", ErrBadArchive, maxFiles)
+		}
+		b, err := io.ReadAll(io.LimitReader(tr, h.Size))
+		if err != nil {
+			return nil, fmt.Errorf("read %q: %w", name, err)
+		}
+		files[rel] = b
+	}
+}

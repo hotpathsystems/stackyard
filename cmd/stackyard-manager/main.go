@@ -5,21 +5,34 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	"github.com/Jacobbrewer1/stackyard/internal/apply"
+	"github.com/Jacobbrewer1/stackyard/internal/controller"
+	"github.com/Jacobbrewer1/stackyard/internal/github"
 )
 
 // RBAC the manager needs for secure metrics and leader election. Reconciler
-// permissions are added with the reconciler in M2.
+// permissions live with the reconciler (internal/controller).
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
@@ -38,11 +51,16 @@ func run() error {
 		healthAddr    = flag.String("health-probe-bind-address", ":8081", "address the health probe endpoint binds to")
 		leaderElect   = flag.Bool("leader-elect", false, "enable leader election")
 		maxConcurrent = flag.Int("max-concurrent-reconciles", 4, "concurrent Environment reconciles")
-		maxEnvs       = flag.Int("max-environments", 400, "global cap on Environments")
+		githubAPI     = flag.String("github-api-url", "https://api.github.com", "GitHub API base URL")
+		githubToken   = flag.String("github-token-file", "", "file holding a GitHub token (optional)")
+		quotaPods     = flag.String("env-quota-pods", "50", "ResourceQuota pods per environment namespace")
+		quotaCPU      = flag.String("env-quota-requests-cpu", "8", "ResourceQuota requests.cpu per environment namespace")
+		quotaMemory   = flag.String("env-quota-requests-memory", "16Gi", "ResourceQuota requests.memory per environment namespace")
+		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
 	)
 	flag.Parse()
-	if *maxConcurrent < 1 || *maxEnvs < 1 {
-		return fmt.Errorf("max-concurrent-reconciles (%d) and max-environments (%d) must be >= 1", *maxConcurrent, *maxEnvs)
+	if *maxConcurrent < 1 {
+		return fmt.Errorf("max-concurrent-reconciles (%d) must be >= 1", *maxConcurrent)
 	}
 
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -57,12 +75,43 @@ func run() error {
 		return fmt.Errorf("add stackyard scheme: %w", err)
 	}
 
+	quota := apply.DefaultQuota()
+	for name, v := range map[corev1.ResourceName]string{
+		corev1.ResourcePods: *quotaPods, corev1.ResourceRequestsCPU: *quotaCPU,
+		corev1.ResourceRequestsMemory: *quotaMemory, "count/secrets": *quotaSecrets,
+	} {
+		q, err := resource.ParseQuantity(v)
+		if err != nil {
+			return fmt.Errorf("quota %s=%q: %w", name, v, err)
+		}
+		quota[name] = q
+	}
+	var token string
+	if *githubToken != "" {
+		b, err := os.ReadFile(*githubToken)
+		if err != nil {
+			return fmt.Errorf("read github token: %w", err)
+		}
+		token = strings.TrimSpace(string(b))
+	}
+
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
 		return fmt.Errorf("get kubeconfig: %w", err)
 	}
+	// Only objects stackyard created are cached; Secrets are never cached.
+	owned, err := labels.NewRequirement(apply.LabelEnvUID, selection.Exists, nil)
+	if err != nil {
+		return fmt.Errorf("label requirement: %w", err)
+	}
+	ownedOnly := cache.ByObject{Label: labels.NewSelector().Add(*owned)}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: scheme,
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.Namespace{}:  ownedOnly,
+			&appsv1.Deployment{}: ownedOnly,
+		}},
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 		Metrics: metricsserver.Options{
 			BindAddress:    *metricsAddr,
 			SecureServing:  true,
@@ -83,8 +132,24 @@ func run() error {
 		return fmt.Errorf("add readyz: %w", err)
 	}
 
-	// M2: register the EnvironmentReconciler here, passing *maxConcurrent and *maxEnvs.
-	log.Info("starting manager", "maxConcurrentReconciles", *maxConcurrent, "maxEnvironments", *maxEnvs)
+	rec := &controller.EnvironmentReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    scheme,
+		Recorder:  mgr.GetEventRecorderFor("stackyard"),
+		Charts: &github.TarballClient{
+			BaseURL: *githubAPI, Token: token, HTTP: &http.Client{Timeout: time.Minute},
+			RateLimitRemaining: controller.ObserveRateLimit,
+		},
+		Applier:       &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: cfg, Scheme: scheme, Quota: quota},
+		Log:           log,
+		MaxConcurrent: *maxConcurrent,
+	}
+	ctx := ctrl.SetupSignalHandler()
+	if err := rec.SetupWithManager(ctx, mgr); err != nil {
+		return fmt.Errorf("setup environment reconciler: %w", err)
+	}
+	log.Info("starting manager", "maxConcurrentReconciles", *maxConcurrent)
 
-	return mgr.Start(ctrl.SetupSignalHandler())
+	return mgr.Start(ctx)
 }

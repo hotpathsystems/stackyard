@@ -1,0 +1,151 @@
+package apply
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/transport"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+)
+
+// ImpersonatedClient returns a client acting as the environment's
+// stackyard-apply ServiceAccount, cached per environment UID. All of them share
+// one underlying HTTP transport; only the impersonation headers differ.
+func (a *Applier) ImpersonatedClient(env *v1.Environment, ns string) (client.Client, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e, ok := a.clients[env.UID]; ok {
+		return e.c, nil
+	}
+	if a.base == nil {
+		base, err := rest.HTTPClientFor(a.Config)
+		if err != nil {
+			return nil, fmt.Errorf("build http client: %w", err)
+		}
+		a.base = base
+	}
+	hc := &http.Client{
+		Timeout: a.base.Timeout,
+		Transport: transport.NewImpersonatingRoundTripper(transport.ImpersonationConfig{
+			UserName: fmt.Sprintf("system:serviceaccount:%s:%s", ns, ApplyServiceAccount),
+		}, a.base.Transport),
+	}
+	c, err := client.New(a.Config, client.Options{Scheme: a.Scheme, Mapper: a.Client.RESTMapper(), HTTPClient: hc})
+	if err != nil {
+		return nil, fmt.Errorf("build impersonating client: %w", err)
+	}
+	if a.clients == nil {
+		a.clients = map[types.UID]cachedClient{}
+	}
+	a.clients[env.UID] = cachedClient{key: client.ObjectKeyFromObject(env), c: c}
+	return c, nil
+}
+
+type cachedClient struct {
+	key types.NamespacedName
+	c   client.Client
+}
+
+// Forget drops the cached impersonating client of a deleted environment.
+func (a *Applier) Forget(key types.NamespacedName) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for uid, e := range a.clients {
+		if e.key == key {
+			delete(a.clients, uid)
+		}
+	}
+}
+
+func refOf(o *unstructured.Unstructured) v1.InventoryRef {
+	gvk := o.GroupVersionKind()
+	return v1.InventoryRef{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Name: o.GetName()}
+}
+
+// Apply server-side applies objs into ns as the environment's apply
+// ServiceAccount, then deletes objects in prev that are no longer rendered.
+// It returns the new inventory; on error the inventory is prev plus whatever
+// was applied, so a later prune still sees it.
+func (a *Applier) Apply(ctx context.Context, env *v1.Environment, ns string, objs []*unstructured.Unstructured, prev []v1.InventoryRef) ([]v1.InventoryRef, error) {
+	c, err := a.ImpersonatedClient(env, ns)
+	if err != nil {
+		return prev, err
+	}
+	inv := make([]v1.InventoryRef, 0, len(objs))
+	seen := map[v1.InventoryRef]bool{}
+	for _, o := range objs {
+		if o.GetNamespace() != ns {
+			return unionRefs(prev, inv), fmt.Errorf("%s %q is in namespace %q, not %q", o.GetKind(), o.GetName(), o.GetNamespace(), ns)
+		}
+		obj := o.DeepCopy()
+		labels := obj.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[LabelEnvUID] = string(env.UID) // selects this environment in label-scoped caches
+		obj.SetLabels(labels)
+		if err := a.apply(ctx, c, obj); err != nil {
+			return unionRefs(prev, inv), fmt.Errorf("apply %s %q: %w", o.GetKind(), o.GetName(), err)
+		}
+		r := refOf(o)
+		seen[r] = true
+		inv = append(inv, r)
+	}
+	var pruneErr error
+	for _, r := range prev {
+		if seen[r] {
+			continue
+		}
+		if err := prune(ctx, c, env, ns, r); err != nil {
+			// Keep it in the inventory so the next reconcile retries.
+			inv = append(inv, r)
+			if pruneErr == nil {
+				pruneErr = fmt.Errorf("prune %s %q: %w", r.Kind, r.Name, err)
+			}
+		}
+	}
+	return inv, pruneErr
+}
+
+// prune deletes r from ns if it still exists and carries this environment's
+// label. An object that is gone, or a kind the cluster no longer serves, is success.
+func prune(ctx context.Context, c client.Client, env *v1.Environment, ns string, r v1.InventoryRef) error {
+	stale := &unstructured.Unstructured{}
+	stale.SetGroupVersionKind(schema.GroupVersionKind{Group: r.Group, Version: r.Version, Kind: r.Kind})
+	err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: r.Name}, stale)
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if stale.GetLabels()[LabelEnvUID] != string(env.UID) {
+		return nil // not ours: the inventory is untrusted input
+	}
+	uid := stale.GetUID()
+	err = c.Delete(ctx, stale, client.Preconditions{UID: &uid})
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil
+	}
+	return err
+}
+
+func unionRefs(a, b []v1.InventoryRef) []v1.InventoryRef {
+	out := append([]v1.InventoryRef(nil), a...)
+	for _, r := range b {
+		if !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}

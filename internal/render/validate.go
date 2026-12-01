@@ -1,0 +1,171 @@
+package render
+
+import (
+	"fmt"
+	"regexp"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+// AllowedKinds is the explicit allowlist of "apiVersion/Kind". Everything
+// else, including every cluster-scoped kind, ServiceAccount, Role and
+// RoleBinding, is rejected. config/rbac/env-apply-clusterrole.yaml must grant
+// exactly these.
+var AllowedKinds = map[string]bool{
+	"apps/v1/Deployment":                     true,
+	"apps/v1/StatefulSet":                    true,
+	"v1/Service":                             true,
+	"v1/ConfigMap":                           true,
+	"v1/Secret":                              true,
+	"v1/PersistentVolumeClaim":               true,
+	"batch/v1/Job":                           true,
+	"batch/v1/CronJob":                       true,
+	"policy/v1/PodDisruptionBudget":          true,
+	"autoscaling/v2/HorizontalPodAutoscaler": true,
+}
+
+// podSpecPath locates the PodSpec in the kinds that carry one.
+var podSpecPath = map[string][]string{
+	"apps/v1/Deployment":  {"spec", "template", "spec"},
+	"apps/v1/StatefulSet": {"spec", "template", "spec"},
+	"batch/v1/Job":        {"spec", "template", "spec"},
+	"batch/v1/CronJob":    {"spec", "jobTemplate", "spec", "template", "spec"},
+}
+
+// applyServiceAccount is the ServiceAccount stackyard applies as; charts must
+// not run pods under it (keep in sync with internal/apply.ApplyServiceAccount).
+const applyServiceAccount = "stackyard-apply"
+
+var pinnedRE = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
+// validate returns every guardrail violation in o and defaults an empty
+// metadata.namespace to ns.
+func validate(o *unstructured.Unstructured, ns string) []string {
+	gvk := o.GroupVersionKind()
+	key := gvk.Version + "/" + gvk.Kind
+	if gvk.Group != "" {
+		key = gvk.Group + "/" + key
+	}
+	id := fmt.Sprintf("%s %q", key, o.GetName())
+	var v []string
+	add := func(format string, a ...any) { v = append(v, id+": "+fmt.Sprintf(format, a...)) }
+
+	switch {
+	case gvk.Kind == "" || gvk.Version == "":
+		add("missing apiVersion or kind")
+		return v
+	case gvk.Kind == "List":
+		add("List kinds are not allowed")
+		return v
+	case o.GetName() == "":
+		add("missing metadata.name")
+	}
+	if _, ok := o.GetAnnotations()["helm.sh/hook"]; ok {
+		add("helm hooks are not allowed")
+	}
+	if !AllowedKinds[key] {
+		add("kind is not allowed (not on the allowlist, or cluster-scoped)")
+		return v
+	}
+	switch got := o.GetNamespace(); got {
+	case "":
+		o.SetNamespace(ns)
+	case ns:
+	default:
+		add("metadata.namespace %q is not the environment namespace %q", got, ns)
+	}
+	switch key {
+	case "v1/Service":
+		if t, _, _ := unstructured.NestedString(o.Object, "spec", "type"); t != "" && t != string(corev1.ServiceTypeClusterIP) {
+			add("Service type %q is not allowed (only ClusterIP)", t)
+		}
+		if ips, _, _ := unstructured.NestedSlice(o.Object, "spec", "externalIPs"); len(ips) > 0 {
+			add("Service externalIPs are not allowed")
+		}
+		if _, found, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerIP"); found {
+			add("Service loadBalancerIP is not allowed")
+		}
+	case "v1/Secret":
+		if t, _, _ := unstructured.NestedString(o.Object, "type"); t == string(corev1.SecretTypeServiceAccountToken) {
+			add("Secrets of type %s are not allowed", corev1.SecretTypeServiceAccountToken)
+		}
+		if _, ok := o.GetAnnotations()[corev1.ServiceAccountNameKey]; ok {
+			add("annotation %s is not allowed", corev1.ServiceAccountNameKey)
+		}
+	case "v1/PersistentVolumeClaim":
+		for _, f := range []string{"volumeName", "dataSource", "dataSourceRef"} {
+			if _, found, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", f); found {
+				add("PersistentVolumeClaim spec.%s is not allowed", f)
+			}
+		}
+	}
+	if path, ok := podSpecPath[key]; ok {
+		m, found, err := unstructured.NestedMap(o.Object, path...)
+		var ps corev1.PodSpec
+		if err == nil && found {
+			err = runtime.DefaultUnstructuredConverter.FromUnstructured(m, &ps)
+		}
+		if err != nil {
+			add("invalid pod spec: %v", err)
+		} else {
+			v = append(v, validatePodSpec(id, &ps)...)
+		}
+	}
+	return v
+}
+
+func validatePodSpec(id string, ps *corev1.PodSpec) []string {
+	var v []string
+	add := func(format string, a ...any) { v = append(v, id+": "+fmt.Sprintf(format, a...)) }
+	if ps.HostNetwork {
+		add("hostNetwork is not allowed")
+	}
+	if ps.HostPID {
+		add("hostPID is not allowed")
+	}
+	if ps.HostIPC {
+		add("hostIPC is not allowed")
+	}
+	if ps.ServiceAccountName == applyServiceAccount || ps.DeprecatedServiceAccount == applyServiceAccount {
+		add("pods may not run as the %s ServiceAccount", applyServiceAccount)
+	}
+	for _, vol := range ps.Volumes {
+		if vol.HostPath != nil {
+			add("hostPath volume %q is not allowed", vol.Name)
+		}
+		if vol.Projected != nil {
+			for _, src := range vol.Projected.Sources {
+				if src.ServiceAccountToken != nil {
+					add("projected serviceAccountToken volume %q is not allowed", vol.Name)
+				}
+			}
+		}
+	}
+	var cs []corev1.Container
+	cs = append(cs, ps.InitContainers...)
+	cs = append(cs, ps.Containers...)
+	for _, c := range cs {
+		for _, p := range c.Ports {
+			if p.HostPort != 0 {
+				add("container %q uses hostPort %d", c.Name, p.HostPort)
+			}
+		}
+		if !pinnedRE.MatchString(c.Image) {
+			add("container %q image %q is not pinned by @sha256 digest", c.Name, c.Image)
+		}
+		if sc := c.SecurityContext; sc != nil {
+			if sc.Privileged != nil && *sc.Privileged {
+				add("container %q is privileged", c.Name)
+			}
+			if sc.AllowPrivilegeEscalation != nil && *sc.AllowPrivilegeEscalation {
+				add("container %q allows privilege escalation", c.Name)
+			}
+			if sc.Capabilities != nil && len(sc.Capabilities.Add) > 0 {
+				add("container %q adds capabilities %v", c.Name, sc.Capabilities.Add)
+			}
+		}
+	}
+	return v
+}
