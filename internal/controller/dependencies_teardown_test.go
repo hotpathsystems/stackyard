@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"strings"
 	"testing"
 	"time"
@@ -28,15 +29,6 @@ func classFixture(t *testing.T, name string, f *fakeProvider) (*EnvironmentRecon
 	})
 	r.Providers = deps.Registry{v1.DependencyTypePostgres: f}
 	return r, env
-}
-
-func condOf(env *v1.Environment, typ string) *metav1.Condition {
-	for i := range env.Status.Conditions {
-		if env.Status.Conditions[i].Type == typ {
-			return &env.Status.Conditions[i]
-		}
-	}
-	return nil
 }
 
 func freshEnv(t *testing.T, env *v1.Environment) *v1.Environment {
@@ -111,7 +103,7 @@ func TestDeprovisionPendingPastTheTimeoutIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := freshEnv(t, env)
-	c = condOf(got, CondDeprovisioned)
+	c = meta.FindStatusCondition(got.Status.Conditions, CondDeprovisioned)
 	if c == nil || c.Reason != ReasonDependencyStuck || !strings.Contains(c.Message, "cannot drop database") || !strings.Contains(c.Message, AnnotationOrphan) {
 		t.Fatalf("past the timeout: Deprovisioned = %+v, want DependencyStuck carrying CNPG's message and the override", c)
 	}

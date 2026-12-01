@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -218,13 +219,6 @@ func (r *EnvironmentReconciler) log() *slog.Logger {
 	return slog.Default()
 }
 
-func durOr(d, def time.Duration) time.Duration {
-	if d > 0 {
-		return d
-	}
-	return def
-}
-
 func (r *EnvironmentReconciler) event(env *v1.Environment, eventType, reason, msg string) {
 	if r.Recorder != nil {
 		if len(msg) > 1000 {
@@ -263,11 +257,11 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return r.expire(ctx, &env)
 		}
 		if r.pin(&env) {
-			events = append(events, pendingEvent{corev1.EventTypeNormal, "Pinned", pinnedMsg})
+			events = append(events, pendingEvent{corev1.EventTypeNormal, ReasonPinned, pinnedMsg})
 		}
 	}
 	if warn > 0 {
-		events = append(events, pendingEvent{corev1.EventTypeWarning, "ExpiringSoon",
+		events = append(events, pendingEvent{corev1.EventTypeWarning, ReasonExpiringSoon,
 			fmt.Sprintf("expires at %s (within %s); change the value of annotation %s to extend", env.Status.ExpiresAt.UTC().Format(time.RFC3339), warn, AnnotationExtend)})
 	}
 	res, err := r.deploy(ctx, &env, orig)
@@ -298,7 +292,7 @@ func stop(env *v1.Environment, cond string, status metav1.ConditionStatus, reaso
 	setCond(env, cond, status, reason, msg)
 	if i := slices.Index(order, cond); i >= 0 {
 		for _, later := range order[i+1:] {
-			setCond(env, later, metav1.ConditionUnknown, "Blocked", "waiting on "+cond)
+			setCond(env, later, metav1.ConditionUnknown, ReasonBlocked, "waiting on "+cond)
 		}
 	}
 	setCond(env, CondReady, metav1.ConditionFalse, reason, msg)
@@ -316,7 +310,7 @@ func setCond(env *v1.Environment, t string, s metav1.ConditionStatus, reason, ms
 // orig is the Environment as read; deploy may write status early (see provision) and keeps its resourceVersion current.
 func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Environment) (ctrl.Result, error) {
 	if env.Spec.Trust == v1.TrustUntrusted {
-		stop(env, CondResolved, metav1.ConditionFalse, "UntrustedNotSupported", "trust: Untrusted is not supported in v0.1")
+		stop(env, CondResolved, metav1.ConditionFalse, ReasonUntrustedNotSupported, "trust: Untrusted is not supported in v0.1")
 		failed("UntrustedNotSupported")
 		return ctrl.Result{}, reconcile.TerminalError(errors.New("untrusted environments are not supported"))
 	}
@@ -325,7 +319,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	if err := r.Get(ctx, types.NamespacedName{Namespace: env.Namespace, Name: env.Spec.SystemName}, &sys); err != nil {
 		if apierrors.IsNotFound(err) {
 			// The System watch re-queues us when it appears; the timer is a backstop.
-			stop(env, CondResolved, metav1.ConditionFalse, "SystemNotFound", fmt.Sprintf("System %q not found", env.Spec.SystemName))
+			stop(env, CondResolved, metav1.ConditionFalse, ReasonSystemNotFound, fmt.Sprintf("System %q not found", env.Spec.SystemName))
 			failed("SystemNotFound")
 			return ctrl.Result{RequeueAfter: systemRetry}, nil
 		}
@@ -335,18 +329,18 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 
 	classes, err := r.classesFor(ctx, env, &sys)
 	if err != nil {
-		stop(env, CondResolved, metav1.ConditionFalse, "ResolveFailed", "reading DependencyClasses failed (details in the manager log)")
+		stop(env, CondResolved, metav1.ConditionFalse, ReasonResolveFailed, "reading DependencyClasses failed (details in the manager log)")
 		failed("ClassGet")
 		return ctrl.Result{}, err
 	}
 	switch msg, err := r.capacity(ctx, env, &sys, classes); {
 	case err != nil:
-		stop(env, CondResolved, metav1.ConditionFalse, "ResolveFailed", "counting environments failed (details in the manager log)")
+		stop(env, CondResolved, metav1.ConditionFalse, ReasonResolveFailed, "counting environments failed (details in the manager log)")
 		failed("CapacityList")
 		return ctrl.Result{}, err
 	case msg != "":
 		// Steady state, not a fault: no reconcile_errors_total.
-		stop(env, CondResolved, metav1.ConditionFalse, "CapacityExceeded", msg)
+		stop(env, CondResolved, metav1.ConditionFalse, ReasonCapacityExceeded, msg)
 		return ctrl.Result{RequeueAfter: capacityRetry}, nil
 	}
 	done := phase("resolve")
@@ -355,7 +349,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	if err != nil {
 		return r.resolveFailure(ctx, env, err)
 	}
-	setCond(env, CondResolved, metav1.ConditionTrue, "Resolved", "all components are resolved to commits and digests")
+	setCond(env, CondResolved, metav1.ConditionTrue, ReasonResolved, "all components are resolved to commits and digests")
 
 	bindings, egress, stopped, err := r.provision(ctx, env, orig, spec.Dependencies, classes)
 	if stopped != nil {
@@ -391,9 +385,9 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	}
 	ns, err := r.Applier.EnsureNamespace(ctx, env, egress)
 	if err != nil {
-		reason := "NamespaceFailed"
+		reason := ReasonNamespaceFailed
 		if errors.Is(err, apply.ErrNamespaceConflict) {
-			reason = "NamespaceConflict"
+			reason = ReasonNamespaceConflict
 			err = reconcile.TerminalError(err)
 		}
 		stop(env, CondDeployed, metav1.ConditionFalse, reason, err.Error())
@@ -408,7 +402,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 				return res, nil
 			}
 			r.log().Error("apply binding Secrets", "environment", env.Name, "namespace", ns, "err", err)
-			stop(env, CondDeployed, metav1.ConditionFalse, "BindingFailed", "writing the binding Secrets failed (details in the manager log)")
+			stop(env, CondDeployed, metav1.ConditionFalse, ReasonBindingFailed, "writing the binding Secrets failed (details in the manager log)")
 			failed("BindingFailed")
 			return ctrl.Result{}, fmt.Errorf("apply bindings: %w", err)
 		}
@@ -422,12 +416,12 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 			if res, ok := r.rbacPropagating(ctx, env, ns, err); ok {
 				return res, nil
 			}
-			stop(env, CondDeployed, metav1.ConditionFalse, "ApplyFailed", err.Error())
+			stop(env, CondDeployed, metav1.ConditionFalse, ReasonApplyFailed, err.Error())
 			failed("ApplyFailed")
 			return ctrl.Result{}, fmt.Errorf("apply: %w", err)
 		}
 		env.Status.AppliedRevision = rev.Name
-		setCond(env, CondDeployed, metav1.ConditionTrue, "Applied", "revision "+rev.Name+" applied")
+		setCond(env, CondDeployed, metav1.ConditionTrue, ReasonApplied, "revision "+rev.Name+" applied")
 	}
 
 	res, err := r.readiness(ctx, env)
@@ -481,28 +475,28 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 		retryErr error
 	)
 	r.log().Warn("resolve failed", "environment", env.Name, "namespace", env.Namespace, "err", err)
-	reason, msg := "ResolveFailed", "resolution failed: upstream error (details in the manager log)"
+	reason, msg := ReasonResolveFailed, "resolution failed: upstream error (details in the manager log)"
 	switch {
 	case errors.Is(err, resolve.ErrFork):
-		reason, msg, terminal = "UntrustedNotSupported", err.Error(), true
+		reason, msg, terminal = ReasonUntrustedNotSupported, err.Error(), true
 	case errors.Is(err, registry.ErrRegistryNotAllowed):
-		reason, msg, terminal = "RegistryNotAllowed", err.Error(), true
+		reason, msg, terminal = ReasonRegistryNotAllowed, err.Error(), true
 	case errors.Is(err, github.ErrInvalidRef):
-		reason, msg, terminal = "InvalidRef", err.Error(), true
+		reason, msg, terminal = ReasonInvalidRef, err.Error(), true
 	case errors.As(err, &rl):
-		reason, msg = "RateLimited", err.Error()
+		reason, msg = ReasonRateLimited, err.Error()
 		res.RequeueAfter = max(rl.Reset.Sub(r.now()), time.Second) + rand.N(10*time.Second)
 	case errors.Is(err, github.ErrNotFound):
-		reason, msg, res.RequeueAfter = "RefNotFound", err.Error(), refRetry
+		reason, msg, res.RequeueAfter = ReasonRefNotFound, err.Error(), refRetry
 	case errors.Is(err, registry.ErrImageNotFound):
-		reason, msg, res.RequeueAfter = "ImageNotFound", err.Error(), imageRetry
+		reason, msg, res.RequeueAfter = ReasonImageNotFound, err.Error(), imageRetry
 		// CI may lag the commit; stop waiting (but keep polling) after the
 		// timeout. The clock only runs for the same image and spec: a ref that
 		// moved, or an edited Environment, starts a new wait.
 		if c := meta.FindStatusCondition(env.Status.Conditions, CondResolved); c != nil && c.Status == metav1.ConditionFalse &&
 			waiting(c.Reason) && c.Message == msg && c.ObservedGeneration == env.Generation &&
-			r.now().Sub(c.LastTransitionTime.Time) > durOr(r.ResolutionTimeout, DefaultResolutionTimeout) {
-			reason, res.RequeueAfter = "ResolutionTimedOut", refRetry
+			r.now().Sub(c.LastTransitionTime.Time) > cmp.Or(r.ResolutionTimeout, DefaultResolutionTimeout) {
+			reason, res.RequeueAfter = ReasonResolutionTimedOut, refRetry
 		}
 	case errors.As(err, &ce):
 		reason, msg, res.RequeueAfter = ce.Reason, err.Error(), resolveRetry
@@ -549,7 +543,9 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 	return res, nil
 }
 
-func waiting(reason string) bool { return reason == "ImageNotFound" || reason == "ResolutionTimedOut" }
+func waiting(reason string) bool {
+	return reason == ReasonImageNotFound || reason == ReasonResolutionTimedOut
+}
 
 // ensureRevision creates the immutable Revision for spec if absent, stamping
 // it with the next sequence number. Re-selecting an older Revision bumps its
@@ -641,11 +637,11 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 		})
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-				stop(env, CondDeployed, metav1.ConditionFalse, "RenderTimeout", fmt.Sprintf("component %q: %v", c.Name, err))
+				stop(env, CondDeployed, metav1.ConditionFalse, ReasonRenderTimeout, fmt.Sprintf("component %q: %v", c.Name, err))
 				failed("RenderTimeout")
 				return nil, &ctrl.Result{}, fmt.Errorf("render component %q: %w", c.Name, err) // retryable
 			}
-			stop(env, CondDeployed, metav1.ConditionFalse, "RenderRejected", fmt.Sprintf("component %q: %v", c.Name, err))
+			stop(env, CondDeployed, metav1.ConditionFalse, ReasonRenderRejected, fmt.Sprintf("component %q: %v", c.Name, err))
 			failed("RenderRejected")
 			return nil, &ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("component %q: %w", c.Name, err))
 		}
@@ -654,7 +650,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 			ref := v1.InventoryRef{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Name: o.GetName()}
 			if seen[ref] {
 				msg := fmt.Sprintf("component %q: %s %q is rendered more than once", c.Name, gvk.Kind, o.GetName())
-				stop(env, CondDeployed, metav1.ConditionFalse, "RenderRejected", msg)
+				stop(env, CondDeployed, metav1.ConditionFalse, ReasonRenderRejected, msg)
 				failed("RenderRejected")
 				return nil, &ctrl.Result{}, reconcile.TerminalError(errors.New(msg))
 			}
@@ -681,17 +677,17 @@ func (r *EnvironmentReconciler) fetchFailure(env *v1.Environment, component stri
 	var reason string
 	switch {
 	case errors.Is(err, github.ErrInvalid), errors.Is(err, github.ErrNoChart), isStatus && se.Code == 404:
-		reason = "ChartNotFound"
+		reason = ReasonChartNotFound
 	case errors.Is(err, github.ErrBadArchive):
-		reason = "ChartRejected"
+		reason = ReasonChartRejected
 	case isStatus && se.RateLimited:
-		stop(env, CondDeployed, metav1.ConditionFalse, "RateLimited", msg)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonRateLimited, msg)
 		failed("RateLimited")
 		return ctrl.Result{RequeueAfter: max(se.RetryAfter, systemRetry)}, nil
 	case isStatus && (se.Code == 401 || se.Code == 403):
-		reason = "FetchUnauthorized"
+		reason = ReasonFetchUnauthorized
 	default:
-		stop(env, CondDeployed, metav1.ConditionFalse, "FetchFailed", msg)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonFetchFailed, msg)
 		failed("FetchFailed")
 		return ctrl.Result{}, fmt.Errorf("fetch chart %q: %w", component, err)
 	}
@@ -742,11 +738,11 @@ func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environme
 	}
 	if len(waiting) > 0 {
 		slices.Sort(waiting)
-		setCond(env, CondReady, metav1.ConditionFalse, "WorkloadsNotAvailable", "waiting for Deployments: "+strings.Join(waiting, ", "))
-		return ctrl.Result{RequeueAfter: durOr(r.RequeueAfter, defaultPoll)}, nil
+		setCond(env, CondReady, metav1.ConditionFalse, ReasonWorkloadsNotAvailable, "waiting for Deployments: "+strings.Join(waiting, ", "))
+		return ctrl.Result{RequeueAfter: cmp.Or(r.RequeueAfter, defaultPoll)}, nil
 	}
-	setCond(env, CondReady, metav1.ConditionTrue, "Ready", "all workloads are available")
-	return ctrl.Result{RequeueAfter: jitter(durOr(r.ReadyRequeueAfter, defaultReadyPoll))}, nil
+	setCond(env, CondReady, metav1.ConditionTrue, ReasonReady, "all workloads are available")
+	return ctrl.Result{RequeueAfter: jitter(cmp.Or(r.ReadyRequeueAfter, defaultReadyPoll))}, nil
 }
 
 // notAvailable returns why d is not Available, or "" if it is.
@@ -835,7 +831,7 @@ func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environmen
 			orphaned = append(orphaned, ref.Kind+"/"+ref.Name)
 		}
 		orphaned = append(orphaned, r.existingDependencies(ctx, env)...)
-		r.event(env, corev1.EventTypeWarning, "Orphaned", "left in place (orphan-on-delete): "+strings.Join(orphaned, ", "))
+		r.event(env, corev1.EventTypeWarning, ReasonOrphaned, "left in place (orphan-on-delete): "+strings.Join(orphaned, ", "))
 		return r.release(ctx, env)
 	}
 
@@ -856,7 +852,7 @@ func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environmen
 	case ns.Labels[apply.LabelEnvUID] != string(env.UID):
 		// Not ours: never delete a namespace we did not create.
 		failed("ForeignNamespace")
-		r.event(env, corev1.EventTypeWarning, "ForeignNamespace", fmt.Sprintf("namespace %q is not owned by this environment; left in place", name))
+		r.event(env, corev1.EventTypeWarning, ReasonForeignNamespace, fmt.Sprintf("namespace %q is not owned by this environment; left in place", name))
 		r.log().Warn("namespace is not owned by this environment; leaving it", "namespace", name, "environment", env.Name)
 	case ns.DeletionTimestamp.IsZero():
 		if err := r.Delete(ctx, &ns, client.Preconditions{UID: &ns.UID}); client.IgnoreNotFound(err) != nil {
@@ -871,7 +867,7 @@ func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environmen
 		failed("NamespaceGet")
 		return ctrl.Result{}, fmt.Errorf("get namespace: %w", err)
 	case err == nil && ns.DeletionTimestamp.IsZero() && ns.Labels[apply.LabelEnvUID] == string(env.UID):
-		return ctrl.Result{RequeueAfter: durOr(r.RequeueAfter, defaultPoll)}, nil
+		return ctrl.Result{RequeueAfter: cmp.Or(r.RequeueAfter, defaultPoll)}, nil
 	}
 	return r.release(ctx, env)
 }

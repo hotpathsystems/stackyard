@@ -55,4 +55,5 @@ e2e: ## kind e2e suite (cluster stays up; see e2e-down)
 	E2E_KUBECONFIG=$(CURDIR)/bin/e2e.kubeconfig go test -tags e2e ./test/e2e/... -count=1 -v -timeout 20m
 
 e2e-down: ## delete the e2e kind cluster
-	hack/e2e-teardown.sh
+	kind delete cluster --name $(or $(E2E_CLUSTER),stackyard-e2e)
+	rm -f bin/e2e.kubeconfig

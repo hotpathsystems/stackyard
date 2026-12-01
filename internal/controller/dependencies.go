@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,8 +31,6 @@ import (
 const (
 	// CondDeprovisioned reports teardown of dependencies on a deleting Environment.
 	CondDeprovisioned = "Deprovisioned"
-	// ReasonDependencyStuck is Deprovisioned=False when teardown has waited longer than the dependency timeout.
-	ReasonDependencyStuck = "DependencyStuck"
 	// DefaultDependencyTimeout is how long teardown may wait on a dependency before it is reported stuck.
 	DefaultDependencyTimeout = 5 * time.Minute
 
@@ -74,7 +73,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		want = append(want, v1.ProvisionedDependency{Name: d.Name, ClassName: d.ClassName, Class: classSpec(classes[d.ClassName])})
 	}
 	if len(want) == 0 && len(env.Status.Dependencies) == 0 {
-		setCond(env, CondDependenciesReady, metav1.ConditionTrue, "NoDependencies", "the System declares no dependencies")
+		setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonNoDependencies, "the System declares no dependencies")
 		return nil, nil, nil, nil
 	}
 	defer phase("dependencies")()
@@ -83,7 +82,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		return nil, nil, res, err
 	}
 	if len(want) == 0 {
-		setCond(env, CondDependenciesReady, metav1.ConditionTrue, "NoDependencies", "the System declares no dependencies")
+		setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonNoDependencies, "the System declares no dependencies")
 		return nil, nil, nil, nil
 	}
 	if err := r.record(ctx, env, orig, want); err != nil {
@@ -127,7 +126,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		failed(deps.ReasonDependencyProvisioning)
 		return nil, nil, &ctrl.Result{RequeueAfter: provisionPoll}, nil
 	}
-	setCond(env, CondDependenciesReady, metav1.ConditionTrue, "Provisioned", "all dependencies are provisioned and bound")
+	setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonProvisioned, "all dependencies are provisioned and bound")
 	return data, egress, nil, nil
 }
 
@@ -220,7 +219,7 @@ func (r *EnvironmentReconciler) rbacPropagating(ctx context.Context, env *v1.Env
 		return ctrl.Result{}, false
 	}
 	r.log().Warn("forbidden right after namespace creation, retrying", "environment", env.Name, "namespace", ns, "err", err)
-	stop(env, CondDeployed, metav1.ConditionFalse, "RBACPropagating", "waiting for the new namespace's RBAC to take effect: "+err.Error())
+	stop(env, CondDeployed, metav1.ConditionFalse, ReasonRBACPropagating, "waiting for the new namespace's RBAC to take effect: "+err.Error())
 	failed("RBACPropagating")
 	return ctrl.Result{RequeueAfter: rbacRetry}, true
 }
@@ -281,21 +280,21 @@ func (r *EnvironmentReconciler) deprovision(ctx context.Context, env *v1.Environ
 		}
 		switch err := p.Deprovision(ctx, requestFor(env, rec)); {
 		case errors.Is(err, deps.ErrPending):
-			if env.DeletionTimestamp != nil && r.now().Sub(env.DeletionTimestamp.Time) > durOr(r.DependencyTimeout, DefaultDependencyTimeout) {
+			if env.DeletionTimestamp != nil && r.now().Sub(env.DeletionTimestamp.Time) > cmp.Or(r.DependencyTimeout, DefaultDependencyTimeout) {
 				return false, r.deprovisionStuck(ctx, env, rec, ReasonDependencyStuck, err.Error()), nil
 			}
 			r.setDeprovisioned(ctx, env, "Deprovisioning", fmt.Sprintf("dependency %q: %v", rec.Name, err))
-			return false, ctrl.Result{RequeueAfter: durOr(r.RequeueAfter, defaultPoll)}, nil
+			return false, ctrl.Result{RequeueAfter: cmp.Or(r.RequeueAfter, defaultPoll)}, nil
 		case err != nil:
 			failed("Deprovision")
 			r.log().Error("deprovision failed", "environment", env.Name, "dependency", rec.Name, "err", err)
-			reason, msg := "DeprovisionFailed", fmt.Sprintf("dependency %q: deprovisioning failed (details in the manager log)", rec.Name)
+			reason, msg := ReasonDeprovisionFailed, fmt.Sprintf("dependency %q: deprovisioning failed (details in the manager log)", rec.Name)
 			var de *deps.Error
 			if errors.As(err, &de) {
 				reason, msg = de.Reason, fmt.Sprintf("dependency %q: %v", rec.Name, err)
 			}
 			r.setDeprovisioned(ctx, env, reason, msg)
-			r.event(env, corev1.EventTypeWarning, "DeprovisionFailed", msg)
+			r.event(env, corev1.EventTypeWarning, ReasonDeprovisionFailed, msg)
 			return false, ctrl.Result{}, fmt.Errorf("deprovision %q: %w", rec.Name, err)
 		}
 	}

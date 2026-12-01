@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"strings"
 	"sync"
 	"testing"
@@ -578,7 +579,7 @@ func TestExpiryDeletesEnvironment(t *testing.T) {
 		t.Fatal("expired environment was not deleted")
 	}
 	// (Deleting bumps metadata.generation, so only status and reason are checked.)
-	if c := condOf(got, CondExpired); c == nil || c.Status != metav1.ConditionTrue || c.Reason != "Expired" {
+	if c := meta.FindStatusCondition(got.Status.Conditions, CondExpired); c == nil || c.Status != metav1.ConditionTrue || c.Reason != "Expired" {
 		t.Fatalf("Expired condition = %+v", c)
 	}
 

@@ -12,6 +12,16 @@ DIGEST=sha256:$(printf 'a%.0s' {1..64})
 
 tpl() { helm template stackyard "$CHART" -n stackyard-system --kube-version "$KV" "$@"; }
 
+# notes renders NOTES.txt (helm template does not show it) via a scratch copy.
+SCRATCH=$(mktemp -d)
+trap 'rm -rf "$SCRATCH"' EXIT
+notes() {
+  rm -rf "$SCRATCH/chart"
+  cp -r "$CHART" "$SCRATCH/chart"
+  mv "$SCRATCH/chart/templates/NOTES.txt" "$SCRATCH/chart/templates/notes.txt"
+  helm template stackyard "$SCRATCH/chart" -n stackyard-system --kube-version "$KV" --debug "$@" 2>&1 || true # --debug prints the text although it is not valid YAML
+}
+
 if [ "${1:-}" = "-update" ]; then
   tpl >"$GOLDEN"
   echo "wrote $GOLDEN"
@@ -40,7 +50,7 @@ fi
 out=$(tpl)
 check "default: 4 CRDs, each keep-annotated" test "$(grep -c '^kind: CustomResourceDefinition' <<<"$out")" = 4 -a "$(grep -c 'helm.sh/resource-policy: keep' <<<"$out")" = 4
 check "default: image tag v<appVersion>" has 'image: "ghcr.io/jacobbrewer1/stackyard:v0.1.0"' <<<"$out"
-check "default: both VAPs trust the release SA" test "$(grep -c "system:serviceaccount:stackyard-system:stackyard-manager'" <<<"$out")" = 2
+check "default: both VAPs match the manager SA" test "$(grep -c "endsWith(':stackyard-manager')" <<<"$out")" = 2
 check "default: no token mount" lacks github-token-file <<<"$out"
 
 out=$(tpl --set image.tag=foo --set image.digest="$DIGEST")
@@ -57,7 +67,8 @@ out=$(tpl --set policies.install=false)
 check "policies.install=false drops VAPs" lacks ValidatingAdmissionPolicy <<<"$out"
 
 out=$(helm template stackyard "$CHART" -n other-ns --kube-version "$KV" --set serviceAccount.name=mgr)
-check "namespace and SA name reach the VAPs" has "system:serviceaccount:other-ns:mgr'" <<<"$out"
+check "SA name reaches the VAPs" has "endsWith(':mgr')" <<<"$out"
+check "namespace reaches the lease Role" has 'namespace: other-ns' <<<"$out"
 check "namespace and SA name reach the binding" has 'name: mgr' <<<"$out"
 
 out=$(tpl --set github.tokenSecret=gh-token --set registry.authSecret=reg-auth)
@@ -75,5 +86,24 @@ check "replicas=2 without leader election is refused" nocmd tpl --set replicas=2
 check "replicas=2 with leader election renders" tpl --set replicas=2
 check "malformed digest rejected by schema" nocmd tpl --set image.digest=sha256:xyz
 check "unknown value rejected by schema" nocmd tpl --set nonsense=1
+
+check "extraArgs cannot enable insecure github" nocmd tpl --set 'extraArgs={--allow-insecure-github}'
+for bad in https://ghcr.io ghcr.io/path 10.0.0.1 '[::1]' 'a b'; do
+  check "registry '$bad' rejected by schema" nocmd tpl --set "registry.allowedRegistries={$bad}"
+done
+check "registry host:port accepted" tpl --set 'registry.allowedRegistries={registry.local:5000}'
+
+check "default notes: no warnings" lacks WARNING <<<"$(notes)"
+out=$(tpl)
+check "default: leases are a namespaced Role" has 'kind: Role$' <<<"$out"
+check "default: lease Role in release namespace" has 'name: stackyard-manager-leader-election' <<<"$out"
+check "default: no cluster-wide lease rule" test "$(awk '/^kind: ClusterRole$/{c=1} /^kind: /&&!/ClusterRole$/{c=0} c&&/leases/' <<<"$out" | wc -l)" = 0
+check "default: runAsGroup set" has 'runAsGroup: 65532' <<<"$out"
+check "default: metrics reader ClusterRole" has 'name: stackyard-metrics-reader' <<<"$out"
+check "metrics.readerClusterRole=false drops it" lacks stackyard-metrics-reader <<<"$(tpl --set metrics.readerClusterRole=false)"
+check "allowInsecure warns" has 'WARNING: github.allowInsecure' <<<"$(notes --set github.allowInsecure=true)"
+check "custom registries warn" has 'WARNING: registry.allowedRegistries' <<<"$(notes --set 'registry.allowedRegistries={example.com}')"
+check "VAPs match the SA in any namespace" has "endsWith(':stackyard-manager')" <<<"$out"
+check "args are quoted" has '"--max-environments=400"' <<<"$out"
 
 exit $fail

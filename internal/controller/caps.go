@@ -47,7 +47,7 @@ func holds(env *v1.Environment) bool {
 // stopped for another reason (missing System, bad ref) is not holding a place.
 func queuedAhead(e *v1.Environment) bool {
 	c := meta.FindStatusCondition(e.Status.Conditions, CondReady)
-	return c == nil || c.Reason == "CapacityExceeded"
+	return c == nil || c.Reason == ReasonCapacityExceeded
 }
 
 // capacity returns "" if env is admitted, else the reason it is not. Counted

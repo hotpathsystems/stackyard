@@ -1,6 +1,8 @@
-# Install into its own namespace (the policies trust this release's
-# ServiceAccount by namespace/name):
-#   helm install stackyard <chart> -n stackyard-system --create-namespace
+# Install into its own namespace. The admission policies match the manager by
+# ServiceAccount name (serviceAccount.name) in any namespace:
+#   kubectl create ns stackyard-system
+#   kubectl label ns stackyard-system pod-security.kubernetes.io/enforce=restricted
+#   helm install stackyard <chart> -n stackyard-system
 # One release per cluster: the ClusterRoles, CRDs and policies have fixed names.
 
 image:
@@ -77,6 +79,9 @@ leaderElection:
 metrics:
   # TLS, authenticated by TokenReview/SubjectAccessReview.
   port: 8443
+  # Ship the stackyard-metrics-reader ClusterRole (get /metrics). Bind it to
+  # your scraper's ServiceAccount yourself; the chart binds nothing.
+  readerClusterRole: true
 
 health:
   port: 8081

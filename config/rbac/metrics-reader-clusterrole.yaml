@@ -1,0 +1,11 @@
+# Hand-written (not generated). The metrics endpoint is TLS and authenticated
+# (TokenReview + SubjectAccessReview on the /metrics URL). Bind this ClusterRole
+# to whatever scrapes it, e.g. Prometheus's ServiceAccount; it is not bound to
+# anything by default.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-metrics-reader
+rules:
+  - nonResourceURLs: [/metrics]
+    verbs: [get]

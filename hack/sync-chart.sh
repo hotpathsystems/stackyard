@@ -6,8 +6,10 @@
 # the way:
 #   - CRDs: wrapped in `crds.install`, annotated helm.sh/resource-policy: keep
 #     (they live in templates/, not crds/, so `helm upgrade` updates them).
-#   - policies: the manager's identity becomes the release namespace and
-#     serviceAccount.name instead of the stackyard-system literal.
+#   - policies: the manager's ServiceAccount name becomes serviceAccount.name
+#     (the policies match it in any namespace).
+#   - leader-election Role: namespace and subject become the release namespace
+#     and serviceAccount.name.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 T=deploy/helm/stackyard/templates
@@ -26,10 +28,18 @@ done
 
 cp config/rbac/role.yaml "$T/rbac/manager-clusterrole.yaml"
 cp config/rbac/env-apply-clusterrole.yaml "$T/rbac/env-apply-clusterrole.yaml"
+{
+  echo '{{- if .Values.metrics.readerClusterRole }}'
+  cat config/rbac/metrics-reader-clusterrole.yaml
+  echo '{{- end }}'
+} >"$T/rbac/metrics-reader-clusterrole.yaml"
+sed -e 's#namespace: stackyard-system#namespace: {{ .Release.Namespace }}#' -e 's#name: stackyard-manager$#name: {{ .Values.serviceAccount.name }}#' \
+  config/rbac/leader-election-role.yaml >"$T/rbac/leader-election-role.yaml"
 
 {
   echo '{{- if .Values.policies.install }}'
-  sed "s#system:serviceaccount:stackyard-system:stackyard-manager#system:serviceaccount:{{ .Release.Namespace }}:{{ .Values.serviceAccount.name }}#" config/policy/manager-scope-vap.yaml
+  sed "s#endsWith(':stackyard-manager')#endsWith(':{{ .Values.serviceAccount.name }}')#" config/policy/manager-scope-vap.yaml
   echo '{{- end }}'
 } >"$T/policy/manager-vaps.yaml"
-grep -q 'Release.Namespace' "$T/policy/manager-vaps.yaml" || { echo "sync-chart: identity not templated" >&2; exit 1; }
+grep -q 'Values.serviceAccount.name' "$T/policy/manager-vaps.yaml" || { echo "sync-chart: identity not templated" >&2; exit 1; }
+grep -q 'Release.Namespace' "$T/rbac/leader-election-role.yaml" || { echo "sync-chart: lease namespace not templated" >&2; exit 1; }

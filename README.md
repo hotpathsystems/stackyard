@@ -40,11 +40,11 @@ spec:
       pullRequest: 123             # or commit: <40 hex>, or ref: my-branch
 ```
 
-`kubectl get environments` shows readiness; `kubectl describe environment alice-checkout` shows the conditions (`Resolved`, `DependenciesReady`, `Deployed`, `Ready`, `Expired`). The full contract is in [docs/design/v0.1.md](docs/design/v0.1.md).
+`kubectl get environments` shows readiness; `kubectl describe environment alice-checkout` shows the conditions (`Resolved`, `DependenciesReady`, `Deployed`, `Ready`, `Expired`, `Deprovisioned`). The full contract is in [docs/design/v0.1.md](docs/design/v0.1.md).
 
 ## Requirements
 
-- Kubernetes **1.32 or newer**. stackyard relies on ValidatingAdmissionPolicy (GA in 1.30), CRD CEL validation including the `isCIDR`/`cidr()` library (on by default since 1.31, GA in 1.33) and CRD `selectableFields` (GA in 1.32). 1.32 is the oldest version where all of these are on by default; it is not tested. CI runs the suite on kind with Kubernetes 1.34, and the envtest suite on 1.37.
+- Kubernetes **1.32 or newer**. stackyard relies on ValidatingAdmissionPolicy (GA in 1.30), CRD CEL validation including the `isCIDR`/`cidr()` library (on by default since 1.31, GA in 1.33) and CRD `selectableFields` (GA in 1.32). Minimum 1.32 (untested); CI tests 1.34 (kind) and 1.37 (envtest).
 - A CNI that enforces `NetworkPolicy` (environment isolation depends on it).
 - Helm 3.8 or newer to install the chart (OCI support).
 - For `postgres` classes: a [CloudNativePG](https://cloudnative-pg.io) cluster with `enableSuperuserAccess: true` (tested with v1.30).
@@ -53,14 +53,14 @@ spec:
 ## Install
 
 ```sh
-helm install stackyard oci://ghcr.io/jacobbrewer1/charts/stackyard --version 0.1.0 \
-  -n stackyard-system --create-namespace
+kubectl create ns stackyard-system
 kubectl label ns stackyard-system pod-security.kubernetes.io/enforce=restricted
+helm install stackyard oci://ghcr.io/jacobbrewer1/charts/stackyard --version 0.1.0 -n stackyard-system
 ```
 
-The chart is the only supported install path. It installs the CRDs (kept on uninstall), the manager and its RBAC, and the admission policies that confine the manager. The manager image is pinned by digest in released charts. See `deploy/helm/stackyard/values.yaml` for every setting: GitHub token Secret (`github.tokenSecret`), allowed registries, caps, quotas, timeouts, replicas and leader election.
+Create and label the namespace first so the manager never runs unrestricted. The chart is the only supported install path. It installs the CRDs (kept on uninstall), the manager and its RBAC, and the admission policies that confine the manager. The manager image is pinned by digest in released charts. See `deploy/helm/stackyard/values.yaml` for every setting: GitHub token Secret (`github.tokenSecret`), allowed registries, caps, quotas, timeouts, replicas and leader election.
 
-Two things the chart deliberately does not do:
+Verify the signatures first (see [docs/security.md](docs/security.md#verifying-releases)). Two things the chart deliberately does not do:
 
 - **Grant dependency access.** For each `postgres` or `external` class a cluster admin applies a Role next to the dependency; copy and edit the examples in [`config/rbac/examples/`](config/rbac/examples).
 - **Create a GitHub token.** Without `github.tokenSecret` GitHub is called unauthenticated (60 requests/hour). Create a Secret with key `token` and set the value.

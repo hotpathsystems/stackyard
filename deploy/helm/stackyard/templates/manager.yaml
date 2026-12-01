@@ -1,3 +1,8 @@
+{{- range .Values.extraArgs }}
+{{- if contains "allow-insecure-github" . }}
+{{- fail "use github.allowInsecure, not extraArgs, to allow an http GitHub URL" }}
+{{- end }}
+{{- end }}
 {{- if and (gt (int .Values.replicas) 1) (not .Values.leaderElection.enabled) }}
 {{- fail "replicas > 1 requires leaderElection.enabled" }}
 {{- end }}
@@ -55,6 +60,7 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -65,11 +71,11 @@ spec:
             {{- if .Values.leaderElection.enabled }}
             - --leader-elect
             {{- end }}
-            - --metrics-bind-address=:{{ .Values.metrics.port }}
-            - --health-probe-bind-address=:{{ .Values.health.port }}
-            - --max-concurrent-reconciles={{ .Values.maxConcurrentReconciles }}
-            - --max-environments={{ .Values.maxEnvironments }}
-            - --github-api-url={{ .Values.github.apiUrl }}
+            - {{ printf "--metrics-bind-address=:%v" (int .Values.metrics.port) | quote }}
+            - {{ printf "--health-probe-bind-address=:%v" (int .Values.health.port) | quote }}
+            - {{ printf "--max-concurrent-reconciles=%v" (int .Values.maxConcurrentReconciles) | quote }}
+            - {{ printf "--max-environments=%v" (int .Values.maxEnvironments) | quote }}
+            - {{ printf "--github-api-url=%v" (.Values.github.apiUrl) | quote }}
             {{- if .Values.github.allowInsecure }}
             - --allow-insecure-github
             {{- end }}
@@ -79,16 +85,16 @@ spec:
             {{- if .Values.registry.authSecret }}
             - --registry-auth-file=/var/run/stackyard/registry/config.json
             {{- end }}
-            - --allowed-registries={{ join "," .Values.registry.allowedRegistries }}
+            - {{ printf "--allowed-registries=%v" (join "," .Values.registry.allowedRegistries) | quote }}
             {{- with .Values.imageTagTemplate }}
-            - --image-tag-template={{ . }}
+            - {{ printf "--image-tag-template=%v" (.) | quote }}
             {{- end }}
-            - --resolution-timeout={{ .Values.resolutionTimeout }}
-            - --dependency-timeout={{ .Values.dependencyTimeout }}
-            - --env-quota-pods={{ .Values.envQuota.pods }}
-            - --env-quota-requests-cpu={{ .Values.envQuota.requestsCpu }}
-            - --env-quota-requests-memory={{ .Values.envQuota.requestsMemory }}
-            - --env-quota-secrets={{ .Values.envQuota.secrets }}
+            - {{ printf "--resolution-timeout=%v" (.Values.resolutionTimeout) | quote }}
+            - {{ printf "--dependency-timeout=%v" (.Values.dependencyTimeout) | quote }}
+            - {{ printf "--env-quota-pods=%v" (.Values.envQuota.pods) | quote }}
+            - {{ printf "--env-quota-requests-cpu=%v" (.Values.envQuota.requestsCpu) | quote }}
+            - {{ printf "--env-quota-requests-memory=%v" (.Values.envQuota.requestsMemory) | quote }}
+            - {{ printf "--env-quota-secrets=%v" (.Values.envQuota.secrets) | quote }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}

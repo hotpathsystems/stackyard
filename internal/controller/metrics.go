@@ -135,13 +135,13 @@ func envPhase(e *v1.Environment) string {
 	case !e.DeletionTimestamp.IsZero():
 		return phaseTerminating
 	case meta.IsStatusConditionTrue(e.Status.Conditions, CondExpired):
-		if c := meta.FindStatusCondition(e.Status.Conditions, CondExpired); c.Reason == "Pinned" {
+		if c := meta.FindStatusCondition(e.Status.Conditions, CondExpired); c.Reason == ReasonPinned {
 			return phasePinned
 		}
 		return phaseExpired
 	case ready != nil && ready.Status == metav1.ConditionTrue:
 		return phaseReady
-	case ready != nil && ready.Reason == "CapacityExceeded":
+	case ready != nil && ready.Reason == ReasonCapacityExceeded:
 		return phaseCapacity
 	}
 	return phaseNotReady

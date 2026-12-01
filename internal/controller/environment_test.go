@@ -282,9 +282,13 @@ func reconcileOnce(t *testing.T, r *EnvironmentReconciler, env *v1.Environment) 
 	return &got, res, err
 }
 
+func condOf(env *v1.Environment, typ string) *metav1.Condition {
+	return meta.FindStatusCondition(env.Status.Conditions, typ)
+}
+
 func wantCond(t *testing.T, env *v1.Environment, typ string, status metav1.ConditionStatus, reason string) *metav1.Condition {
 	t.Helper()
-	c := meta.FindStatusCondition(env.Status.Conditions, typ)
+	c := condOf(env, typ)
 	if c == nil || c.Status != status || c.Reason != reason {
 		t.Fatalf("condition %s = %+v, want %s/%s", typ, c, status, reason)
 	}

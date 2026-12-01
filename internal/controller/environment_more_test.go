@@ -457,7 +457,10 @@ func TestManagerScopePolicy(t *testing.T) {
 	crb := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "vap-test-manager-admin"},
 		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster-admin"},
-		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "stackyard-manager", Namespace: "stackyard-system"}},
+		Subjects: []rbacv1.Subject{
+			{Kind: "ServiceAccount", Name: "stackyard-manager", Namespace: "stackyard-system"},
+			{Kind: "ServiceAccount", Name: "stackyard-manager", Namespace: "elsewhere"},
+		},
 	}
 	if err := k8s.Create(ctx, crb); err != nil {
 		t.Fatal(err)
@@ -476,9 +479,33 @@ func TestManagerScopePolicy(t *testing.T) {
 		return denied(err)
 	})
 
-	syNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "sy-vap-"}}
+	if err := mgrC.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "sy-vap-unlabelled-"}}); !denied(err) {
+		t.Errorf("an unlabelled sy-* namespace: err = %v, want denied", err)
+	}
+	syNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "sy-vap-", Labels: map[string]string{"stackyard.dev/environment-uid": "u1"}}}
 	if err := mgrC.Create(ctx, syNS); err != nil {
-		t.Fatalf("sy-* namespace must be allowed: %v", err)
+		t.Fatalf("labelled sy-* namespace must be allowed: %v", err)
+	}
+	// Someone else's sy-* namespace (no ownership label) is out of reach.
+	foreign := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "sy-vap-foreign-"}}
+	if err := k8s.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgrC.Delete(ctx, foreign); !denied(err) {
+		t.Errorf("deleting an unlabelled sy-* namespace: err = %v, want denied", err)
+	}
+	if err := mgrC.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{GenerateName: "x-", Namespace: foreign.Name}}); !denied(err) {
+		t.Errorf("ServiceAccount in an unlabelled sy-* namespace: err = %v, want denied", err)
+	}
+	// The policy matches the manager's ServiceAccount name in any namespace.
+	otherCfg := rest.CopyConfig(testRest)
+	otherCfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:elsewhere:stackyard-manager"}
+	otherC, err := client.New(otherCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := otherC.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "not-stackyard-"}}); !denied(err) {
+		t.Errorf("manager SA from another namespace: err = %v, want denied", err)
 	}
 	sa := func(ns string) *corev1.ServiceAccount {
 		return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{GenerateName: "x-", Namespace: ns}}

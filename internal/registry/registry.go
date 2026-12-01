@@ -2,6 +2,7 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -124,7 +125,7 @@ func (c *Client) Digest(ctx context.Context, imageRef string) (string, error) {
 
 	// The shared lookup outlives a cancelled caller; its own timeout bounds it.
 	ch := c.group.DoChan(key, func() (any, error) {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), durOr(c.Timeout, defaultTimeout))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(c.Timeout, defaultTimeout))
 		defer cancel()
 		opts := []remote.Option{remote.WithContext(ctx), remote.WithTransport(c.rt)}
 		if c.Keychain != nil {
@@ -156,7 +157,7 @@ func (c *Client) Digest(ctx context.Context, imageRef string) (string, error) {
 	}
 	e = entry{digest: d}
 	if !immutableRE.MatchString(ref.TagStr()) {
-		e.expires = c.now().Add(durOr(c.TTL, defaultTTL))
+		e.expires = c.now().Add(cmp.Or(c.TTL, defaultTTL))
 	}
 	c.put(key, e)
 	return d, nil
@@ -189,13 +190,6 @@ func (c *Client) put(key string, e entry) {
 		delete(c.cache, victim)
 	}
 	c.cache[key] = e
-}
-
-func durOr(d, def time.Duration) time.Duration {
-	if d > 0 {
-		return d
-	}
-	return def
 }
 
 // classify maps a registry failure to ErrImageNotFound, or to a generic error

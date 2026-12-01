@@ -1054,18 +1054,6 @@ rules:
   verbs:
   - create
 - apiGroups:
-  - coordination.k8s.io
-  resources:
-  - leases
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
   - networking.k8s.io
   resources:
   - networkpolicies
@@ -1142,6 +1130,19 @@ rules:
   - patch
   - update
 ---
+# Source: stackyard/templates/rbac/metrics-reader-clusterrole.yaml
+# Hand-written (not generated). The metrics endpoint is TLS and authenticated
+# (TokenReview + SubjectAccessReview on the /metrics URL). Bind this ClusterRole
+# to whatever scrapes it, e.g. Prometheus's ServiceAccount; it is not bound to
+# anything by default.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-metrics-reader
+rules:
+  - nonResourceURLs: [/metrics]
+    verbs: [get]
+---
 # Source: stackyard/templates/manager.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -1157,6 +1158,35 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: stackyard-manager
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system
+---
+# Source: stackyard/templates/rbac/leader-election-role.yaml
+# Hand-written (not generated). Leader election only needs its one Lease, in
+# the manager's own namespace, so it is a namespaced Role rather than cluster
+# rules. hack/sync-chart.sh templates the namespace and subject for the chart.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stackyard-manager-leader-election
+  namespace: stackyard-system
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+---
+# Source: stackyard/templates/rbac/leader-election-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stackyard-manager-leader-election
+  namespace: stackyard-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stackyard-manager-leader-election
 subjects:
   - kind: ServiceAccount
     name: stackyard-manager
@@ -1214,6 +1244,7 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -1222,18 +1253,18 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --leader-elect
-            - --metrics-bind-address=:8443
-            - --health-probe-bind-address=:8081
-            - --max-concurrent-reconciles=4
-            - --max-environments=400
-            - --github-api-url=https://api.github.com
-            - --allowed-registries=ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io
-            - --resolution-timeout=15m
-            - --dependency-timeout=5m
-            - --env-quota-pods=50
-            - --env-quota-requests-cpu=8
-            - --env-quota-requests-memory=16Gi
-            - --env-quota-secrets=100
+            - "--metrics-bind-address=:8443"
+            - "--health-probe-bind-address=:8081"
+            - "--max-concurrent-reconciles=4"
+            - "--max-environments=400"
+            - "--github-api-url=https://api.github.com"
+            - "--allowed-registries=ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io"
+            - "--resolution-timeout=15m"
+            - "--dependency-timeout=5m"
+            - "--env-quota-pods=50"
+            - "--env-quota-requests-cpu=8"
+            - "--env-quota-requests-memory=16Gi"
+            - "--env-quota-secrets=100"
           env:
             - name: GOMEMLIMIT
               value: "230MiB"
@@ -1263,9 +1294,16 @@ spec:
 # Source: stackyard/templates/policy/manager-vaps.yaml
 # Confines the manager's ServiceAccount: it may only create, update or delete
 # namespaces, ServiceAccounts, RoleBindings, NetworkPolicies, ResourceQuotas and
-# LimitRanges that are (or live in) a stackyard workload namespace, sy-*.
-# Even a compromised manager therefore cannot touch kube-system, other teams'
-# namespaces, or cluster RBAC outside sy-*. Hand-written (not generated).
+# LimitRanges that are (or live in) a stackyard workload namespace: named sy-*
+# AND labelled stackyard.dev/environment-uid (on UPDATE/DELETE the label must
+# already be on the existing namespace, so an unlabelled sy-* namespace made by
+# someone else is out of reach). Even a compromised manager therefore cannot
+# touch kube-system, other teams' namespaces, or cluster RBAC outside them.
+#
+# The manager is matched by ServiceAccount NAME in any namespace, so installing
+# the chart into another namespace cannot silently disable the policy. The name
+# is the chart's serviceAccount.name (stackyard-manager by default); the Helm
+# copy is made by hack/sync-chart.sh. Hand-written (not generated).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -1288,15 +1326,21 @@ spec:
         resources: [networkpolicies]
   matchConditions:
     - name: manager-only
-      expression: "request.userInfo.username == 'system:serviceaccount:stackyard-system:stackyard-manager'"
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':stackyard-manager')"
   variables:
     - name: target
       expression: "request.operation == 'DELETE' ? oldObject : object"
     - name: scope
       expression: "request.resource.resource == 'namespaces' ? variables.target.metadata.name : variables.target.metadata.namespace"
+    # The namespace that must carry the ownership label: the one being created
+    # or changed (as it is before the change), or the one an object lives in.
+    - name: owner
+      expression: "request.resource.resource == 'namespaces' ? (request.operation == 'CREATE' ? object : oldObject) : namespaceObject"
   validations:
     - expression: "variables.scope.startsWith('sy-')"
       message: "the stackyard manager may only modify namespaces named sy-* and objects inside them"
+    - expression: "has(variables.owner.metadata.labels) && 'stackyard.dev/environment-uid' in variables.owner.metadata.labels"
+      message: "the stackyard manager may only modify namespaces it owns (label stackyard.dev/environment-uid) and objects inside them"
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 # The manager has no Secret permissions of its own; an admin Role in a CNPG
@@ -1318,7 +1362,7 @@ spec:
         resources: [secrets]
   matchConditions:
     - name: manager-only
-      expression: "request.userInfo.username == 'system:serviceaccount:stackyard-system:stackyard-manager'"
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':stackyard-manager')"
   variables:
     - name: target
       expression: "request.operation == 'DELETE' ? oldObject : object"

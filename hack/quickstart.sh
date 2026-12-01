@@ -28,10 +28,11 @@ docker build -t stackyard-fakegithub:dev -f test/e2e/fakegithub/Dockerfile .
 kind load docker-image --name "$CLUSTER" stackyard-manager:dev stackyard-fakegithub:dev
 
 # Local image, and a fake GitHub (plain http, so --allow-insecure-github).
-helm upgrade --install stackyard deploy/helm/stackyard -n "$NS" --create-namespace \
+kubectl create ns "$NS" --dry-run=client -o yaml | kubectl apply -f -
+kubectl label ns "$NS" pod-security.kubernetes.io/enforce=restricted --overwrite
+helm upgrade --install stackyard deploy/helm/stackyard -n "$NS" \
   --set image.repository=stackyard-manager --set image.tag=dev \
   --set github.apiUrl=http://fakegithub.$NS.svc --set github.allowInsecure=true
-kubectl label ns "$NS" pod-security.kubernetes.io/enforce=restricted --overwrite
 kubectl apply -f test/e2e/fakegithub/deploy.yaml
 # Re-created pods must pick up a rebuilt :dev image.
 kubectl -n "$NS" rollout restart deploy/stackyard-manager deploy/fakegithub

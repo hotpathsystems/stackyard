@@ -1,8 +1,15 @@
 # Confines the manager's ServiceAccount: it may only create, update or delete
 # namespaces, ServiceAccounts, RoleBindings, NetworkPolicies, ResourceQuotas and
-# LimitRanges that are (or live in) a stackyard workload namespace, sy-*.
-# Even a compromised manager therefore cannot touch kube-system, other teams'
-# namespaces, or cluster RBAC outside sy-*. Hand-written (not generated).
+# LimitRanges that are (or live in) a stackyard workload namespace: named sy-*
+# AND labelled stackyard.dev/environment-uid (on UPDATE/DELETE the label must
+# already be on the existing namespace, so an unlabelled sy-* namespace made by
+# someone else is out of reach). Even a compromised manager therefore cannot
+# touch kube-system, other teams' namespaces, or cluster RBAC outside them.
+#
+# The manager is matched by ServiceAccount NAME in any namespace, so installing
+# the chart into another namespace cannot silently disable the policy. The name
+# is the chart's serviceAccount.name (stackyard-manager by default); the Helm
+# copy is made by hack/sync-chart.sh. Hand-written (not generated).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -25,15 +32,21 @@ spec:
         resources: [networkpolicies]
   matchConditions:
     - name: manager-only
-      expression: "request.userInfo.username == 'system:serviceaccount:stackyard-system:stackyard-manager'"
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':stackyard-manager')"
   variables:
     - name: target
       expression: "request.operation == 'DELETE' ? oldObject : object"
     - name: scope
       expression: "request.resource.resource == 'namespaces' ? variables.target.metadata.name : variables.target.metadata.namespace"
+    # The namespace that must carry the ownership label: the one being created
+    # or changed (as it is before the change), or the one an object lives in.
+    - name: owner
+      expression: "request.resource.resource == 'namespaces' ? (request.operation == 'CREATE' ? object : oldObject) : namespaceObject"
   validations:
     - expression: "variables.scope.startsWith('sy-')"
       message: "the stackyard manager may only modify namespaces named sy-* and objects inside them"
+    - expression: "has(variables.owner.metadata.labels) && 'stackyard.dev/environment-uid' in variables.owner.metadata.labels"
+      message: "the stackyard manager may only modify namespaces it owns (label stackyard.dev/environment-uid) and objects inside them"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -62,7 +75,7 @@ spec:
         resources: [secrets]
   matchConditions:
     - name: manager-only
-      expression: "request.userInfo.username == 'system:serviceaccount:stackyard-system:stackyard-manager'"
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':stackyard-manager')"
   variables:
     - name: target
       expression: "request.operation == 'DELETE' ? oldObject : object"

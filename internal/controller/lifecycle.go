@@ -63,7 +63,7 @@ func (r *EnvironmentReconciler) ttl(env *v1.Environment) (left time.Duration, ok
 	left = exp.Sub(now)
 	if left > 0 {
 		if c := meta.FindStatusCondition(s.Conditions, CondExpired); c != nil && c.Status == metav1.ConditionTrue {
-			setCond(env, CondExpired, metav1.ConditionFalse, "NotExpired", "the ttl was extended")
+			setCond(env, CondExpired, metav1.ConditionFalse, ReasonNotExpired, "the ttl was extended")
 		}
 		for _, w := range expiryWarnings { // ends on the smallest threshold crossed
 			if w < env.Spec.TTL.Duration && left <= w && (s.LastWarningThreshold == nil || s.LastWarningThreshold.Duration > w) {
@@ -96,8 +96,8 @@ type pendingEvent struct{ typ, reason, msg string }
 // pin records Expired=True/Pinned and reports whether that is new.
 func (r *EnvironmentReconciler) pin(env *v1.Environment) (first bool) {
 	c := meta.FindStatusCondition(env.Status.Conditions, CondExpired)
-	setCond(env, CondExpired, metav1.ConditionTrue, "Pinned", pinnedMsg)
-	return c == nil || c.Reason != "Pinned"
+	setCond(env, CondExpired, metav1.ConditionTrue, ReasonPinned, pinnedMsg)
+	return c == nil || c.Reason != ReasonPinned
 }
 
 // expire deletes an Environment whose ttl has elapsed. A cached object may be
@@ -120,7 +120,7 @@ func (r *EnvironmentReconciler) expire(ctx context.Context, env *v1.Environment)
 		return ctrl.Result{RequeueAfter: time.Second}, nil // changed under us: evaluate again
 	}
 	orig := fresh.DeepCopy()
-	setCond(&fresh, CondExpired, metav1.ConditionTrue, "Expired", "ttl elapsed; deleting the environment")
+	setCond(&fresh, CondExpired, metav1.ConditionTrue, ReasonExpired, "ttl elapsed; deleting the environment")
 	if err := r.Status().Patch(ctx, &fresh, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); err != nil {
 		if apierrors.IsConflict(err) {
 			failed("ExpireConflict")
@@ -140,7 +140,7 @@ func (r *EnvironmentReconciler) expire(ctx context.Context, env *v1.Environment)
 		failed("ExpireDelete")
 		return ctrl.Result{}, fmt.Errorf("delete expired environment: %w", err)
 	}
-	r.event(&fresh, corev1.EventTypeNormal, "Expired", "ttl elapsed; environment deleted")
+	r.event(&fresh, corev1.EventTypeNormal, ReasonExpired, "ttl elapsed; environment deleted")
 	return ctrl.Result{}, nil
 }
 

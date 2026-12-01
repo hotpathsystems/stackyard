@@ -39,11 +39,11 @@ import (
 	"github.com/Jacobbrewer1/stackyard/internal/resolve"
 )
 
-// RBAC the manager needs for secure metrics and leader election. Reconciler
+// RBAC the manager needs for secure metrics. Leader election Lease access is a
+// namespaced Role (config/rbac/leader-election-role.yaml), not cluster-wide. Reconciler
 // permissions live with the reconciler (internal/controller).
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
-// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 func main() {
