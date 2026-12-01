@@ -71,7 +71,7 @@ const (
 	defaultReadyPoll         = 5 * time.Minute
 )
 
-// +kubebuilder:rbac:groups=stackyard.dev,resources=environments,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=stackyard.dev,resources=environments,verbs=get;list;watch;update;patch;delete
 // +kubebuilder:rbac:groups=stackyard.dev,resources=environments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=stackyard.dev,resources=environments/finalizers,verbs=update
 // +kubebuilder:rbac:groups=stackyard.dev,resources=systems,verbs=get;list;watch
@@ -111,6 +111,8 @@ type EnvironmentReconciler struct {
 	// DependencyTimeout is how long teardown may wait on a dependency before
 	// Deprovisioned reports DependencyStuck; DefaultDependencyTimeout when zero.
 	DependencyTimeout time.Duration
+	// MaxEnvironments caps Environments across all namespaces; DefaultMaxEnvironments when zero.
+	MaxEnvironments int
 }
 
 func (r *EnvironmentReconciler) now() time.Time {
@@ -153,8 +155,10 @@ func (r *EnvironmentReconciler) SetupWithManager(ctx context.Context, mgr ctrl.M
 		return fmt.Errorf("index %s: %w", idxSystemClasses, err)
 	}
 	deleting := predicate.NewPredicateFuncs(func(o client.Object) bool { return !o.GetDeletionTimestamp().IsZero() })
+	envMetrics.reader.Store(&r.Client)
+	// Annotations (extend, pinned) do not bump generation.
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&v1.Environment{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, deleting))).
+		For(&v1.Environment{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, deleting))).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.envsForDeployment)).
 		Watches(&v1.System{}, handler.EnqueueRequestsFromMapFunc(r.envsForSystem)).
 		Watches(&v1.DependencyClass{}, handler.EnqueueRequestsFromMapFunc(r.envsForClass)).
@@ -252,7 +256,24 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	orig := env.DeepCopy()
+	left, hasTTL, warn := r.ttl(&env)
+	var events []pendingEvent
+	if hasTTL && left <= 0 {
+		if !pinned(&env) {
+			return r.expire(ctx, &env)
+		}
+		if r.pin(&env) {
+			events = append(events, pendingEvent{corev1.EventTypeNormal, "Pinned", pinnedMsg})
+		}
+	}
+	if warn > 0 {
+		events = append(events, pendingEvent{corev1.EventTypeWarning, "ExpiringSoon",
+			fmt.Sprintf("expires at %s (within %s); change the value of annotation %s to extend", env.Status.ExpiresAt.UTC().Format(time.RFC3339), warn, AnnotationExtend)})
+	}
 	res, err := r.deploy(ctx, &env, orig)
+	if hasTTL && left > 0 {
+		res, err = withWake(res, err, left)
+	}
 	env.Status.ObservedGeneration = env.Generation
 	if !equality.Semantic.DeepEqual(orig.Status, env.Status) {
 		if perr := r.Status().Patch(ctx, &env, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
@@ -263,6 +284,9 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			// Never wrapped with a terminal error: a lost status write must be retried.
 			return ctrl.Result{}, fmt.Errorf("patch status: %w", perr)
 		}
+	}
+	for _, e := range events { // only once the state they describe is stored
+		r.event(&env, e.typ, e.reason, e.msg)
 	}
 	return res, err
 }
@@ -314,6 +338,16 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		stop(env, CondResolved, metav1.ConditionFalse, "ResolveFailed", "reading DependencyClasses failed (details in the manager log)")
 		failed("ClassGet")
 		return ctrl.Result{}, err
+	}
+	switch msg, err := r.capacity(ctx, env, &sys, classes); {
+	case err != nil:
+		stop(env, CondResolved, metav1.ConditionFalse, "ResolveFailed", "counting environments failed (details in the manager log)")
+		failed("CapacityList")
+		return ctrl.Result{}, err
+	case msg != "":
+		// Steady state, not a fault: no reconcile_errors_total.
+		stop(env, CondResolved, metav1.ConditionFalse, "CapacityExceeded", msg)
+		return ctrl.Result{RequeueAfter: capacityRetry}, nil
 	}
 	done := phase("resolve")
 	spec, err := resolve.Resolve(ctx, env, &sys, classes, resolve.Deps{Refs: r.Refs, Images: r.Images, Tag: r.Tag})
@@ -416,10 +450,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 func (r *EnvironmentReconciler) classesFor(ctx context.Context, env *v1.Environment, sys *v1.System) (map[string]v1.DependencyClass, error) {
 	classes := map[string]v1.DependencyClass{}
 	for _, d := range sys.Spec.Dependencies {
-		name := env.Spec.Dependencies[d.Name].ClassName
-		if name == "" {
-			name = d.DefaultClass
-		}
+		name := classNameFor(env, d)
 		var c v1.DependencyClass
 		switch err := r.Get(ctx, types.NamespacedName{Name: name}, &c); {
 		case apierrors.IsNotFound(err):

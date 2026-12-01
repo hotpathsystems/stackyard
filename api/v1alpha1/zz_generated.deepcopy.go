@@ -337,6 +337,20 @@ func (in *EnvironmentStatus) DeepCopyInto(out *EnvironmentStatus) {
 		in, out := &in.ExpiresAt, &out.ExpiresAt
 		*out = (*in).DeepCopy()
 	}
+	if in.TTLAnchor != nil {
+		in, out := &in.TTLAnchor, &out.TTLAnchor
+		*out = (*in).DeepCopy()
+	}
+	if in.ObservedTTL != nil {
+		in, out := &in.ObservedTTL, &out.ObservedTTL
+		*out = new(v1.Duration)
+		**out = **in
+	}
+	if in.LastWarningThreshold != nil {
+		in, out := &in.LastWarningThreshold, &out.LastWarningThreshold
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	if in.Inventory != nil {
 		in, out := &in.Inventory, &out.Inventory
 		*out = make([]InventoryRef, len(*in))

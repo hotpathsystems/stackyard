@@ -84,6 +84,21 @@ type EnvironmentStatus struct {
 	AppliedRevision string `json:"appliedRevision,omitempty"`
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+	// TTLAnchor is when the TTL clock started: the first reconcile with a ttl,
+	// or the last change of spec.ttl or of the stackyard.dev/extend annotation.
+	// expiresAt is TTLAnchor + spec.ttl.
+	// +optional
+	TTLAnchor *metav1.Time `json:"ttlAnchor,omitempty"`
+	// ObservedTTL and ObservedExtend are the spec.ttl and stackyard.dev/extend
+	// values TTLAnchor was set for; a difference re-anchors.
+	// +optional
+	ObservedTTL *metav1.Duration `json:"observedTTL,omitempty"`
+	// +optional
+	ObservedExtend string `json:"observedExtend,omitempty"`
+	// LastWarningThreshold is the smallest time-to-expiry threshold (24h, 1h)
+	// an ExpiringSoon Event was already emitted for.
+	// +optional
+	LastWarningThreshold *metav1.Duration `json:"lastWarningThreshold,omitempty"`
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=1000
 	// +optional
@@ -112,6 +127,7 @@ type ProvisionedDependency struct {
 // +kubebuilder:printcolumn:name="System",type=string,JSONPath=".spec.systemName"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=".status.namespace"
+// +kubebuilder:printcolumn:name="Expires",type=date,JSONPath=".status.expiresAt"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 
 // Environment is an isolated instance of a System.

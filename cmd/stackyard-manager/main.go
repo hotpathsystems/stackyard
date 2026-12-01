@@ -83,11 +83,16 @@ func run() error {
 		allowedRegs   = flag.String("allowed-registries", "ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io", "comma-separated registry hosts images may be looked up on")
 		registryAuth  = flag.String("registry-auth-file", "", "Docker config JSON with registry credentials (optional; anonymous otherwise)")
 		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
+		maxEnvs       = flag.Int("max-environments", controller.DefaultMaxEnvironments, "maximum Environments across all namespaces; later ones report CapacityExceeded")
 		depTimeout    = flag.Duration("dependency-timeout", postgres.DefaultTimeout, "how long a dependency may take to provision before DependenciesReady reports DependencyFailed")
 	)
 	flag.Parse()
 	if *maxConcurrent < 1 {
 		return fmt.Errorf("max-concurrent-reconciles (%d) must be >= 1", *maxConcurrent)
+	}
+
+	if *maxEnvs < 1 {
+		return fmt.Errorf("max-environments (%d) must be >= 1", *maxEnvs)
 	}
 
 	if err := checkGitHubURL(*githubAPI, *insecureGH); err != nil {
@@ -216,6 +221,7 @@ func run() error {
 		DependencyTimeout: *depTimeout,
 		Log:               log,
 		MaxConcurrent:     *maxConcurrent,
+		MaxEnvironments:   *maxEnvs,
 	}
 	ctx := ctrl.SetupSignalHandler()
 	if err := rec.SetupWithManager(ctx, mgr); err != nil {

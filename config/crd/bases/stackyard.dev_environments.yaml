@@ -24,6 +24,9 @@ spec:
     - jsonPath: .status.namespace
       name: Namespace
       type: string
+    - jsonPath: .status.expiresAt
+      name: Expires
+      type: date
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -379,12 +382,31 @@ spec:
                 maxItems: 1000
                 type: array
                 x-kubernetes-list-type: atomic
+              lastWarningThreshold:
+                description: |-
+                  LastWarningThreshold is the smallest time-to-expiry threshold (24h, 1h)
+                  an ExpiringSoon Event was already emitted for.
+                type: string
               namespace:
                 description: Namespace is the environment's workload namespace.
+                type: string
+              observedExtend:
                 type: string
               observedGeneration:
                 format: int64
                 type: integer
+              observedTTL:
+                description: |-
+                  ObservedTTL and ObservedExtend are the spec.ttl and stackyard.dev/extend
+                  values TTLAnchor was set for; a difference re-anchors.
+                type: string
+              ttlAnchor:
+                description: |-
+                  TTLAnchor is when the TTL clock started: the first reconcile with a ttl,
+                  or the last change of spec.ttl or of the stackyard.dev/extend annotation.
+                  expiresAt is TTLAnchor + spec.ttl.
+                format: date-time
+                type: string
             type: object
         required:
         - spec

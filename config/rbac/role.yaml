@@ -142,6 +142,7 @@ rules:
   resources:
   - environments
   verbs:
+  - delete
   - get
   - list
   - patch
