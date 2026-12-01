@@ -1,0 +1,67 @@
+# Hand-written. Apply order: crd, rbac/role.yaml, rbac/env-apply-clusterrole.yaml,
+# policy, then this file (see hack/e2e-setup.sh).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: stackyard-system
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: stackyard-manager
+  namespace: stackyard-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stackyard-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: stackyard-manager
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stackyard-manager
+  namespace: stackyard-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: stackyard-manager}
+  template:
+    metadata:
+      labels: {app: stackyard-manager}
+    spec:
+      serviceAccountName: stackyard-manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: manager
+          image: stackyard-manager:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - --leader-elect
+            # Overridden by hack/e2e-setup.sh for the e2e fake GitHub.
+            - --github-api-url=https://api.github.com
+          ports:
+            - {name: metrics, containerPort: 8443}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8081}
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8081}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}

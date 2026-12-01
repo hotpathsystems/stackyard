@@ -1,0 +1,21 @@
+apiVersion: stackyard.dev/v1alpha1
+kind: System
+metadata:
+  name: shop
+spec:
+  components:
+    - name: frontend
+      repo: stackyard-examples/shop
+      chartPath: shop/charts/frontend
+      image: registry.k8s.io/e2e-test-images/agnhost
+      defaultRef: main
+    - name: checkout-api
+      repo: stackyard-examples/shop
+      chartPath: shop/charts/checkout-api
+      image: registry.k8s.io/e2e-test-images/agnhost
+      defaultRef: main
+    - name: worker
+      repo: stackyard-examples/shop
+      chartPath: shop/charts/worker
+      image: registry.k8s.io/e2e-test-images/agnhost
+      defaultRef: main

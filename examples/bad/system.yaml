@@ -1,0 +1,11 @@
+apiVersion: stackyard.dev/v1alpha1
+kind: System
+metadata:
+  name: bad
+spec:
+  components:
+    - name: bad
+      repo: stackyard-examples/shop
+      chartPath: bad/chart
+      image: registry.k8s.io/e2e-test-images/agnhost
+      defaultRef: main

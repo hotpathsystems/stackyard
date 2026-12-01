@@ -3,7 +3,7 @@ IMG ?= stackyard-manager:dev
 # CI sets ENVTEST_FLAGS=-i (installed only) after prefetching the assets.
 ENVTEST_FLAGS ?=
 
-.PHONY: test fmt-check vet generate verify-generate envtest build docker-build
+.PHONY: test fmt-check vet generate verify-generate envtest build docker-build e2e e2e-down
 
 # test runs with envtest assets so the CRD validation tests execute.
 # First run needs network (setup-envtest downloads kube-apiserver/etcd); -race needs gcc.
@@ -32,3 +32,12 @@ build:
 
 docker-build:
 	docker build -t $(IMG) .
+
+# e2e builds images, (re)creates the kind cluster stackyard-e2e and runs the
+# suite. The cluster is left up for inspection; `make e2e-down` removes it.
+e2e:
+	hack/e2e-setup.sh
+	E2E_KUBECONFIG=$(CURDIR)/bin/e2e.kubeconfig go test -tags e2e ./test/e2e/... -count=1 -v -timeout 20m
+
+e2e-down:
+	hack/e2e-teardown.sh
