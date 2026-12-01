@@ -2,43 +2,212 @@
 package resolve
 
 import (
+	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"text/template"
+	"time"
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	"github.com/Jacobbrewer1/stackyard/internal/github"
 )
 
-// ErrResolutionNotImplemented is returned for components that are not pinned
-// by commit and imageDigest; ref/PR/tag resolution lands in M3.
-var ErrResolutionNotImplemented = errors.New("resolution not implemented: pin commit and imageDigest")
+// DefaultTagTemplate is the image tag convention: sha-<commit>.
+const DefaultTagTemplate = "sha-{{.Commit}}"
 
-// Literal builds the Revision spec from the literal pins in env. Dependencies
-// are out of M2 and are not included.
-func Literal(env *v1.Environment, sys *v1.System) (v1.EnvironmentRevisionSpec, error) {
+var (
+	defaultTag = template.Must(template.New("tag").Parse(DefaultTagTemplate))
+	tagRE      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+)
+
+// ComponentTimeout bounds the lookups for one component.
+const ComponentTimeout = 30 * time.Second
+
+var commitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ErrFork means a pull request's head lives in another repository.
+var ErrFork = errors.New("pull request head is in a fork")
+
+// Class failure reasons, used as Resolved condition reasons.
+const (
+	ReasonClassNotAllowed   = "ClassNotAllowed"
+	ReasonClassNotFound     = "ClassNotFound"
+	ReasonClassTypeMismatch = "ClassTypeMismatch"
+)
+
+// ClassError is a dependency whose DependencyClass cannot be used.
+type ClassError struct {
+	Reason     string
+	Dependency string
+	Msg        string
+}
+
+func (e *ClassError) Error() string { return fmt.Sprintf("dependency %q: %s", e.Dependency, e.Msg) }
+
+// Refs turns refs and pull requests into commits (github.RefClient).
+type Refs interface {
+	CommitSHA(ctx context.Context, repo, ref string) (string, error)
+	PullRequestHead(ctx context.Context, repo string, n int32) (github.PRHead, error)
+}
+
+// Images turns repository:tag into a digest (registry.Client).
+type Images interface {
+	Digest(ctx context.Context, imageRef string) (string, error)
+}
+
+// Deps are what Resolve needs from the outside world. Refs and Images may be
+// nil when everything is pinned by commit and imageDigest.
+type Deps struct {
+	Refs   Refs
+	Images Images
+	Tag    *template.Template // image tag template; DefaultTagTemplate when nil
+}
+
+// NewTagTemplate parses an image tag template over .Commit and .ShortCommit
+// and checks that it renders a valid tag.
+func NewTagTemplate(text string) (*template.Template, error) {
+	t, err := template.New("tag").Option("missingkey=error").Parse(text)
+	if err != nil {
+		return nil, fmt.Errorf("parse image tag template: %w", err)
+	}
+	if _, err := renderTag(t, strings.Repeat("a", 40)); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func renderTag(t *template.Template, commit string) (string, error) {
+	var b strings.Builder
+	data := struct{ Commit, ShortCommit string }{commit, commit[:7]}
+	if err := t.Execute(&b, data); err != nil {
+		return "", fmt.Errorf("render image tag: %w", err)
+	}
+	if !tagRE.MatchString(b.String()) {
+		return "", fmt.Errorf("image tag %q is not a valid tag", b.String())
+	}
+	return b.String(), nil
+}
+
+// Resolve builds the Revision spec for env. Per component the commit comes
+// from commit, else ref, else pullRequest, else the System's defaultRef; the
+// image digest from imageDigest, else the digest of <image>:<tag template>.
+// classes holds the DependencyClasses that exist, by name.
+//
+// It is all-or-nothing: on any failure the error is returned (wrapping the
+// client's typed error, ErrFork or a *ClassError) and there is no spec, so a
+// branch or tag can never reach a Revision.
+func Resolve(ctx context.Context, env *v1.Environment, sys *v1.System, classes map[string]v1.DependencyClass, deps Deps) (v1.EnvironmentRevisionSpec, error) {
 	spec := v1.EnvironmentRevisionSpec{EnvironmentName: env.Name, Trust: env.Spec.Trust}
-	for _, c := range sys.Spec.Components {
-		o := env.Spec.Components[c.Name]
-		if o.Commit == "" || o.ImageDigest == "" {
-			return v1.EnvironmentRevisionSpec{}, fmt.Errorf("component %q: %w", c.Name, ErrResolutionNotImplemented)
+	for _, d := range sys.Spec.Dependencies {
+		rd, err := resolveDependency(d, env.Spec.Dependencies[d.Name], classes)
+		if err != nil {
+			return v1.EnvironmentRevisionSpec{}, err
 		}
-		spec.Components = append(spec.Components, v1.RevisionComponent{
-			Name:        c.Name,
-			ChartSource: v1.ChartSource{Repo: c.Repo, Commit: o.Commit, Path: c.ChartPath},
-			Image:       v1.RevisionImage{Repository: c.Image, Digest: o.ImageDigest},
-		})
+		spec.Dependencies = append(spec.Dependencies, rd)
+	}
+	tag := cmp.Or(deps.Tag, defaultTag)
+	// ponytail: components resolve one after another; the clients cache, so
+	// fan out only if a System with many unpinned components feels slow.
+	for _, c := range sys.Spec.Components {
+		rc, err := resolveComponent(ctx, c, env.Spec.Components[c.Name], tag, deps)
+		if err != nil {
+			return v1.EnvironmentRevisionSpec{}, fmt.Errorf("component %q: %w", c.Name, err)
+		}
+		spec.Components = append(spec.Components, rc)
 	}
 	slices.SortFunc(spec.Components, func(a, b v1.RevisionComponent) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(spec.Dependencies, func(a, b v1.RevisionDependency) int { return strings.Compare(a.Name, b.Name) })
 	h, err := Hash(spec)
 	if err != nil {
 		return v1.EnvironmentRevisionSpec{}, err
 	}
 	spec.Hash = h
 	return spec, nil
+}
+
+func resolveDependency(d v1.SystemDependency, b v1.DependencyBinding, classes map[string]v1.DependencyClass) (v1.RevisionDependency, error) {
+	className := cmp.Or(b.ClassName, d.DefaultClass)
+	fail := func(reason, format string, args ...any) error {
+		return &ClassError{Reason: reason, Dependency: d.Name, Msg: fmt.Sprintf(format, args...)}
+	}
+	if !slices.Contains(d.AllowedClasses, className) {
+		return v1.RevisionDependency{}, fail(ReasonClassNotAllowed, "class %q is not in allowedClasses %v", className, d.AllowedClasses)
+	}
+	class, ok := classes[className]
+	if !ok {
+		return v1.RevisionDependency{}, fail(ReasonClassNotFound, "DependencyClass %q not found", className)
+	}
+	if class.Spec.Type != d.Type {
+		return v1.RevisionDependency{}, fail(ReasonClassTypeMismatch, "class %q has type %q, dependency needs %q", className, class.Spec.Type, d.Type)
+	}
+	return v1.RevisionDependency{Name: d.Name, ClassName: className, BindingSecretName: d.Name + "-binding"}, nil
+}
+
+func resolveComponent(ctx context.Context, c v1.SystemComponent, o v1.ComponentOverride, tag *template.Template, deps Deps) (v1.RevisionComponent, error) {
+	pins := 0
+	for _, set := range []bool{o.Commit != "", o.Ref != "", o.PullRequest != nil} {
+		if set {
+			pins++
+		}
+	}
+	if pins > 1 {
+		return v1.RevisionComponent{}, fmt.Errorf("%w: at most one of commit, ref, pullRequest may be set", github.ErrInvalidRef)
+	}
+	if !github.ValidRepo(c.Repo) {
+		return v1.RevisionComponent{}, fmt.Errorf("%w: repo %q", github.ErrInvalidRef, c.Repo)
+	}
+	// Each component gets its own budget, so one slow upstream cannot starve the rest.
+	ctx, cancel := context.WithTimeout(ctx, ComponentTimeout)
+	defer cancel()
+	commit := o.Commit
+	if commit == "" {
+		if deps.Refs == nil {
+			return v1.RevisionComponent{}, errors.New("no GitHub client configured")
+		}
+		var err error
+		if o.PullRequest != nil && o.Ref == "" {
+			var head github.PRHead
+			if head, err = deps.Refs.PullRequestHead(ctx, c.Repo, *o.PullRequest); err == nil {
+				if !strings.EqualFold(head.HeadRepo, c.Repo) {
+					return v1.RevisionComponent{}, fmt.Errorf("%w: pull request %d head is %q, not %q", ErrFork, *o.PullRequest, head.HeadRepo, c.Repo)
+				}
+				commit = head.SHA
+			}
+		} else {
+			commit, err = deps.Refs.CommitSHA(ctx, c.Repo, cmp.Or(o.Ref, c.DefaultRef))
+		}
+		if err != nil {
+			return v1.RevisionComponent{}, err
+		}
+	}
+	if !commitRE.MatchString(commit) {
+		return v1.RevisionComponent{}, fmt.Errorf("%w: commit %q is not 40 hex characters", github.ErrInvalidRef, commit)
+	}
+	digest := o.ImageDigest
+	if digest == "" {
+		if deps.Images == nil {
+			return v1.RevisionComponent{}, errors.New("no registry client configured")
+		}
+		t, err := renderTag(tag, commit)
+		if err != nil {
+			return v1.RevisionComponent{}, err
+		}
+		if digest, err = deps.Images.Digest(ctx, c.Image+":"+t); err != nil {
+			return v1.RevisionComponent{}, err
+		}
+	}
+	return v1.RevisionComponent{
+		Name:        c.Name,
+		ChartSource: v1.ChartSource{Repo: c.Repo, Commit: commit, Path: c.ChartPath},
+		Image:       v1.RevisionImage{Repository: c.Image, Digest: digest},
+	}, nil
 }
 
 // Hash is the sha256 of the spec's JSON encoding with Hash cleared.

@@ -32,6 +32,8 @@ import (
 	"github.com/Jacobbrewer1/stackyard/internal/apply"
 	"github.com/Jacobbrewer1/stackyard/internal/controller"
 	"github.com/Jacobbrewer1/stackyard/internal/github"
+	"github.com/Jacobbrewer1/stackyard/internal/registry"
+	"github.com/Jacobbrewer1/stackyard/internal/resolve"
 )
 
 // RBAC the manager needs for secure metrics and leader election. Reconciler
@@ -73,6 +75,10 @@ func run() error {
 		quotaPods     = flag.String("env-quota-pods", "50", "ResourceQuota pods per environment namespace")
 		quotaCPU      = flag.String("env-quota-requests-cpu", "8", "ResourceQuota requests.cpu per environment namespace")
 		quotaMemory   = flag.String("env-quota-requests-memory", "16Gi", "ResourceQuota requests.memory per environment namespace")
+		tagTemplate   = flag.String("image-tag-template", resolve.DefaultTagTemplate, "image tag template over .Commit and .ShortCommit")
+		resolveWait   = flag.Duration("resolution-timeout", controller.DefaultResolutionTimeout, "how long an image may be missing before Resolved reports ResolutionTimedOut")
+		allowedRegs   = flag.String("allowed-registries", "ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io", "comma-separated registry hosts images may be looked up on")
+		registryAuth  = flag.String("registry-auth-file", "", "Docker config JSON with registry credentials (optional; anonymous otherwise)")
 		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
 	)
 	flag.Parse()
@@ -106,6 +112,28 @@ func run() error {
 			return fmt.Errorf("quota %s=%q: %w", name, v, err)
 		}
 		quota[name] = q
+	}
+	if *resolveWait <= 0 {
+		return fmt.Errorf("resolution-timeout (%s) must be positive", *resolveWait)
+	}
+	tag, err := resolve.NewTagTemplate(*tagTemplate)
+	if err != nil {
+		return err
+	}
+	images := &registry.Client{Observe: controller.ObserveRegistryLookup}
+	for h := range strings.SplitSeq(*allowedRegs, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			images.Allowed = append(images.Allowed, h)
+		}
+	}
+	if *registryAuth != "" {
+		var warnings []string
+		if images.Keychain, warnings, err = registry.KeychainFromFile(*registryAuth); err != nil {
+			return err
+		}
+		for _, w := range warnings {
+			slog.Warn(w)
+		}
 	}
 	var token string
 	if *githubToken != "" {
@@ -166,9 +194,16 @@ func run() error {
 			BaseURL: *githubAPI, Token: token, HTTP: &http.Client{Timeout: time.Minute},
 			RateLimitRemaining: controller.ObserveRateLimit,
 		},
-		Applier:       &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: cfg, Scheme: scheme, Quota: quota},
-		Log:           log,
-		MaxConcurrent: *maxConcurrent,
+		Refs: &github.RefClient{
+			BaseURL: *githubAPI, Token: token, HTTP: &http.Client{Timeout: 30 * time.Second},
+			RateLimitRemaining: controller.ObserveRateLimit,
+		},
+		Images:            images,
+		Tag:               tag,
+		ResolutionTimeout: *resolveWait,
+		Applier:           &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: cfg, Scheme: scheme, Quota: quota},
+		Log:               log,
+		MaxConcurrent:     *maxConcurrent,
 	}
 	ctx := ctrl.SetupSignalHandler()
 	if err := rec.SetupWithManager(ctx, mgr); err != nil {

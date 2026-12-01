@@ -310,7 +310,7 @@ func TestDeploy(t *testing.T) {
 	if err := k8s.Get(t.Context(), types.NamespacedName{Namespace: env.Namespace, Name: "shop"}, &sys); err != nil {
 		t.Fatal(err)
 	}
-	want, err := resolve.Literal(got, &sys)
+	want, err := resolve.Resolve(t.Context(), got, &sys, nil, resolve.Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,10 +464,11 @@ func TestStatusReasons(t *testing.T) {
 		{"untrusted", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Trust = v1.TrustUntrusted },
 			CondResolved, metav1.ConditionFalse, "UntrustedNotSupported", terminal},
 		{"system with dependencies", commitGood, func(s *v1.System, _ *v1.Environment) {
-			s.Spec.Dependencies = []v1.SystemDependency{{Name: "postgres", Type: v1.DependencyTypePostgres, DefaultClass: "pg", AllowedClasses: []string{"pg"}}}
+			ensureClass(t, "pg-stub", v1.DependencyTypePostgres)
+			s.Spec.Dependencies = []v1.SystemDependency{{Name: "postgres", Type: v1.DependencyTypePostgres, DefaultClass: "pg-stub", AllowedClasses: []string{"pg-stub"}}}
 		}, CondDependenciesReady, metav1.ConditionFalse, "NotImplemented", terminal},
-		{"unpinned component", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Components = nil },
-			CondResolved, metav1.ConditionFalse, "ResolutionNotImplemented", requeue},
+		{"unpinned without github client", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Components = nil },
+			CondResolved, metav1.ConditionFalse, "ResolveFailed", retry},
 		{"missing system", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.SystemName = "nope" },
 			CondResolved, metav1.ConditionFalse, "SystemNotFound", requeue},
 		{"chart commit not found", "4444444444444444444444444444444444444444", nil,

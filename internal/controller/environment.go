@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
+	"text/template"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -34,6 +36,7 @@ import (
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 	"github.com/Jacobbrewer1/stackyard/internal/apply"
 	"github.com/Jacobbrewer1/stackyard/internal/github"
+	"github.com/Jacobbrewer1/stackyard/internal/registry"
 	"github.com/Jacobbrewer1/stackyard/internal/render"
 	"github.com/Jacobbrewer1/stackyard/internal/resolve"
 )
@@ -55,16 +58,23 @@ const (
 	fetchTimeout     = 30 * time.Second
 	idxStatusNS      = "status.namespace"
 	resolveRetry     = time.Minute
-	systemRetry      = 30 * time.Second
-	pruneRetry       = time.Minute
-	defaultPoll      = 10 * time.Second
-	defaultReadyPoll = 5 * time.Minute
+	refRetry         = 5 * time.Minute
+	imageRetry       = 30 * time.Second
+	idxSystemClasses = "spec.classNames"
+	// DefaultResolutionTimeout is how long an image may stay missing before
+	// Resolved reports ResolutionTimedOut.
+	DefaultResolutionTimeout = 15 * time.Minute
+	systemRetry              = 30 * time.Second
+	pruneRetry               = time.Minute
+	defaultPoll              = 10 * time.Second
+	defaultReadyPoll         = 5 * time.Minute
 )
 
 // +kubebuilder:rbac:groups=stackyard.dev,resources=environments,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=stackyard.dev,resources=environments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=stackyard.dev,resources=environments/finalizers,verbs=update
 // +kubebuilder:rbac:groups=stackyard.dev,resources=systems,verbs=get;list;watch
+// +kubebuilder:rbac:groups=stackyard.dev,resources=dependencyclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=stackyard.dev,resources=environmentrevisions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts;resourcequotas;limitranges,verbs=get;list;watch;create;update;patch
@@ -81,6 +91,10 @@ type EnvironmentReconciler struct {
 	APIReader     client.Reader // uncached reads: readiness, teardown, revision sequencing
 	Scheme        *runtime.Scheme
 	Charts        *github.TarballClient
+	Refs          resolve.Refs   // nil: only commit+imageDigest pins resolve
+	Images        resolve.Images // nil: imageDigest is required
+	Tag           *template.Template
+	Now           func() time.Time // defaults to time.Now
 	Applier       *apply.Applier
 	Recorder      record.EventRecorder // optional
 	Log           *slog.Logger
@@ -89,6 +103,24 @@ type EnvironmentReconciler struct {
 	// ReadyRequeueAfter is the resync interval once Ready.
 	RequeueAfter      time.Duration
 	ReadyRequeueAfter time.Duration
+	// ResolutionTimeout bounds ImageNotFound before ResolutionTimedOut;
+	// DefaultResolutionTimeout when zero.
+	ResolutionTimeout time.Duration
+}
+
+func (r *EnvironmentReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// jitter adds up to a tenth so that environments do not resync in lockstep.
+func jitter(d time.Duration) time.Duration {
+	if d < 10 {
+		return d
+	}
+	return d + rand.N(d/10)
 }
 
 // SetupWithManager registers the reconciler. It watches Environments (spec
@@ -103,11 +135,24 @@ func (r *EnvironmentReconciler) SetupWithManager(ctx context.Context, mgr ctrl.M
 	if err != nil {
 		return fmt.Errorf("index %s: %w", idxStatusNS, err)
 	}
+	err = mgr.GetFieldIndexer().IndexField(ctx, &v1.System{}, idxSystemClasses, func(o client.Object) []string {
+		var names []string
+		for _, d := range o.(*v1.System).Spec.Dependencies {
+			names = append(names, d.AllowedClasses...)
+			names = append(names, d.DefaultClass)
+		}
+		slices.Sort(names)
+		return slices.Compact(names)
+	})
+	if err != nil {
+		return fmt.Errorf("index %s: %w", idxSystemClasses, err)
+	}
 	deleting := predicate.NewPredicateFuncs(func(o client.Object) bool { return !o.GetDeletionTimestamp().IsZero() })
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.Environment{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, deleting))).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.envsForDeployment)).
 		Watches(&v1.System{}, handler.EnqueueRequestsFromMapFunc(r.envsForSystem)).
+		Watches(&v1.DependencyClass{}, handler.EnqueueRequestsFromMapFunc(r.envsForClass)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: max(r.MaxConcurrent, 1)}).
 		Complete(r)
 }
@@ -136,6 +181,23 @@ func (r *EnvironmentReconciler) envsForSystem(ctx context.Context, o client.Obje
 		if e.Spec.SystemName == o.GetName() {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&e)})
 		}
+	}
+	return reqs
+}
+
+// envsForClass wakes the Environments of every System that names the class.
+func (r *EnvironmentReconciler) envsForClass(ctx context.Context, o client.Object) []reconcile.Request {
+	var systems v1.SystemList
+	if err := r.List(ctx, &systems, client.MatchingFields{idxSystemClasses: o.GetName()}); err != nil {
+		// The wake-up is lost, not the work: the Environments' own resync
+		// (every 1-5 minutes while they wait on the class) picks the class up.
+		failed("ClassWatchList")
+		r.log().Error("list systems for class", "class", o.GetName(), "err", err)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range systems.Items {
+		reqs = append(reqs, r.envsForSystem(ctx, &systems.Items[i])...)
 	}
 	return reqs
 }
@@ -241,20 +303,19 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env *v1.Environment)
 		return ctrl.Result{}, fmt.Errorf("get system: %w", err)
 	}
 
+	classes, err := r.classesFor(ctx, env, &sys)
+	if err != nil {
+		stop(env, CondResolved, metav1.ConditionFalse, "ResolveFailed", "reading DependencyClasses failed (details in the manager log)")
+		failed("ClassGet")
+		return ctrl.Result{}, err
+	}
 	done := phase("resolve")
-	spec, err := resolve.Literal(env, &sys)
+	spec, err := resolve.Resolve(ctx, env, &sys, classes, resolve.Deps{Refs: r.Refs, Images: r.Images, Tag: r.Tag})
 	done()
 	if err != nil {
-		reason := "ResolveFailed"
-		if errors.Is(err, resolve.ErrResolutionNotImplemented) {
-			reason = "ResolutionNotImplemented"
-		}
-		stop(env, CondResolved, metav1.ConditionFalse, reason, err.Error())
-		failed(reason)
-		// Not terminal: the System may change (watched), so poll rather than give up.
-		return ctrl.Result{RequeueAfter: resolveRetry}, nil
+		return r.resolveFailure(ctx, env, err)
 	}
-	setCond(env, CondResolved, metav1.ConditionTrue, "Resolved", "all components are pinned")
+	setCond(env, CondResolved, metav1.ConditionTrue, "Resolved", "all components are resolved to commits and digests")
 
 	if len(sys.Spec.Dependencies) > 0 {
 		stop(env, CondDependenciesReady, metav1.ConditionFalse, "NotImplemented", "dependencies are not implemented yet")
@@ -330,6 +391,115 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env *v1.Environment)
 	}
 	return res, nil
 }
+
+// classesFor reads the DependencyClasses the System's dependencies would use,
+// by name; classes that do not exist are left out.
+func (r *EnvironmentReconciler) classesFor(ctx context.Context, env *v1.Environment, sys *v1.System) (map[string]v1.DependencyClass, error) {
+	classes := map[string]v1.DependencyClass{}
+	for _, d := range sys.Spec.Dependencies {
+		name := env.Spec.Dependencies[d.Name].ClassName
+		if name == "" {
+			name = d.DefaultClass
+		}
+		var c v1.DependencyClass
+		switch err := r.Get(ctx, types.NamespacedName{Name: name}, &c); {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return nil, fmt.Errorf("get DependencyClass %q: %w", name, err)
+		default:
+			classes[name] = c
+		}
+	}
+	return classes, nil
+}
+
+// resolveFailure turns a resolution error into a Resolved=False condition, a
+// metric and the result to return. Condition messages never carry transport
+// errors (they embed URLs and response bodies); the detail goes to the log.
+// Only faults that no retry can fix are terminal; branches, images and
+// classes may all appear later.
+//
+// A Ready environment whose resolution fails transiently keeps running its
+// applied revision, so it stays Ready and Deployed: only Resolved goes False.
+func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Environment, err error) (ctrl.Result, error) {
+	var (
+		rl       *github.RateLimitedError
+		ce       *resolve.ClassError
+		le       *registry.LookupError
+		res      ctrl.Result
+		terminal bool
+		retryErr error
+	)
+	r.log().Warn("resolve failed", "environment", env.Name, "namespace", env.Namespace, "err", err)
+	reason, msg := "ResolveFailed", "resolution failed: upstream error (details in the manager log)"
+	switch {
+	case errors.Is(err, resolve.ErrFork):
+		reason, msg, terminal = "UntrustedNotSupported", err.Error(), true
+	case errors.Is(err, registry.ErrRegistryNotAllowed):
+		reason, msg, terminal = "RegistryNotAllowed", err.Error(), true
+	case errors.Is(err, github.ErrInvalidRef):
+		reason, msg, terminal = "InvalidRef", err.Error(), true
+	case errors.As(err, &rl):
+		reason, msg = "RateLimited", err.Error()
+		res.RequeueAfter = max(rl.Reset.Sub(r.now()), time.Second) + rand.N(10*time.Second)
+	case errors.Is(err, github.ErrNotFound):
+		reason, msg, res.RequeueAfter = "RefNotFound", err.Error(), refRetry
+	case errors.Is(err, registry.ErrImageNotFound):
+		reason, msg, res.RequeueAfter = "ImageNotFound", err.Error(), imageRetry
+		// CI may lag the commit; stop waiting (but keep polling) after the
+		// timeout. The clock only runs for the same image and spec: a ref that
+		// moved, or an edited Environment, starts a new wait.
+		if c := meta.FindStatusCondition(env.Status.Conditions, CondResolved); c != nil && c.Status == metav1.ConditionFalse &&
+			waiting(c.Reason) && c.Message == msg && c.ObservedGeneration == env.Generation &&
+			r.now().Sub(c.LastTransitionTime.Time) > durOr(r.ResolutionTimeout, DefaultResolutionTimeout) {
+			reason, res.RequeueAfter = "ResolutionTimedOut", refRetry
+		}
+	case errors.As(err, &ce):
+		reason, msg, res.RequeueAfter = ce.Reason, err.Error(), resolveRetry
+	default:
+		if errors.As(err, &le) {
+			msg = err.Error() // LookupError text is safe by construction
+		}
+		retryErr = fmt.Errorf("resolve: %w", err)
+	}
+	failed(reason)
+
+	// LastTransitionTime survives a change of reason while the status stays
+	// False; restart it unless this is the same unbroken failure.
+	if c := meta.FindStatusCondition(env.Status.Conditions, CondResolved); c != nil {
+		same := c.Message == msg && c.ObservedGeneration == env.Generation && (c.Reason == reason || waiting(c.Reason) && waiting(reason))
+		if !same {
+			meta.RemoveStatusCondition(&env.Status.Conditions, CondResolved)
+		}
+	}
+
+	if !terminal && env.Status.AppliedRevision != "" && env.Status.ObservedGeneration == env.Generation {
+		setCond(env, CondResolved, metav1.ConditionFalse, reason, msg)
+		ready, rerr := r.readiness(ctx, env)
+		if rerr != nil {
+			return ready, rerr
+		}
+		retry := res.RequeueAfter
+		if retryErr != nil {
+			retry = systemRetry
+		}
+		if retry > 0 && (ready.RequeueAfter == 0 || retry < ready.RequeueAfter) {
+			ready.RequeueAfter = retry
+		}
+		return ready, nil
+	}
+
+	stop(env, CondResolved, metav1.ConditionFalse, reason, msg)
+	switch {
+	case terminal:
+		return res, reconcile.TerminalError(errors.New(msg))
+	case retryErr != nil:
+		return res, retryErr
+	}
+	return res, nil
+}
+
+func waiting(reason string) bool { return reason == "ImageNotFound" || reason == "ResolutionTimedOut" }
 
 // ensureRevision creates the immutable Revision for spec if absent, stamping
 // it with the next sequence number. Re-selecting an older Revision bumps its
@@ -526,7 +696,7 @@ func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environme
 		return ctrl.Result{RequeueAfter: durOr(r.RequeueAfter, defaultPoll)}, nil
 	}
 	setCond(env, CondReady, metav1.ConditionTrue, "Ready", "all workloads are available")
-	return ctrl.Result{RequeueAfter: durOr(r.ReadyRequeueAfter, defaultReadyPoll)}, nil
+	return ctrl.Result{RequeueAfter: jitter(durOr(r.ReadyRequeueAfter, defaultReadyPoll))}, nil
 }
 
 // notAvailable returns why d is not Available, or "" if it is.

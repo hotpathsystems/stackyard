@@ -109,6 +109,15 @@ rules:
 - apiGroups:
   - stackyard.dev
   resources:
+  - dependencyclasses
+  - systems
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - stackyard.dev
+  resources:
   - environmentrevisions
   verbs:
   - create
@@ -142,11 +151,3 @@ rules:
   - get
   - patch
   - update
-- apiGroups:
-  - stackyard.dev
-  resources:
-  - systems
-  verbs:
-  - get
-  - list
-  - watch

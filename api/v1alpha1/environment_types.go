@@ -32,8 +32,8 @@ type EnvironmentSpec struct {
 	Dependencies map[string]DependencyBinding `json:"dependencies,omitempty"`
 }
 
-// ComponentOverride pins a component. At most one of commit, ref, pullRequest.
-// +kubebuilder:validation:XValidation:rule="!has(self.imageDigest) || has(self.commit)",message="imageDigest requires commit"
+// ComponentOverride pins a component. At most one of commit, ref, pullRequest;
+// imageDigest may accompany any of them (or none, for the System default ref).
 // +kubebuilder:validation:XValidation:rule="[has(self.commit), has(self.ref), has(self.pullRequest)].filter(x, x).size() <= 1",message="at most one of commit, ref, pullRequest may be set"
 type ComponentOverride struct {
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{40}$`

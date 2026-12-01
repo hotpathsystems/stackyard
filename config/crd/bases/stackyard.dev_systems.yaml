@@ -88,6 +88,9 @@ spec:
                       minLength: 1
                       pattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
                       type: string
+                      x-kubernetes-validations:
+                      - message: repo parts must not be . or ..
+                        rule: self.split('/').all(p, p != '.' && p != '..')
                   required:
                   - chartPath
                   - defaultRef

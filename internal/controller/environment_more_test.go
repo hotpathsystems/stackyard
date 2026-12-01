@@ -93,8 +93,8 @@ func TestReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCond(t, got, CondReady, metav1.ConditionTrue, "Ready")
-	if res.RequeueAfter != 5*time.Minute {
-		t.Errorf("RequeueAfter = %v, want the ready resync interval", res.RequeueAfter)
+	if res.RequeueAfter < 5*time.Minute || res.RequeueAfter > 5*time.Minute+30*time.Second {
+		t.Errorf("RequeueAfter = %v, want the ready resync interval (5m plus up to 10%% jitter)", res.RequeueAfter)
 	}
 }
 

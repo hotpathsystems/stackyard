@@ -1,5 +1,5 @@
-// Command fakegithub serves GET /repos/{owner}/{repo}/tarball/{commit} for
-// e2e tests. Repo stackyard-examples/<name> at any commit is a tarball of the
+// Command fakegithub serves GET /repos/{owner}/{repo}/tarball/{commit}, plus
+// /commits/{ref} and /pulls/{n} (see fakeSHA), for e2e tests. Repo stackyard-examples/<name> at any commit is a tarball of the
 // directory <dir>/<name> (dir is the repo's examples/ tree, baked into the
 // image by the Dockerfile next to this file), under GitHub's
 // <owner>-<repo>-<sha>/ top-level directory.
@@ -8,6 +8,9 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -33,7 +36,38 @@ func main() {
 			log.Printf("tarball %s/%s@%s: %v", owner, repo, commit, err)
 		}
 	})
+	// Every ref of every repo resolves to fakeSHA(owner, repo, ref); the ETag
+	// is that SHA, so conditional requests get a 304.
+	http.HandleFunc("GET /repos/{owner}/{repo}/commits/{ref...}", func(w http.ResponseWriter, r *http.Request) {
+		sha := fakeSHA(r.PathValue("owner"), r.PathValue("repo"), r.PathValue("ref"))
+		w.Header().Set("ETag", `"`+sha+`"`)
+		if r.Header.Get("If-None-Match") == `"`+sha+`"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(sha))
+	})
+	// Pull request n of a repo has its head in the same repo, except n == 9999 (a fork).
+	http.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}", func(w http.ResponseWriter, r *http.Request) {
+		owner, repo, n := r.PathValue("owner"), r.PathValue("repo"), r.PathValue("n")
+		headRepo := owner + "/" + repo
+		if n == "9999" {
+			headRepo = "forker/" + repo
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"head": map[string]any{"sha": fakeSHA(owner, repo, "pull/"+n), "repo": map[string]any{"full_name": headRepo}},
+		})
+	})
 	log.Fatal(http.ListenAndServe(*addr, nil))
+}
+
+// fakeSHA is the deterministic 40-hex commit the fake serves for a ref:
+// sha1("<owner>/<repo>@<ref>").
+func fakeSHA(owner, repo, ref string) string {
+	sum := sha1.Sum([]byte(owner + "/" + repo + "@" + ref))
+	return hex.EncodeToString(sum[:])
 }
 
 func writeTarball(w http.ResponseWriter, dir, top string) error {

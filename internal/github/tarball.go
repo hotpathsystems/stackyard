@@ -64,6 +64,19 @@ func statusError(resp *http.Response, now time.Time) *StatusError {
 	return e
 }
 
+// newRequest builds an authenticated GET for an API path.
+func newRequest(ctx context.Context, baseURL, token, apiPath, accept string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+apiPath, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("Accept", accept)
+	return req, nil
+}
+
 // TarballClient downloads a repository at a commit and extracts one directory.
 type TarballClient struct {
 	BaseURL  string // e.g. https://api.github.com
@@ -78,7 +91,7 @@ type TarballClient struct {
 // their path relative to dir. Symlinks, hardlinks, absolute paths and ".."
 // are rejected, as are tarballs over the size or file-count caps.
 func (c *TarballClient) FetchChart(ctx context.Context, repo, commit, dir string) (map[string][]byte, error) {
-	if !repoRE.MatchString(repo) || !commitRE.MatchString(commit) {
+	if !ValidRepo(repo) || !commitRE.MatchString(commit) {
 		return nil, fmt.Errorf("%w: repo %q or commit %q", ErrInvalid, repo, commit)
 	}
 	prefix := path.Clean(dir)
@@ -89,14 +102,10 @@ func (c *TarballClient) FetchChart(ctx context.Context, repo, commit, dir string
 		prefix = ""
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.BaseURL, "/")+"/repos/"+repo+"/tarball/"+commit, nil)
+	req, err := newRequest(ctx, c.BaseURL, c.Token, "/repos/"+repo+"/tarball/"+commit, "application/vnd.github+json")
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return nil, err
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := cmp.Or(c.HTTP, http.DefaultClient).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch tarball: %w", err)

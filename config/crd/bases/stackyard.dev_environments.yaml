@@ -55,8 +55,9 @@ spec:
             properties:
               components:
                 additionalProperties:
-                  description: ComponentOverride pins a component. At most one of
-                    commit, ref, pullRequest.
+                  description: |-
+                    ComponentOverride pins a component. At most one of commit, ref, pullRequest;
+                    imageDigest may accompany any of them (or none, for the System default ref).
                   properties:
                     commit:
                       pattern: ^[0-9a-f]{40}$
@@ -76,8 +77,6 @@ spec:
                       type: string
                   type: object
                   x-kubernetes-validations:
-                  - message: imageDigest requires commit
-                    rule: '!has(self.imageDigest) || has(self.commit)'
                   - message: at most one of commit, ref, pullRequest may be set
                     rule: '[has(self.commit), has(self.ref), has(self.pullRequest)].filter(x,
                       x).size() <= 1'

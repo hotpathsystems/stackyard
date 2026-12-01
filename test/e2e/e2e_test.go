@@ -5,6 +5,8 @@ package e2e
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -302,6 +304,35 @@ func TestE2E(t *testing.T) {
 					t.Fatalf("connect %s from %s failed, but not with a timeout: %q", tc.target, tc.ns, out)
 				}
 			})
+		}
+	})
+
+	// ref: main is resolved through the fake GitHub's /commits endpoint;
+	// imageDigest stays explicit because the fake registry story is unit-tested.
+	t.Run("RefResolvesToCommit", func(t *testing.T) {
+		env := &v1.Environment{}
+		load(t, "shop/environment.yaml", env)
+		env.Name, env.Namespace = "shop-ref", teamNS
+		for name, o := range env.Spec.Components {
+			env.Spec.Components[name] = v1.ComponentOverride{Ref: "main", ImageDigest: o.ImageDigest}
+		}
+		if err := c.Create(ctx, env); err != nil {
+			t.Fatal(err)
+		}
+		got := waitEnv(t, "shop-ref", 3*time.Minute, "shop-ref Ready", ready)
+		var rev v1.EnvironmentRevision
+		if err := c.Get(ctx, types.NamespacedName{Namespace: teamNS, Name: got.Status.DesiredRevision}, &rev); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha1.Sum([]byte("stackyard-examples/shop@main")) // fakegithub's SHA for the ref
+		want := hex.EncodeToString(sum[:])
+		if len(rev.Spec.Components) != 3 {
+			t.Fatalf("revision has %d components, want 3", len(rev.Spec.Components))
+		}
+		for _, comp := range rev.Spec.Components {
+			if comp.ChartSource.Commit != want {
+				t.Errorf("%s commit = %s, want %s (never the ref)", comp.Name, comp.ChartSource.Commit, want)
+			}
 		}
 	})
 

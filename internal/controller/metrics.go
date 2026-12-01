@@ -24,9 +24,18 @@ var githubRateLimitRemaining = prometheus.NewGauge(prometheus.GaugeOpts{
 	Help: "X-RateLimit-Remaining from the most recent GitHub response.",
 })
 
+var registryLookupSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
+	Name:    "stackyard_registry_lookup_seconds",
+	Help:    "Duration of container registry manifest lookups (cache hits excluded).",
+	Buckets: prometheus.DefBuckets,
+})
+
 func init() {
-	metrics.Registry.MustRegister(reconcileErrors, phaseDuration, githubRateLimitRemaining)
+	metrics.Registry.MustRegister(reconcileErrors, phaseDuration, githubRateLimitRemaining, registryLookupSeconds)
 }
+
+// ObserveRegistryLookup records the duration of one registry round trip.
+func ObserveRegistryLookup(d time.Duration) { registryLookupSeconds.Observe(d.Seconds()) }
 
 // ObserveRateLimit records GitHub's remaining request budget.
 func ObserveRateLimit(remaining int) { githubRateLimitRemaining.Set(float64(remaining)) }
