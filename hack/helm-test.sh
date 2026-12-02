@@ -111,7 +111,7 @@ check "tokenSecret mounts the token" has 'secretName: gh-token' <<<"$out"
 check "tokenSecret sets the flag" has '--github-token-file=/var/run/stackyard/github/token' <<<"$out"
 check "authSecret sets the flag" has '--registry-auth-file=/var/run/stackyard/registry/config.json' <<<"$out"
 
-out=$(tpl --set 'registry.allowedRegistries={ghcr.io,example.com}' --set maxEnvironments=7 --set leaderElection.enabled=false --set goMemLimit=)
+out=$(tpl --set 'registry.allowedRegistries={ghcr.io,example.com}' --set maxEnvironments=7 --set replicas=1 --set leaderElection.enabled=false --set goMemLimit=)
 check "allowedRegistries joined" has '--allowed-registries=ghcr.io,example.com' <<<"$out"
 check "maxEnvironments flag" has '--max-environments=7' <<<"$out"
 check "leaderElection=false drops the flag" lacks '--leader-elect' <<<"$out"
@@ -119,6 +119,12 @@ check "empty goMemLimit drops GOMEMLIMIT" lacks GOMEMLIMIT <<<"$out"
 
 refused "replicas=2 without leader election is refused" 'replicas > 1 requires leaderElection.enabled' --set replicas=2 --set leaderElection.enabled=false
 check "replicas=2 with leader election renders" tpl --set replicas=2
+check "default: 2 replicas" has '^  replicas: 2$' <<<"$default"
+check "default: PDB minAvailable 1" has 'minAvailable: 1' <<<"$default"
+check "default: soft spread over nodes and zones" test "$(grep -c 'whenUnsatisfiable: ScheduleAnyway' <<<"$default")" = 2
+check "replicas=1: no PDB (it would block drains)" lacks 'kind: PodDisruptionBudget' <<<"$(tpl --set replicas=1)"
+check "podDisruptionBudget=false: no PDB" lacks 'kind: PodDisruptionBudget' <<<"$(tpl --set podDisruptionBudget=false)"
+check "topologySpread=false: no constraints" lacks 'topologySpreadConstraints' <<<"$(tpl --set topologySpread=false)"
 refused "malformed digest rejected by schema" "at '/image/digest'" --set image.digest=sha256:xyz
 refused "unknown value rejected by schema" "additional properties 'nonsense' not allowed" --set nonsense=1
 

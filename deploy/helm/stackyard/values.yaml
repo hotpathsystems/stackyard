@@ -15,7 +15,17 @@ image:
 
 imagePullSecrets: []
 
-replicas: 1
+# Active/standby: only the leader reconciles; the other takes over within the
+# leader-election lease (~15s) if the leader dies. More replicas add no capacity.
+replicas: 2
+
+# Spread replicas across nodes and zones when the scheduler can (soft: they
+# still share a node rather than wait).
+topologySpread: true
+
+# PodDisruptionBudget minAvailable 1, rendered only when replicas > 1 (on one
+# replica it would block every node drain).
+podDisruptionBudget: true
 
 serviceAccount:
   name: stackyard-manager

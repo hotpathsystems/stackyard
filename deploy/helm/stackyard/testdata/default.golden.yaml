@@ -1,5 +1,24 @@
 ---
 # Source: stackyard/templates/manager.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: stackyard-manager
+  namespace: stackyard-system
+  labels:
+    app.kubernetes.io/name: stackyard
+    app.kubernetes.io/instance: stackyard
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: stackyard-0.1.0
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: stackyard-manager
+
+---
+# Source: stackyard/templates/manager.yaml
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -1706,7 +1725,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: stackyard-0.1.0
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app: stackyard-manager
@@ -1771,6 +1790,19 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: stackyard-manager
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: stackyard-manager
 
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
