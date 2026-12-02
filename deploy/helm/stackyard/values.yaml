@@ -26,12 +26,21 @@ serviceAccount:
 crds:
   install: true
 
-# The four ValidatingAdmissionPolicies (manager-scope, manager-secrets,
-# manager-rbac, apply-scope) and the stackyard-manager-chartpolicy ClusterRole
-# that ChartPolicy needs. false removes that security boundary and ChartPolicy
-# grants; see docs/security.md.
+# The five ValidatingAdmissionPolicies (manager-scope, manager-secrets,
+# manager-rbac, apply-scope, preview-ingress) and the
+# stackyard-manager-chartpolicy ClusterRole that ChartPolicy needs. false
+# removes that security boundary and ChartPolicy grants; see docs/security.md.
 policies:
   install: true
+
+# Preview URLs. An environment's Ingress may only claim
+# <preview-label>.<domain> on ingressClass, with annotations from
+# ingressAnnotations (exact keys). Empty domain: Ingress is refused in every
+# environment namespace.
+preview:
+  domain: ""
+  ingressClass: ""
+  ingressAnnotations: []
 
 github:
   apiUrl: https://api.github.com

@@ -31,6 +31,17 @@
       "additionalProperties": false,
       "properties": {"install": {"type": "boolean"}}
     },
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "domain": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)?$"},
+        "ingressClass": {"type": "string"},
+        "ingressAnnotations": {"type": "array", "items": {"type": "string", "pattern": "^[^,]+$"}}
+      },
+      "if": {"properties": {"domain": {"minLength": 1}}, "required": ["domain"]},
+      "then": {"properties": {"ingressClass": {"minLength": 1}}, "required": ["ingressClass"]}
+    },
     "github": {
       "type": "object",
       "additionalProperties": false,
