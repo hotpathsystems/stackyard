@@ -18,6 +18,10 @@ tpl() { helm template stackyard "$CHART" -n stackyard-system --kube-version "$KV
 # marker so an empty result cannot pass as "no warnings".
 SCRATCH=$(mktemp -d)
 trap 'rm -rf "$SCRATCH"' EXIT
+# Pin helm to the SDK version in go.mod: render output and schema error text
+# differ between helm releases, so an unpinned helm breaks the golden file.
+GOBIN="$SCRATCH/bin" go install "helm.sh/helm/v4/cmd/helm@$(go list -m -f '{{.Version}}' helm.sh/helm/v4)"
+PATH="$SCRATCH/bin:$PATH"
 notes() {
   rm -rf "$SCRATCH/chart"
   cp -r "$CHART" "$SCRATCH/chart"
@@ -115,12 +119,12 @@ check "empty goMemLimit drops GOMEMLIMIT" lacks GOMEMLIMIT <<<"$out"
 
 refused "replicas=2 without leader election is refused" 'replicas > 1 requires leaderElection.enabled' --set replicas=2 --set leaderElection.enabled=false
 check "replicas=2 with leader election renders" tpl --set replicas=2
-refused "malformed digest rejected by schema" 'image.digest: Does not match pattern' --set image.digest=sha256:xyz
-refused "unknown value rejected by schema" 'Additional property nonsense is not allowed' --set nonsense=1
+refused "malformed digest rejected by schema" "at '/image/digest'" --set image.digest=sha256:xyz
+refused "unknown value rejected by schema" "additional properties 'nonsense' not allowed" --set nonsense=1
 
 refused "extraArgs cannot enable insecure github" 'use github.allowInsecure, not extraArgs' --set 'extraArgs={--allow-insecure-github}'
 for bad in https://ghcr.io ghcr.io/path 10.0.0.1 '[::1]' 'a b'; do
-  refused "registry '$bad' rejected by schema" 'registry.allowedRegistries.0: Does not match pattern' --set "registry.allowedRegistries={$bad}"
+  refused "registry '$bad' rejected by schema" "at '/registry/allowedRegistries/0'" --set "registry.allowedRegistries={$bad}"
 done
 check "registry host:port accepted" tpl --set 'registry.allowedRegistries={registry.local:5000}'
 

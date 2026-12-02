@@ -11,6 +11,7 @@ metadata:
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: stackyard-0.1.0
+
 ---
 # Source: stackyard/templates/crds/stackyard.dev_chartpolicies.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -150,6 +151,7 @@ spec:
     served: true
     storage: true
     subresources: {}
+
 ---
 # Source: stackyard/templates/crds/stackyard.dev_dependencyclasses.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -425,6 +427,7 @@ spec:
     served: true
     storage: true
     subresources: {}
+
 ---
 # Source: stackyard/templates/crds/stackyard.dev_environmentrevisions.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -608,6 +611,7 @@ spec:
     served: true
     storage: true
     subresources: {}
+
 ---
 # Source: stackyard/templates/crds/stackyard.dev_environments.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -1150,6 +1154,7 @@ spec:
     storage: true
     subresources:
       status: {}
+
 ---
 # Source: stackyard/templates/crds/stackyard.dev_systems.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -1318,6 +1323,7 @@ spec:
     served: true
     storage: true
     subresources: {}
+
 ---
 # Source: stackyard/templates/rbac/env-apply-clusterrole.yaml
 # Hand-written (not generated). Bound in each workload namespace by a
@@ -1344,6 +1350,7 @@ rules:
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
     verbs: [get, list, watch, create, update, patch, delete]
+
 ---
 # Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
 # Hand-written (not generated). Only bound when a ChartPolicy allows RBAC kinds
@@ -1363,6 +1370,7 @@ rules:
   - apiGroups: [""]
     resources: [serviceaccounts]
     verbs: [get, create, update, patch, delete]
+
 ---
 # Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1373,6 +1381,7 @@ rules:
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles, rolebindings]
     verbs: [get, create, update, patch, delete]
+
 ---
 # Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1383,6 +1392,7 @@ rules:
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles, clusterrolebindings]
     verbs: [get, create, update, patch, delete]
+
 ---
 # Source: stackyard/templates/rbac/manager-chartpolicy.yaml
 # Hand-written (not generated). The manager's ChartPolicy rights that are only
@@ -1402,6 +1412,7 @@ rules:
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterrolebindings]
     verbs: [create, update, patch, delete]
+
 ---
 # Source: stackyard/templates/rbac/manager-clusterrole.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1572,6 +1583,7 @@ rules:
   - get
   - patch
   - update
+
 ---
 # Source: stackyard/templates/rbac/metrics-reader-clusterrole.yaml
 # Hand-written (not generated). The metrics endpoint is TLS and authenticated
@@ -1585,6 +1597,7 @@ metadata:
 rules:
   - nonResourceURLs: [/metrics]
     verbs: [get]
+
 ---
 # Source: stackyard/templates/manager.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1605,6 +1618,7 @@ subjects:
   - kind: ServiceAccount
     name: stackyard-manager
     namespace: stackyard-system
+
 ---
 # Source: stackyard/templates/rbac/manager-chartpolicy.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1625,6 +1639,7 @@ subjects:
   - kind: ServiceAccount
     name: stackyard-manager
     namespace: stackyard-system
+
 ---
 # Source: stackyard/templates/rbac/leader-election-role.yaml
 # Hand-written (not generated). Leader election only needs its one Lease, in
@@ -1639,6 +1654,7 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, create, update]
+
 ---
 # Source: stackyard/templates/rbac/leader-election-role.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1654,6 +1670,7 @@ subjects:
   - kind: ServiceAccount
     name: stackyard-manager
     namespace: stackyard-system
+
 ---
 # Source: stackyard/templates/manager.yaml
 apiVersion: v1
@@ -1674,6 +1691,7 @@ spec:
     - name: metrics
       port: 8443
       targetPort: metrics
+
 ---
 # Source: stackyard/templates/manager.yaml
 apiVersion: apps/v1
@@ -1753,6 +1771,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 # Confines the manager's ServiceAccount: it may only create, update or delete
@@ -1804,6 +1823,7 @@ spec:
       message: "the stackyard manager may only modify namespaces named sy-* and objects inside them"
     - expression: "has(variables.owner.metadata.labels) && 'stackyard.dev/environment-uid' in variables.owner.metadata.labels"
       message: "the stackyard manager may only modify namespaces it owns (label stackyard.dev/environment-uid) and objects inside them"
+
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 # The manager has no Secret permissions of its own; an admin Role in a CNPG
@@ -1832,6 +1852,7 @@ spec:
   validations:
     - expression: "variables.target.metadata.name.matches('^sy-[0-9a-f]{12}-password$')"
       message: "the stackyard manager may only modify Secrets named sy-<12 hex>-password"
+
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 # Confines the RBAC writes of ChartPolicy (docs/design/chart-policy.md). Hand-written.
@@ -1892,6 +1913,7 @@ spec:
       message: "the stackyard manager may only write cluster-scoped RBAC named sy-* and labelled stackyard.dev/environment-uid"
     - expression: "request.operation != 'UPDATE' || !variables.cluster || (has(oldObject.metadata.labels) && 'stackyard.dev/environment-uid' in oldObject.metadata.labels)"
       message: "the stackyard manager may only change cluster-scoped RBAC it already owns"
+
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -1924,6 +1946,7 @@ spec:
     # Rules injected into built-in roles, or bootstrap-protected roles, are never an environment's to make.
     - expression: "request.resource.resource != 'clusterroles' || request.operation == 'DELETE' || (!has(variables.target.aggregationRule) && (!has(variables.target.metadata.labels) || variables.target.metadata.labels.all(k, !k.startsWith('rbac.authorization.k8s.io/aggregate-to-') && !k.startsWith('kubernetes.io/bootstrapping'))))"
       message: "an environment's ClusterRole may not have an aggregationRule, aggregate-to-* labels or kubernetes.io/bootstrapping labels"
+
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -1933,6 +1956,7 @@ metadata:
 spec:
   policyName: stackyard-manager-scope
   validationActions: [Deny]
+
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -1942,6 +1966,7 @@ metadata:
 spec:
   policyName: stackyard-manager-secrets
   validationActions: [Deny]
+
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -1951,6 +1976,7 @@ metadata:
 spec:
   policyName: stackyard-manager-rbac
   validationActions: [Deny]
+
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 apiVersion: admissionregistration.k8s.io/v1
