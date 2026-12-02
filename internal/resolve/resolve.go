@@ -39,6 +39,26 @@ var ErrFork = errors.New("pull request head is in a fork")
 // dependency its System doesn't define (usually a typo).
 var ErrUnknownOverride = errors.New("not defined by the System")
 
+// UnknownOverrides wraps ErrUnknownOverride, naming the component and
+// dependency keys of env that sys doesn't define. Resolve ignores such keys;
+// whether one is a typo or something the System dropped is the caller's call.
+func UnknownOverrides(env *v1.Environment, sys *v1.System) error {
+	var compNames, depNames []string
+	for _, c := range sys.Spec.Components {
+		compNames = append(compNames, c.Name)
+	}
+	for _, d := range sys.Spec.Dependencies {
+		depNames = append(depNames, d.Name)
+	}
+	if u := unknown(env.Spec.Components, compNames); u != nil {
+		return fmt.Errorf("components %q: %w (it has %q)", u, ErrUnknownOverride, compNames)
+	}
+	if u := unknown(env.Spec.Dependencies, depNames); u != nil {
+		return fmt.Errorf("dependencies %q: %w (it has %q)", u, ErrUnknownOverride, depNames)
+	}
+	return nil
+}
+
 // unknown returns the keys of m not named in defined, sorted.
 func unknown[V any](m map[string]V, defined []string) []string {
 	var out []string
@@ -114,19 +134,6 @@ func renderTag(t *template.Template, commit string) (string, error) {
 // client's typed error, ErrFork or a *ClassError) and there is no spec, so a
 // branch or tag can never reach a Revision.
 func Resolve(ctx context.Context, env *v1.Environment, sys *v1.System, classes map[string]v1.DependencyClass, deps Deps) (v1.EnvironmentRevisionSpec, error) {
-	var compNames, depNames []string
-	for _, c := range sys.Spec.Components {
-		compNames = append(compNames, c.Name)
-	}
-	for _, d := range sys.Spec.Dependencies {
-		depNames = append(depNames, d.Name)
-	}
-	if u := unknown(env.Spec.Components, compNames); u != nil {
-		return v1.EnvironmentRevisionSpec{}, fmt.Errorf("components %q: %w (it has %q)", u, ErrUnknownOverride, compNames)
-	}
-	if u := unknown(env.Spec.Dependencies, depNames); u != nil {
-		return v1.EnvironmentRevisionSpec{}, fmt.Errorf("dependencies %q: %w (it has %q)", u, ErrUnknownOverride, depNames)
-	}
 	spec := v1.EnvironmentRevisionSpec{EnvironmentName: env.Name, Trust: env.Spec.Trust}
 	for _, d := range sys.Spec.Dependencies {
 		rd, err := resolveDependency(d, env.Spec.Dependencies[d.Name], classes)

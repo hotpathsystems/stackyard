@@ -1139,6 +1139,13 @@ spec:
                   ObservedTTL and ObservedExtend are the spec.ttl and stackyard.dev/extend
                   values TTLAnchorTime was set for; a difference re-anchors.
                 type: string
+              resolvedGeneration:
+                description: |-
+                  ResolvedGeneration is the last generation that resolved. A component or
+                  dependency key the System no longer defines is refused before then (a
+                  typo) and ignored after (the System dropped it).
+                format: int64
+                type: integer
               ttlAnchorTime:
                 description: |-
                   TTLAnchorTime is when the TTL clock started: the first reconcile with a ttl,

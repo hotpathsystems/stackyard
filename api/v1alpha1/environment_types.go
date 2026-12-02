@@ -85,6 +85,11 @@ type InventoryRef struct {
 type EnvironmentStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// ResolvedGeneration is the last generation that resolved. A component or
+	// dependency key the System no longer defines is refused before then (a
+	// typo) and ignored after (the System dropped it).
+	// +optional
+	ResolvedGeneration int64 `json:"resolvedGeneration,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
