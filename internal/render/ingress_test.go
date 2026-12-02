@@ -106,11 +106,12 @@ func TestValidatePreviewIngress(t *testing.T) {
 	}
 }
 
-// Charts read their preview host from .Values.stackyard.host; it is empty when previews are off.
+// Charts read their preview host and class from .Values.stackyard.host and
+// .ingressClass; both are empty when previews are off.
 func TestRenderInjectsPreviewHost(t *testing.T) {
 	files := map[string][]byte{
 		"Chart.yaml":          []byte("apiVersion: v2\nname: h\nversion: 0.1.0\n"),
-		"templates/host.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: host\ndata:\n  host: {{ .Values.stackyard.host | quote }}\n"),
+		"templates/host.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: host\ndata:\n  host: {{ .Values.stackyard.host | quote }}\n  class: {{ .Values.stackyard.ingressClass | quote }}\n"),
 	}
 	for _, in := range []PreviewInput{previewOn, {}} {
 		i := input
@@ -121,6 +122,9 @@ func TestRenderInjectsPreviewHost(t *testing.T) {
 		}
 		if got, _, _ := unstructured.NestedString(objs[0].Object, "data", "host"); got != in.Host {
 			t.Errorf("host = %q, want %q", got, in.Host)
+		}
+		if got, _, _ := unstructured.NestedString(objs[0].Object, "data", "class"); got != in.Class {
+			t.Errorf("class = %q, want %q", got, in.Class)
 		}
 	}
 }

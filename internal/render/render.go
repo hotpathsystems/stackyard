@@ -95,11 +95,12 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 		bindings[k] = v
 	}
 	overlay := map[string]any{"stackyard": map[string]any{
-		"environment": in.Environment,
-		"namespace":   in.Namespace,
-		"image":       in.Image,
-		"bindings":    bindings,
-		"host":        in.Preview.Host, // "" when preview Ingress is off: guard ingress.yaml on it
+		"environment":  in.Environment,
+		"namespace":    in.Namespace,
+		"image":        in.Image,
+		"bindings":     bindings,
+		"host":         in.Preview.Host, // "" when preview Ingress is off: guard ingress.yaml on it
+		"ingressClass": in.Preview.Class,
 		// Charts name cluster-scoped objects {{ .Values.stackyard.clusterPrefix | default "" }}<name>.
 		"clusterPrefix": in.Namespace + "-",
 	}}

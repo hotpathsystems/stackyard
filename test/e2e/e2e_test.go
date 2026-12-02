@@ -350,6 +350,72 @@ func TestE2E(t *testing.T) {
 
 	// ref: main is resolved through the fake GitHub's /commits endpoint;
 	// imageDigest stays explicit because the fake registry story is unit-tested.
+	// Previews are on in e2e (hack/e2e-setup.sh): shop's frontend chart ships an
+	// Ingress on the environment's preview host, only pods labelled like the
+	// ingress controller in its namespace reach the environment, and no
+	// identity may claim a foreign host.
+	t.Run("PreviewIngress", func(t *testing.T) {
+		if nsA == "" {
+			t.Skip("ShopReady did not complete")
+		}
+		want := apply.PreviewLabel(nsA) + ".preview.e2e.test"
+		env := waitEnv(t, "shop-a", time.Minute, "shop-a status.host", func(e *v1.Environment) bool { return e.Status.Host != "" })
+		if env.Status.Host != want {
+			t.Fatalf("status.host = %q, want %q", env.Status.Host, want)
+		}
+		var ing networkingv1.Ingress
+		if err := c.Get(ctx, types.NamespacedName{Namespace: nsA, Name: "frontend"}, &ing); err != nil {
+			t.Fatal(err)
+		}
+		if h := ing.Spec.Rules[0].Host; h != want || ptr.Deref(ing.Spec.IngressClassName, "") != "e2e" {
+			t.Fatalf("Ingress host/class = %q/%v, want %q/e2e", h, ing.Spec.IngressClassName, want)
+		}
+
+		var svc corev1.Service
+		if err := c.Get(ctx, types.NamespacedName{Namespace: nsA, Name: "frontend"}, &svc); err != nil {
+			t.Fatal(err)
+		}
+		target := svc.Spec.ClusterIP + ":80"
+		attempt := 0
+		eventually(t, time.Minute, "the ingress controller to reach "+nsA, func(context.Context) (bool, error) {
+			attempt++
+			ok, _ := runConnectAs(t, "ingress-e2e", fmt.Sprintf("controller-%d", attempt), target, map[string]string{"app": "fake-ingress"})
+			return ok, nil
+		})
+		if ok, out := runConnect(t, "ingress-e2e", "not-controller", target); ok || out != "TIMEOUT" {
+			t.Fatalf("unlabelled pod in the controller namespace: reachable=%t (%q), want TIMEOUT", ok, out)
+		}
+
+		// The admission policy holds for every identity, cluster-admin included.
+		steal := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "steal", Namespace: nsA}, Spec: *ing.Spec.DeepCopy()}
+		steal.Spec.Rules[0].Host = "login.example.com"
+		if err := c.Create(ctx, steal, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "stackyard-preview-ingress") {
+			t.Fatalf("foreign-host Ingress as admin: err = %v, want a stackyard-preview-ingress denial", err)
+		}
+
+		// And a chart claiming a foreign host is refused before anything is applied.
+		sys := &v1.System{}
+		load(t, "bad/system.yaml", sys)
+		sys.Name, sys.Namespace = "bad-ingress", teamNS
+		sys.Spec.Components[0].ChartPath = "charts/bad-ingress"
+		if err := c.Create(ctx, sys); err != nil {
+			t.Fatal(err)
+		}
+		bad := &v1.Environment{}
+		load(t, "bad/environment.yaml", bad)
+		bad.Name, bad.Namespace, bad.Spec.SystemName = "bad-ingress", teamNS, "bad-ingress"
+		if err := c.Create(ctx, bad); err != nil {
+			t.Fatal(err)
+		}
+		got := waitEnv(t, "bad-ingress", 2*time.Minute, "bad-ingress Deployed=False", func(e *v1.Environment) bool {
+			d := cond(e, "Deployed")
+			return d != nil && d.Status == metav1.ConditionFalse
+		})
+		if d := cond(got, "Deployed"); d.Reason != "RenderRejected" || !strings.Contains(d.Message, "preview host") {
+			t.Errorf("Deployed = %s/%q, want RenderRejected naming the preview host", d.Reason, d.Message)
+		}
+	})
+
 	t.Run("RefResolvesToCommit", func(t *testing.T) {
 		env := &v1.Environment{}
 		load(t, "shop/environment.yaml", env)
@@ -632,8 +698,15 @@ func TestE2E(t *testing.T) {
 // the connection attempt times out).
 func runConnect(t *testing.T, ns, name, target string) (ok bool, output string) {
 	t.Helper()
+	return runConnectAs(t, ns, name, target, nil)
+}
+
+// runConnectAs is runConnect from a pod carrying labels. The pod is deleted
+// when the test ends (namespaces outside the environments outlive a run).
+func runConnectAs(t *testing.T, ns, name, target string, labels map[string]string) (ok bool, output string) {
+	t.Helper()
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "probe-" + name, Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Name: "probe-" + name, Namespace: ns, Labels: labels},
 		Spec: corev1.PodSpec{
 			RestartPolicy:                corev1.RestartPolicyNever,
 			AutomountServiceAccountToken: ptr.To(false),
@@ -661,6 +734,7 @@ func runConnect(t *testing.T, ns, name, target string) (ok bool, output string) 
 	if err := c.Create(t.Context(), pod); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = c.Delete(context.Background(), pod) })
 	var phase corev1.PodPhase
 	eventually(t, 2*time.Minute, "probe pod "+name+" to finish", func(ctx context.Context) (bool, error) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {

@@ -22,3 +22,12 @@ kubectl -n cnpg-system rollout status deploy/cnpg-controller-manager --timeout=3
 kubectl apply -f hack/e2e/cnpg-cluster.yaml
 kubectl apply -f config/rbac/examples/cnpg-cluster-namespace.yaml
 kubectl -n databases wait --for=condition=Ready cluster/shared-pg --timeout=600s
+
+# Preview Ingress on. No real ingress controller: the suite stands in for one
+# with a probe pod labelled like it in ingress-e2e.
+kubectl create ns ingress-e2e --dry-run=client -o yaml | kubectl apply -f -
+kubectl label ns ingress-e2e pod-security.kubernetes.io/enforce=restricted --overwrite
+helm upgrade stackyard deploy/helm/stackyard -n stackyard-system --reuse-values \
+  --set preview.domain=preview.e2e.test --set preview.ingressClass=e2e \
+  --set preview.controllerNamespace=ingress-e2e --set preview.controllerPodLabels.app=fake-ingress
+kubectl -n stackyard-system rollout status deploy/stackyard-manager --timeout=180s

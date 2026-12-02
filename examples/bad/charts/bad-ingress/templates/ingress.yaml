@@ -1,0 +1,17 @@
+# Claims a host that is not this environment's preview host: refused at render.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: steal
+spec:
+  ingressClassName: {{ .Values.stackyard.ingressClass | quote }}
+  rules:
+    - host: login.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: steal
+                port: {number: 80}
