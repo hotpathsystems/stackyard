@@ -1,0 +1,16 @@
+# A logical database per Environment on the CloudNativePG cluster shared-pg
+# (hack/e2e/cnpg-cluster.yaml). The Cluster needs enableSuperuserAccess: true.
+apiVersion: stackyard.dev/v1alpha1
+kind: DependencyClass
+metadata:
+  name: pg-logical
+spec:
+  type: postgres
+  postgres:
+    clusterName: shared-pg
+    clusterNamespace: databases
+    connectionLimit: 10
+    statementTimeout: 30s
+    lockTimeout: 10s
+    idleInTransactionSessionTimeout: 60s
+    reserveConnections: 20

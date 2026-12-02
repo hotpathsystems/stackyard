@@ -1,0 +1,543 @@
+{{- if .Values.crds.install }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: environments.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: Environment
+    listKind: EnvironmentList
+    plural: environments
+    singular: environment
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.systemName
+      name: System
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.namespace
+      name: Namespace
+      type: string
+    - jsonPath: .status.expiryTime
+      name: Expires
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Environment is an isolated instance of a System.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: EnvironmentSpec picks a commit per component and a class
+              per dependency.
+            properties:
+              components:
+                additionalProperties:
+                  description: |-
+                    ComponentOverride pins a component. At most one of commit, ref, pullRequest;
+                    imageDigest may accompany any of them (or none, for the System default ref).
+                  properties:
+                    commit:
+                      description: Commit pins the component to this 40-hex commit
+                        SHA.
+                      pattern: ^[0-9a-f]{40}$
+                      type: string
+                    imageDigest:
+                      description: |-
+                        ImageDigest overrides the digest otherwise resolved from the image tag
+                        for the commit (sha-<commit> unless the manager's --image-tag-template
+                        changes it).
+                      pattern: ^sha256:[0-9a-f]{64}$
+                      type: string
+                    pullRequest:
+                      description: |-
+                        PullRequest pins the head commit of this pull request; the head must be
+                        in the base repository (fork PRs are refused).
+                      format: int32
+                      minimum: 1
+                      type: integer
+                    ref:
+                      description: Ref is a branch or tag, resolved to a commit when
+                        the Environment is reconciled.
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                  type: object
+                  x-kubernetes-validations:
+                  - message: at most one of commit, ref, pullRequest may be set
+                    rule: '[has(self.commit), has(self.ref), has(self.pullRequest)].filter(x,
+                      x).size() <= 1'
+                description: Components overrides the System default per component
+                  name.
+                maxProperties: 32
+                type: object
+                x-kubernetes-validations:
+                - message: keys must be DNS labels
+                  rule: self.all(k, k.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') &&
+                    k.size() <= 63)
+              dependencies:
+                additionalProperties:
+                  description: DependencyBinding picks the cluster-scoped DependencyClass
+                    for a dependency.
+                  properties:
+                    className:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - className
+                  type: object
+                description: Dependencies picks a DependencyClass per dependency name.
+                maxProperties: 16
+                type: object
+                x-kubernetes-validations:
+                - message: keys must be DNS labels
+                  rule: self.all(k, k.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') &&
+                    k.size() <= 63)
+              systemName:
+                description: SystemName names a System in the same namespace.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: systemName is immutable
+                  rule: self == oldSelf
+              trust:
+                default: Trusted
+                description: |-
+                  Trust is Trusted: v0.1 does not support Untrusted (fork) sources. The
+                  enum and immutability stay so that v0.3 can add the value without a
+                  schema break; the controller also refuses it (UntrustedNotSupported).
+                enum:
+                - Trusted
+                - Untrusted
+                type: string
+                x-kubernetes-validations:
+                - message: Untrusted is not supported in v0.1
+                  rule: self == 'Trusted'
+                - message: trust is immutable
+                  rule: self == oldSelf
+              ttl:
+                description: |-
+                  TTL is how long the Environment lives from when the clock starts (the
+                  first reconcile, or the last change of ttl or of the stackyard.dev/extend
+                  annotation); after that it is deleted unless annotated stackyard.dev/pinned.
+                  Unset: it never expires.
+                type: string
+                x-kubernetes-validations:
+                - message: ttl must be positive
+                  rule: duration(self) > duration('0s')
+                - message: ttl must be at most 720h
+                  rule: duration(self) <= duration('720h')
+            required:
+            - systemName
+            type: object
+          status:
+            description: EnvironmentStatus is the observed state of an Environment.
+            properties:
+              appliedRevision:
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              dependencies:
+                description: |-
+                  Dependencies records every dependency stackyard has started provisioning
+                  for this Environment, written before the provider is first called. Teardown
+                  deprovisions exactly these: the System, the DependencyClass choice in the
+                  spec and the Revisions may all be gone (or changed) by then.
+                items:
+                  description: |-
+                    ProvisionedDependency is a dependency, the class that provisioned it and a
+                    snapshot of that class's spec, so teardown targets what was provisioned
+                    even if the class has since been edited or deleted.
+                  properties:
+                    class:
+                      description: DependencyClassSpec describes how a kind of dependency
+                        is provisioned.
+                      properties:
+                        external:
+                          description: ExternalClassSpec points at a pre-existing
+                            Secret holding the connection details.
+                          properties:
+                            egress:
+                              description: |-
+                                Egress lists the destinations Environment pods may reach. The default-deny
+                                NetworkPolicy in every environment namespace otherwise blocks the
+                                external endpoint.
+                              items:
+                                description: ExternalEgress allows TCP egress to one
+                                  CIDR on the listed ports.
+                                properties:
+                                  cidr:
+                                    maxLength: 64
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: must be a CIDR
+                                      rule: isCIDR(self)
+                                    - message: must not be a /0 (everything)
+                                      rule: '!isCIDR(self) || cidr(self).prefixLength()
+                                        > 0'
+                                    - message: must not overlap link-local 169.254.0.0/16
+                                        (cloud metadata)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''169.254.0.0/16'')
+                                        || cidr(''169.254.0.0/16'').containsCIDR(self))'
+                                    - message: must not overlap link-local fe80::/10
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''fe80::/10'')
+                                        || cidr(''fe80::/10'').containsCIDR(self))'
+                                    - message: must not overlap loopback 127.0.0.0/8
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''127.0.0.0/8'')
+                                        || cidr(''127.0.0.0/8'').containsCIDR(self))'
+                                    - message: must not overlap ::/80 (IPv6 loopback
+                                        and the space containing IPv4-mapped ::ffff:0:0/96)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''::/80'')
+                                        || cidr(''::/80'').containsCIDR(self))'
+                                  ports:
+                                    items:
+                                      format: int32
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    maxItems: 16
+                                    minItems: 1
+                                    type: array
+                                    x-kubernetes-list-type: set
+                                required:
+                                - cidr
+                                - ports
+                                type: object
+                              maxItems: 16
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            secretName:
+                              minLength: 1
+                              type: string
+                            secretNamespace:
+                              minLength: 1
+                              type: string
+                          required:
+                          - secretName
+                          - secretNamespace
+                          type: object
+                        maxEnvironments:
+                          description: MaxEnvironments caps Environments using this
+                            class.
+                          format: int32
+                          minimum: 1
+                          type: integer
+                        postgres:
+                          description: |-
+                            PostgresClassSpec provisions a logical database per Environment, either on a
+                            shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
+                            Postgres reachable with an admin connection Secret (connection and egress:
+                            Cloud SQL, AlloyDB, RDS, a plain server).
+                          properties:
+                            clusterName:
+                              description: ClusterName and ClusterNamespace name the
+                                CloudNativePG Cluster. Both or neither.
+                              minLength: 1
+                              type: string
+                            clusterNamespace:
+                              minLength: 1
+                              type: string
+                            connection:
+                              description: |-
+                                Connection selects direct mode: the Secret holds an admin connection
+                                (required: host, username, password, ca.crt; optional: port (default
+                                5432), database (default postgres), tlsServerName, sslmode).
+                              properties:
+                                secretName:
+                                  minLength: 1
+                                  type: string
+                                secretNamespace:
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - secretName
+                              - secretNamespace
+                              type: object
+                            connectionLimit:
+                              default: 10
+                              description: |-
+                                ConnectionLimit is the connection limit of the role created for each
+                                Environment. It counts against the cluster's connection budget. Defaults to 10.
+                              format: int32
+                              minimum: 1
+                              type: integer
+                            egress:
+                              description: |-
+                                Egress lists the destinations Environment pods may reach (direct mode):
+                                the managed instance is outside the cluster, and every environment
+                                namespace is default-deny.
+                              items:
+                                description: ExternalEgress allows TCP egress to one
+                                  CIDR on the listed ports.
+                                properties:
+                                  cidr:
+                                    maxLength: 64
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: must be a CIDR
+                                      rule: isCIDR(self)
+                                    - message: must not be a /0 (everything)
+                                      rule: '!isCIDR(self) || cidr(self).prefixLength()
+                                        > 0'
+                                    - message: must not overlap link-local 169.254.0.0/16
+                                        (cloud metadata)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''169.254.0.0/16'')
+                                        || cidr(''169.254.0.0/16'').containsCIDR(self))'
+                                    - message: must not overlap link-local fe80::/10
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''fe80::/10'')
+                                        || cidr(''fe80::/10'').containsCIDR(self))'
+                                    - message: must not overlap loopback 127.0.0.0/8
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''127.0.0.0/8'')
+                                        || cidr(''127.0.0.0/8'').containsCIDR(self))'
+                                    - message: must not overlap ::/80 (IPv6 loopback
+                                        and the space containing IPv4-mapped ::ffff:0:0/96)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''::/80'')
+                                        || cidr(''::/80'').containsCIDR(self))'
+                                  ports:
+                                    items:
+                                      format: int32
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    maxItems: 16
+                                    minItems: 1
+                                    type: array
+                                    x-kubernetes-list-type: set
+                                required:
+                                - cidr
+                                - ports
+                                type: object
+                              maxItems: 16
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            idleInTransactionSessionTimeout:
+                              type: string
+                              x-kubernetes-validations:
+                              - message: duration must be at least 1ms
+                                rule: duration(self) >= duration('1ms')
+                            lockTimeout:
+                              type: string
+                              x-kubernetes-validations:
+                              - message: duration must be at least 1ms
+                                rule: duration(self) >= duration('1ms')
+                            poolerServiceName:
+                              description: PoolerServiceName adds a second DSN to
+                                the binding.
+                              type: string
+                            reserveConnections:
+                              description: |-
+                                ReserveConnections is admission headroom on the cluster, on top of
+                                PostgreSQL's superuser_reserved_connections and reserved_connections on
+                                PostgreSQL 16+. It must cover everything that connects outside
+                                stackyard's roles: the operator, replication, poolers and monitoring.
+                                Defaults to 10.
+                              format: int32
+                              minimum: 0
+                              type: integer
+                            statementTimeout:
+                              type: string
+                              x-kubernetes-validations:
+                              - message: duration must be at least 1ms
+                                rule: duration(self) >= duration('1ms')
+                            template:
+                              description: Template is an admin-provided template
+                                database to copy.
+                              type: string
+                          type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of connection or clusterName+clusterNamespace
+                              must be set
+                            rule: has(self.connection) != (has(self.clusterName) ||
+                              has(self.clusterNamespace))
+                          - message: clusterName and clusterNamespace must be set
+                              together
+                            rule: has(self.connection) || (has(self.clusterName) &&
+                              has(self.clusterNamespace))
+                          - message: connection requires a non-empty egress
+                            rule: '!has(self.connection) || (has(self.egress) && size(self.egress)
+                              > 0)'
+                          - message: connection does not support poolerServiceName
+                            rule: '!has(self.connection) || !has(self.poolerServiceName)'
+                          - message: egress is only valid with connection
+                            rule: has(self.connection) || !has(self.egress)
+                        type:
+                          description: DependencyType is the kind of a dependency
+                            or the class that satisfies it.
+                          enum:
+                          - postgres
+                          - external
+                          type: string
+                      required:
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of postgres or external must be set,
+                          matching type
+                        rule: (self.type == 'postgres') == has(self.postgres) && (self.type
+                          == 'external') == has(self.external)
+                    className:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - class
+                  - className
+                  - name
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              desiredRevision:
+                type: string
+              expiryTime:
+                format: date-time
+                type: string
+              inventory:
+                items:
+                  description: InventoryRef identifies an applied object, for pruning.
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    version:
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  - version
+                  type: object
+                maxItems: 1000
+                type: array
+                x-kubernetes-list-type: atomic
+              lastWarningThreshold:
+                description: |-
+                  LastWarningThreshold is the smallest time-to-expiry threshold (24h, 1h)
+                  an ExpiringSoon Event was already emitted for.
+                type: string
+              namespace:
+                description: Namespace is the environment's workload namespace.
+                type: string
+              observedExtend:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              observedTTL:
+                description: |-
+                  ObservedTTL and ObservedExtend are the spec.ttl and stackyard.dev/extend
+                  values TTLAnchorTime was set for; a difference re-anchors.
+                type: string
+              ttlAnchorTime:
+                description: |-
+                  TTLAnchorTime is when the TTL clock started: the first reconcile with a ttl,
+                  or the last change of spec.ttl or of the stackyard.dev/extend annotation.
+                  ExpiryTime is TTLAnchorTime + spec.ttl.
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

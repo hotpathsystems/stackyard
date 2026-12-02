@@ -1,0 +1,51 @@
+{{- /* The binding Secret name comes from stackyard.bindings.<dependency name>. */ -}}
+{{- $binding := .Values.stackyard.bindings.postgres -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-api
+  labels: {app: checkout-api}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: checkout-api}
+  template:
+    metadata:
+      labels: {app: checkout-api}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: checkout-api
+          image: {{ .Values.stackyard.image | quote }}
+          args: ["netexec", "--http-port=8080"]
+          env:
+            {{- range $key, $var := dict "uri" "DATABASE_URI" "host" "PGHOST" "port" "PGPORT" "dbname" "PGDATABASE" "username" "PGUSER" "password" "PGPASSWORD" }}
+            - name: {{ $var }}
+              valueFrom:
+                secretKeyRef: {name: {{ $binding | quote }}, key: {{ $key | quote }}}
+            {{- end }}
+            # The URIs use sslmode=verify-full: libpq reads the CA from here.
+            - {name: PGSSLROOTCERT, value: /etc/pgca/ca.crt}
+          volumeMounts:
+            - {name: pgca, mountPath: /etc/pgca, readOnly: true}
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: pgca
+          secret:
+            secretName: {{ $binding | quote }}
+            items: [{key: ca.crt, path: ca.crt}]

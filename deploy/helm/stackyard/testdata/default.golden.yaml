@@ -1,0 +1,1988 @@
+---
+# Source: stackyard/templates/manager.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: stackyard-manager
+  namespace: stackyard-system
+  labels:
+    app.kubernetes.io/name: stackyard
+    app.kubernetes.io/instance: stackyard
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: stackyard-0.1.0
+
+---
+# Source: stackyard/templates/crds/stackyard.dev_chartpolicies.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: chartpolicies.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: ChartPolicy
+    listKind: ChartPolicyList
+    plural: chartpolicies
+    singular: chartpolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.selector.namespaces
+      name: Namespaces
+      type: string
+    - jsonPath: .spec.allowKinds
+      name: Kinds
+      type: string
+    - jsonPath: .spec.ceilingClusterRole
+      name: Ceiling
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ChartPolicy is an admin-owned grant of RBAC kinds to the charts
+          of some Systems.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ChartPolicySpec lets the charts of some Systems render RBAC
+              objects.
+            properties:
+              allowKinds:
+                description: AllowKinds are the kinds charts of the selected Systems
+                  may render.
+                items:
+                  description: |-
+                    ChartKind is a rendered kind a ChartPolicy can allow. The set is closed:
+                    CRDs, webhooks and other cluster-scoped kinds can never be allowed.
+                  enum:
+                  - ServiceAccount
+                  - Role
+                  - RoleBinding
+                  - ClusterRole
+                  - ClusterRoleBinding
+                  type: string
+                maxItems: 5
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+              ceilingClusterRole:
+                description: |-
+                  CeilingClusterRole is the most any environment of the selected Systems
+                  can grant: its apply identity holds exactly this role, so Kubernetes'
+                  RBAC escalation check refuses anything larger.
+
+                  The ClusterRole must carry the label stackyard.dev/ceiling=true and must
+                  not have an aggregationRule, a `*` in apiGroups, resources or verbs, the
+                  verbs escalate, bind or impersonate, or any nonResourceURLs. Otherwise the
+                  System is Resolved=False/PolicyCeilingInvalid and its grants are removed.
+                maxLength: 253
+                minLength: 19
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
+                x-kubernetes-validations:
+                - message: must start with stackyard-ceiling-
+                  rule: self.startsWith('stackyard-ceiling-')
+              selector:
+                description: ChartPolicySelector picks Systems by namespace and, optionally,
+                  name.
+                properties:
+                  namespaces:
+                    description: Namespaces are the System namespaces the policy applies
+                      to.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  systems:
+                    description: Systems narrows the policy to Systems with these
+                      names in those namespaces.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - namespaces
+                type: object
+            required:
+            - allowKinds
+            - selector
+            type: object
+            x-kubernetes-validations:
+            - message: ceilingClusterRole is required when Role, RoleBinding, ClusterRole
+                or ClusterRoleBinding is allowed
+              rule: '!self.allowKinds.exists(k, k != ''ServiceAccount'') || has(self.ceilingClusterRole)'
+            - message: ceilingClusterRole must not be set when only ServiceAccount
+                is allowed
+              rule: '!has(self.ceilingClusterRole) || self.allowKinds.exists(k, k
+                != ''ServiceAccount'')'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+
+---
+# Source: stackyard/templates/crds/stackyard.dev_dependencyclasses.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: dependencyclasses.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: DependencyClass
+    listKind: DependencyClassList
+    plural: dependencyclasses
+    singular: dependencyclass
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: DependencyClass is an admin-owned recipe for satisfying a dependency.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: DependencyClassSpec describes how a kind of dependency is
+              provisioned.
+            properties:
+              external:
+                description: ExternalClassSpec points at a pre-existing Secret holding
+                  the connection details.
+                properties:
+                  egress:
+                    description: |-
+                      Egress lists the destinations Environment pods may reach. The default-deny
+                      NetworkPolicy in every environment namespace otherwise blocks the
+                      external endpoint.
+                    items:
+                      description: ExternalEgress allows TCP egress to one CIDR on
+                        the listed ports.
+                      properties:
+                        cidr:
+                          maxLength: 64
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a CIDR
+                            rule: isCIDR(self)
+                          - message: must not be a /0 (everything)
+                            rule: '!isCIDR(self) || cidr(self).prefixLength() > 0'
+                          - message: must not overlap link-local 169.254.0.0/16 (cloud
+                              metadata)
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 4
+                              || !(cidr(self).containsCIDR(''169.254.0.0/16'') ||
+                              cidr(''169.254.0.0/16'').containsCIDR(self))'
+                          - message: must not overlap link-local fe80::/10
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 6
+                              || !(cidr(self).containsCIDR(''fe80::/10'') || cidr(''fe80::/10'').containsCIDR(self))'
+                          - message: must not overlap loopback 127.0.0.0/8
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 4
+                              || !(cidr(self).containsCIDR(''127.0.0.0/8'') || cidr(''127.0.0.0/8'').containsCIDR(self))'
+                          - message: must not overlap ::/80 (IPv6 loopback and the
+                              space containing IPv4-mapped ::ffff:0:0/96)
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 6
+                              || !(cidr(self).containsCIDR(''::/80'') || cidr(''::/80'').containsCIDR(self))'
+                        ports:
+                          items:
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                      required:
+                      - cidr
+                      - ports
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  secretName:
+                    minLength: 1
+                    type: string
+                  secretNamespace:
+                    minLength: 1
+                    type: string
+                required:
+                - secretName
+                - secretNamespace
+                type: object
+              maxEnvironments:
+                description: MaxEnvironments caps Environments using this class.
+                format: int32
+                minimum: 1
+                type: integer
+              postgres:
+                description: |-
+                  PostgresClassSpec provisions a logical database per Environment, either on a
+                  shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
+                  Postgres reachable with an admin connection Secret (connection and egress:
+                  Cloud SQL, AlloyDB, RDS, a plain server).
+                properties:
+                  clusterName:
+                    description: ClusterName and ClusterNamespace name the CloudNativePG
+                      Cluster. Both or neither.
+                    minLength: 1
+                    type: string
+                  clusterNamespace:
+                    minLength: 1
+                    type: string
+                  connection:
+                    description: |-
+                      Connection selects direct mode: the Secret holds an admin connection
+                      (required: host, username, password, ca.crt; optional: port (default
+                      5432), database (default postgres), tlsServerName, sslmode).
+                    properties:
+                      secretName:
+                        minLength: 1
+                        type: string
+                      secretNamespace:
+                        minLength: 1
+                        type: string
+                    required:
+                    - secretName
+                    - secretNamespace
+                    type: object
+                  connectionLimit:
+                    default: 10
+                    description: |-
+                      ConnectionLimit is the connection limit of the role created for each
+                      Environment. It counts against the cluster's connection budget. Defaults to 10.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  egress:
+                    description: |-
+                      Egress lists the destinations Environment pods may reach (direct mode):
+                      the managed instance is outside the cluster, and every environment
+                      namespace is default-deny.
+                    items:
+                      description: ExternalEgress allows TCP egress to one CIDR on
+                        the listed ports.
+                      properties:
+                        cidr:
+                          maxLength: 64
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a CIDR
+                            rule: isCIDR(self)
+                          - message: must not be a /0 (everything)
+                            rule: '!isCIDR(self) || cidr(self).prefixLength() > 0'
+                          - message: must not overlap link-local 169.254.0.0/16 (cloud
+                              metadata)
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 4
+                              || !(cidr(self).containsCIDR(''169.254.0.0/16'') ||
+                              cidr(''169.254.0.0/16'').containsCIDR(self))'
+                          - message: must not overlap link-local fe80::/10
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 6
+                              || !(cidr(self).containsCIDR(''fe80::/10'') || cidr(''fe80::/10'').containsCIDR(self))'
+                          - message: must not overlap loopback 127.0.0.0/8
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 4
+                              || !(cidr(self).containsCIDR(''127.0.0.0/8'') || cidr(''127.0.0.0/8'').containsCIDR(self))'
+                          - message: must not overlap ::/80 (IPv6 loopback and the
+                              space containing IPv4-mapped ::ffff:0:0/96)
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 6
+                              || !(cidr(self).containsCIDR(''::/80'') || cidr(''::/80'').containsCIDR(self))'
+                        ports:
+                          items:
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                      required:
+                      - cidr
+                      - ports
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  idleInTransactionSessionTimeout:
+                    type: string
+                    x-kubernetes-validations:
+                    - message: duration must be at least 1ms
+                      rule: duration(self) >= duration('1ms')
+                  lockTimeout:
+                    type: string
+                    x-kubernetes-validations:
+                    - message: duration must be at least 1ms
+                      rule: duration(self) >= duration('1ms')
+                  poolerServiceName:
+                    description: PoolerServiceName adds a second DSN to the binding.
+                    type: string
+                  reserveConnections:
+                    description: |-
+                      ReserveConnections is admission headroom on the cluster, on top of
+                      PostgreSQL's superuser_reserved_connections and reserved_connections on
+                      PostgreSQL 16+. It must cover everything that connects outside
+                      stackyard's roles: the operator, replication, poolers and monitoring.
+                      Defaults to 10.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  statementTimeout:
+                    type: string
+                    x-kubernetes-validations:
+                    - message: duration must be at least 1ms
+                      rule: duration(self) >= duration('1ms')
+                  template:
+                    description: Template is an admin-provided template database to
+                      copy.
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of connection or clusterName+clusterNamespace
+                    must be set
+                  rule: has(self.connection) != (has(self.clusterName) || has(self.clusterNamespace))
+                - message: clusterName and clusterNamespace must be set together
+                  rule: has(self.connection) || (has(self.clusterName) && has(self.clusterNamespace))
+                - message: connection requires a non-empty egress
+                  rule: '!has(self.connection) || (has(self.egress) && size(self.egress)
+                    > 0)'
+                - message: connection does not support poolerServiceName
+                  rule: '!has(self.connection) || !has(self.poolerServiceName)'
+                - message: egress is only valid with connection
+                  rule: has(self.connection) || !has(self.egress)
+              type:
+                description: DependencyType is the kind of a dependency or the class
+                  that satisfies it.
+                enum:
+                - postgres
+                - external
+                type: string
+            required:
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: exactly one of postgres or external must be set, matching type
+              rule: (self.type == 'postgres') == has(self.postgres) && (self.type
+                == 'external') == has(self.external)
+        required:
+        - spec
+        type: object
+    selectableFields:
+    - jsonPath: .spec.type
+    served: true
+    storage: true
+    subresources: {}
+
+---
+# Source: stackyard/templates/crds/stackyard.dev_environmentrevisions.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: environmentrevisions.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: EnvironmentRevision
+    listKind: EnvironmentRevisionList
+    plural: environmentrevisions
+    singular: environmentrevision
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.environmentName
+      name: Environment
+      type: string
+    - jsonPath: .spec.hash
+      name: Hash
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: EnvironmentRevision is an immutable snapshot of what an Environment
+          deploys.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              EnvironmentRevisionSpec is the immutable, fully resolved content of an Environment:
+              commits and digests only, never tags or branches.
+            properties:
+              components:
+                items:
+                  description: RevisionComponent is a component pinned to a chart
+                    commit and an image digest.
+                  properties:
+                    chartSource:
+                      description: 'ChartSource is the chart of a component: a directory
+                        in a repo at an exact commit.'
+                      properties:
+                        commit:
+                          pattern: ^[0-9a-f]{40}$
+                          type: string
+                        path:
+                          maxLength: 200
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: path must be relative and must not contain ..
+                            rule: '!self.startsWith(''/'') && !self.contains(''..'')'
+                        repo:
+                          maxLength: 200
+                          minLength: 1
+                          pattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: repo parts must not be . or ..
+                            rule: self.split('/').all(p, p != '.' && p != '..')
+                      required:
+                      - commit
+                      - path
+                      - repo
+                      type: object
+                    image:
+                      description: RevisionImage is a component's image, pinned by
+                        digest.
+                      properties:
+                        digest:
+                          pattern: ^sha256:[0-9a-f]{64}$
+                          type: string
+                        repository:
+                          maxLength: 300
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: image must be a repository without tag or digest
+                            rule: '!self.contains(''@'') && !self.split(''/'')[size(self.split(''/''))
+                              - 1].contains('':'')'
+                      required:
+                      - digest
+                      - repository
+                      type: object
+                    name:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - chartSource
+                  - image
+                  - name
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              dependencies:
+                items:
+                  description: RevisionDependency binds a dependency to a class and
+                    its binding Secret.
+                  properties:
+                    bindingSecretName:
+                      description: BindingSecretName is a Secret name inside the environment
+                        namespace.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    className:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    name:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - bindingSecretName
+                  - className
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              environmentName:
+                minLength: 1
+                type: string
+              hash:
+                description: |-
+                  Hash is the sha256 of a version prefix and the JSON encoding of the spec
+                  with Hash cleared. The encoding is stable (fixed struct field order,
+                  omitempty, sorted lists) but not a formal canonical form.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              trust:
+                description: Trust says whether an Environment may run code from untrusted
+                  (fork) sources.
+                enum:
+                - Trusted
+                - Untrusted
+                type: string
+            required:
+            - environmentName
+            - hash
+            - trust
+            type: object
+            x-kubernetes-validations:
+            - message: spec is immutable
+              rule: self == oldSelf
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+
+---
+# Source: stackyard/templates/crds/stackyard.dev_environments.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: environments.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: Environment
+    listKind: EnvironmentList
+    plural: environments
+    singular: environment
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.systemName
+      name: System
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.namespace
+      name: Namespace
+      type: string
+    - jsonPath: .status.expiryTime
+      name: Expires
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Environment is an isolated instance of a System.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: EnvironmentSpec picks a commit per component and a class
+              per dependency.
+            properties:
+              components:
+                additionalProperties:
+                  description: |-
+                    ComponentOverride pins a component. At most one of commit, ref, pullRequest;
+                    imageDigest may accompany any of them (or none, for the System default ref).
+                  properties:
+                    commit:
+                      description: Commit pins the component to this 40-hex commit
+                        SHA.
+                      pattern: ^[0-9a-f]{40}$
+                      type: string
+                    imageDigest:
+                      description: |-
+                        ImageDigest overrides the digest otherwise resolved from the image tag
+                        for the commit (sha-<commit> unless the manager's --image-tag-template
+                        changes it).
+                      pattern: ^sha256:[0-9a-f]{64}$
+                      type: string
+                    pullRequest:
+                      description: |-
+                        PullRequest pins the head commit of this pull request; the head must be
+                        in the base repository (fork PRs are refused).
+                      format: int32
+                      minimum: 1
+                      type: integer
+                    ref:
+                      description: Ref is a branch or tag, resolved to a commit when
+                        the Environment is reconciled.
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                  type: object
+                  x-kubernetes-validations:
+                  - message: at most one of commit, ref, pullRequest may be set
+                    rule: '[has(self.commit), has(self.ref), has(self.pullRequest)].filter(x,
+                      x).size() <= 1'
+                description: Components overrides the System default per component
+                  name.
+                maxProperties: 32
+                type: object
+                x-kubernetes-validations:
+                - message: keys must be DNS labels
+                  rule: self.all(k, k.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') &&
+                    k.size() <= 63)
+              dependencies:
+                additionalProperties:
+                  description: DependencyBinding picks the cluster-scoped DependencyClass
+                    for a dependency.
+                  properties:
+                    className:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - className
+                  type: object
+                description: Dependencies picks a DependencyClass per dependency name.
+                maxProperties: 16
+                type: object
+                x-kubernetes-validations:
+                - message: keys must be DNS labels
+                  rule: self.all(k, k.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') &&
+                    k.size() <= 63)
+              systemName:
+                description: SystemName names a System in the same namespace.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: systemName is immutable
+                  rule: self == oldSelf
+              trust:
+                default: Trusted
+                description: |-
+                  Trust is Trusted: v0.1 does not support Untrusted (fork) sources. The
+                  enum and immutability stay so that v0.3 can add the value without a
+                  schema break; the controller also refuses it (UntrustedNotSupported).
+                enum:
+                - Trusted
+                - Untrusted
+                type: string
+                x-kubernetes-validations:
+                - message: Untrusted is not supported in v0.1
+                  rule: self == 'Trusted'
+                - message: trust is immutable
+                  rule: self == oldSelf
+              ttl:
+                description: |-
+                  TTL is how long the Environment lives from when the clock starts (the
+                  first reconcile, or the last change of ttl or of the stackyard.dev/extend
+                  annotation); after that it is deleted unless annotated stackyard.dev/pinned.
+                  Unset: it never expires.
+                type: string
+                x-kubernetes-validations:
+                - message: ttl must be positive
+                  rule: duration(self) > duration('0s')
+                - message: ttl must be at most 720h
+                  rule: duration(self) <= duration('720h')
+            required:
+            - systemName
+            type: object
+          status:
+            description: EnvironmentStatus is the observed state of an Environment.
+            properties:
+              appliedRevision:
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              dependencies:
+                description: |-
+                  Dependencies records every dependency stackyard has started provisioning
+                  for this Environment, written before the provider is first called. Teardown
+                  deprovisions exactly these: the System, the DependencyClass choice in the
+                  spec and the Revisions may all be gone (or changed) by then.
+                items:
+                  description: |-
+                    ProvisionedDependency is a dependency, the class that provisioned it and a
+                    snapshot of that class's spec, so teardown targets what was provisioned
+                    even if the class has since been edited or deleted.
+                  properties:
+                    class:
+                      description: DependencyClassSpec describes how a kind of dependency
+                        is provisioned.
+                      properties:
+                        external:
+                          description: ExternalClassSpec points at a pre-existing
+                            Secret holding the connection details.
+                          properties:
+                            egress:
+                              description: |-
+                                Egress lists the destinations Environment pods may reach. The default-deny
+                                NetworkPolicy in every environment namespace otherwise blocks the
+                                external endpoint.
+                              items:
+                                description: ExternalEgress allows TCP egress to one
+                                  CIDR on the listed ports.
+                                properties:
+                                  cidr:
+                                    maxLength: 64
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: must be a CIDR
+                                      rule: isCIDR(self)
+                                    - message: must not be a /0 (everything)
+                                      rule: '!isCIDR(self) || cidr(self).prefixLength()
+                                        > 0'
+                                    - message: must not overlap link-local 169.254.0.0/16
+                                        (cloud metadata)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''169.254.0.0/16'')
+                                        || cidr(''169.254.0.0/16'').containsCIDR(self))'
+                                    - message: must not overlap link-local fe80::/10
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''fe80::/10'')
+                                        || cidr(''fe80::/10'').containsCIDR(self))'
+                                    - message: must not overlap loopback 127.0.0.0/8
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''127.0.0.0/8'')
+                                        || cidr(''127.0.0.0/8'').containsCIDR(self))'
+                                    - message: must not overlap ::/80 (IPv6 loopback
+                                        and the space containing IPv4-mapped ::ffff:0:0/96)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''::/80'')
+                                        || cidr(''::/80'').containsCIDR(self))'
+                                  ports:
+                                    items:
+                                      format: int32
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    maxItems: 16
+                                    minItems: 1
+                                    type: array
+                                    x-kubernetes-list-type: set
+                                required:
+                                - cidr
+                                - ports
+                                type: object
+                              maxItems: 16
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            secretName:
+                              minLength: 1
+                              type: string
+                            secretNamespace:
+                              minLength: 1
+                              type: string
+                          required:
+                          - secretName
+                          - secretNamespace
+                          type: object
+                        maxEnvironments:
+                          description: MaxEnvironments caps Environments using this
+                            class.
+                          format: int32
+                          minimum: 1
+                          type: integer
+                        postgres:
+                          description: |-
+                            PostgresClassSpec provisions a logical database per Environment, either on a
+                            shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
+                            Postgres reachable with an admin connection Secret (connection and egress:
+                            Cloud SQL, AlloyDB, RDS, a plain server).
+                          properties:
+                            clusterName:
+                              description: ClusterName and ClusterNamespace name the
+                                CloudNativePG Cluster. Both or neither.
+                              minLength: 1
+                              type: string
+                            clusterNamespace:
+                              minLength: 1
+                              type: string
+                            connection:
+                              description: |-
+                                Connection selects direct mode: the Secret holds an admin connection
+                                (required: host, username, password, ca.crt; optional: port (default
+                                5432), database (default postgres), tlsServerName, sslmode).
+                              properties:
+                                secretName:
+                                  minLength: 1
+                                  type: string
+                                secretNamespace:
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - secretName
+                              - secretNamespace
+                              type: object
+                            connectionLimit:
+                              default: 10
+                              description: |-
+                                ConnectionLimit is the connection limit of the role created for each
+                                Environment. It counts against the cluster's connection budget. Defaults to 10.
+                              format: int32
+                              minimum: 1
+                              type: integer
+                            egress:
+                              description: |-
+                                Egress lists the destinations Environment pods may reach (direct mode):
+                                the managed instance is outside the cluster, and every environment
+                                namespace is default-deny.
+                              items:
+                                description: ExternalEgress allows TCP egress to one
+                                  CIDR on the listed ports.
+                                properties:
+                                  cidr:
+                                    maxLength: 64
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: must be a CIDR
+                                      rule: isCIDR(self)
+                                    - message: must not be a /0 (everything)
+                                      rule: '!isCIDR(self) || cidr(self).prefixLength()
+                                        > 0'
+                                    - message: must not overlap link-local 169.254.0.0/16
+                                        (cloud metadata)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''169.254.0.0/16'')
+                                        || cidr(''169.254.0.0/16'').containsCIDR(self))'
+                                    - message: must not overlap link-local fe80::/10
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''fe80::/10'')
+                                        || cidr(''fe80::/10'').containsCIDR(self))'
+                                    - message: must not overlap loopback 127.0.0.0/8
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''127.0.0.0/8'')
+                                        || cidr(''127.0.0.0/8'').containsCIDR(self))'
+                                    - message: must not overlap ::/80 (IPv6 loopback
+                                        and the space containing IPv4-mapped ::ffff:0:0/96)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''::/80'')
+                                        || cidr(''::/80'').containsCIDR(self))'
+                                  ports:
+                                    items:
+                                      format: int32
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    maxItems: 16
+                                    minItems: 1
+                                    type: array
+                                    x-kubernetes-list-type: set
+                                required:
+                                - cidr
+                                - ports
+                                type: object
+                              maxItems: 16
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            idleInTransactionSessionTimeout:
+                              type: string
+                              x-kubernetes-validations:
+                              - message: duration must be at least 1ms
+                                rule: duration(self) >= duration('1ms')
+                            lockTimeout:
+                              type: string
+                              x-kubernetes-validations:
+                              - message: duration must be at least 1ms
+                                rule: duration(self) >= duration('1ms')
+                            poolerServiceName:
+                              description: PoolerServiceName adds a second DSN to
+                                the binding.
+                              type: string
+                            reserveConnections:
+                              description: |-
+                                ReserveConnections is admission headroom on the cluster, on top of
+                                PostgreSQL's superuser_reserved_connections and reserved_connections on
+                                PostgreSQL 16+. It must cover everything that connects outside
+                                stackyard's roles: the operator, replication, poolers and monitoring.
+                                Defaults to 10.
+                              format: int32
+                              minimum: 0
+                              type: integer
+                            statementTimeout:
+                              type: string
+                              x-kubernetes-validations:
+                              - message: duration must be at least 1ms
+                                rule: duration(self) >= duration('1ms')
+                            template:
+                              description: Template is an admin-provided template
+                                database to copy.
+                              type: string
+                          type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of connection or clusterName+clusterNamespace
+                              must be set
+                            rule: has(self.connection) != (has(self.clusterName) ||
+                              has(self.clusterNamespace))
+                          - message: clusterName and clusterNamespace must be set
+                              together
+                            rule: has(self.connection) || (has(self.clusterName) &&
+                              has(self.clusterNamespace))
+                          - message: connection requires a non-empty egress
+                            rule: '!has(self.connection) || (has(self.egress) && size(self.egress)
+                              > 0)'
+                          - message: connection does not support poolerServiceName
+                            rule: '!has(self.connection) || !has(self.poolerServiceName)'
+                          - message: egress is only valid with connection
+                            rule: has(self.connection) || !has(self.egress)
+                        type:
+                          description: DependencyType is the kind of a dependency
+                            or the class that satisfies it.
+                          enum:
+                          - postgres
+                          - external
+                          type: string
+                      required:
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of postgres or external must be set,
+                          matching type
+                        rule: (self.type == 'postgres') == has(self.postgres) && (self.type
+                          == 'external') == has(self.external)
+                    className:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - class
+                  - className
+                  - name
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              desiredRevision:
+                type: string
+              expiryTime:
+                format: date-time
+                type: string
+              inventory:
+                items:
+                  description: InventoryRef identifies an applied object, for pruning.
+                  properties:
+                    group:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    version:
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  - version
+                  type: object
+                maxItems: 1000
+                type: array
+                x-kubernetes-list-type: atomic
+              lastWarningThreshold:
+                description: |-
+                  LastWarningThreshold is the smallest time-to-expiry threshold (24h, 1h)
+                  an ExpiringSoon Event was already emitted for.
+                type: string
+              namespace:
+                description: Namespace is the environment's workload namespace.
+                type: string
+              observedExtend:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              observedTTL:
+                description: |-
+                  ObservedTTL and ObservedExtend are the spec.ttl and stackyard.dev/extend
+                  values TTLAnchorTime was set for; a difference re-anchors.
+                type: string
+              ttlAnchorTime:
+                description: |-
+                  TTLAnchorTime is when the TTL clock started: the first reconcile with a ttl,
+                  or the last change of spec.ttl or of the stackyard.dev/extend annotation.
+                  ExpiryTime is TTLAnchorTime + spec.ttl.
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+
+---
+# Source: stackyard/templates/crds/stackyard.dev_systems.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: systems.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: System
+    listKind: SystemList
+    plural: systems
+    singular: system
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: System is a team's declaration of a multi-repo system.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SystemSpec declares the components and dependencies of a
+              multi-repo system.
+            properties:
+              components:
+                items:
+                  description: SystemComponent is one Helm chart in a git repo plus
+                    its image.
+                  properties:
+                    chartPath:
+                      description: ChartPath is the directory of the Helm chart in
+                        the repo, relative to its root.
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                      x-kubernetes-validations:
+                      - message: path must be relative and must not contain ..
+                        rule: '!self.startsWith(''/'') && !self.contains(''..'')'
+                    defaultRef:
+                      description: DefaultRef is the branch or tag used when the Environment
+                        does not pin the component.
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                    image:
+                      description: Image is the repository without tag or digest.
+                      maxLength: 300
+                      minLength: 1
+                      type: string
+                      x-kubernetes-validations:
+                      - message: image must be a repository without tag or digest
+                        rule: '!self.contains(''@'') && !self.split(''/'')[size(self.split(''/''))
+                          - 1].contains('':'')'
+                    name:
+                      description: Name identifies the component in Environment overrides
+                        and in needs lists.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    needs:
+                      description: Needs names entries of spec.dependencies.
+                      items:
+                        maxLength: 63
+                        type: string
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: set
+                    repo:
+                      description: Repo is the GitHub owner/name.
+                      maxLength: 200
+                      minLength: 1
+                      pattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
+                      type: string
+                      x-kubernetes-validations:
+                      - message: repo parts must not be . or ..
+                        rule: self.split('/').all(p, p != '.' && p != '..')
+                  required:
+                  - chartPath
+                  - defaultRef
+                  - image
+                  - name
+                  - repo
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              dependencies:
+                items:
+                  description: SystemDependency declares a dependency and the classes
+                    that may satisfy it.
+                  properties:
+                    allowedClasses:
+                      items:
+                        maxLength: 253
+                        type: string
+                      maxItems: 16
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                    defaultClass:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    name:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    type:
+                      description: DependencyType is the kind of a dependency or the
+                        class that satisfies it.
+                      enum:
+                      - postgres
+                      - external
+                      type: string
+                  required:
+                  - allowedClasses
+                  - defaultClass
+                  - name
+                  - type
+                  type: object
+                  x-kubernetes-validations:
+                  - message: defaultClass must be in allowedClasses
+                    rule: self.allowedClasses.exists(c, c == self.defaultClass)
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+            type: object
+            x-kubernetes-validations:
+            - message: every component needs entry must name an entry in dependencies
+              rule: '!has(self.components) || self.components.all(c, !has(c.needs)
+                || c.needs.all(n, has(self.dependencies) && self.dependencies.exists(d,
+                d.name == n)))'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+
+---
+# Source: stackyard/templates/rbac/env-apply-clusterrole.yaml
+# Hand-written (not generated). Bound in each workload namespace by a
+# RoleBinding for the stackyard-apply ServiceAccount. Must grant exactly the
+# kinds in internal/render AllowedKinds; internal/controller's
+# TestEnvApplyClusterRoleMatchesAllowlist enforces this.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-apply
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, persistentvolumeclaims, secrets, services]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch, create, update, patch, delete]
+
+---
+# Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
+# Hand-written (not generated). Only bound when a ChartPolicy allows RBAC kinds
+# for an environment (see docs/design/chart-policy.md):
+#   stackyard-env-sa           RoleBinding stackyard-sa: ServiceAccounts (ServiceAccount allowed)
+#   stackyard-env-rbac         RoleBinding stackyard-rbac: Roles and RoleBindings (Role or RoleBinding allowed)
+#   stackyard-env-rbac-writer  ClusterRoleBinding <envns>-rbac-writer
+# The apply ServiceAccount can only grant what it holds (Kubernetes' escalation
+# check), which is the ChartPolicy ceiling plus stackyard-env-apply.
+# config/policy/rbac-vap.yaml confines the cluster-scoped writes to the
+# environment's own name prefix.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-sa
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, create, update, patch, delete]
+
+---
+# Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-rbac
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, create, update, patch, delete]
+
+---
+# Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-rbac-writer
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    verbs: [get, create, update, patch, delete]
+
+---
+# Source: stackyard/templates/rbac/manager-chartpolicy.yaml
+# Hand-written (not generated). The manager's ChartPolicy rights that are only
+# safe behind config/policy/rbac-vap.yaml, so the chart installs this role only
+# when policies.install is true. Without it ChartPolicy cannot work (the manager
+# cannot bind a ceiling or write grant bindings) and the manager keeps the v0.1
+# `bind` on stackyard-env-apply alone: fail-safe.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-manager-chartpolicy
+rules:
+  # Ceilings cannot be named in advance; the VAP restricts what may be bound.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [bind, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings]
+    verbs: [create, update, patch, delete]
+
+---
+# Source: stackyard/templates/rbac/manager-clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-manager
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - ""
+  resources:
+  - limitranges
+  - resourcequotas
+  - serviceaccounts
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resourceNames:
+  - stackyard-apply
+  resources:
+  - serviceaccounts
+  verbs:
+  - impersonate
+- apiGroups:
+  - apiextensions.k8s.io
+  resourceNames:
+  - clusters.postgresql.cnpg.io
+  - databaseroles.postgresql.cnpg.io
+  - databases.postgresql.cnpg.io
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - get
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+- apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - clusterrolebindings
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - clusterroles
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - stackyard-env-apply
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - rolebindings
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - stackyard.dev
+  resources:
+  - chartpolicies
+  - dependencyclasses
+  - systems
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - stackyard.dev
+  resources:
+  - environmentrevisions
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - stackyard.dev
+  resources:
+  - environments
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - stackyard.dev
+  resources:
+  - environments/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - stackyard.dev
+  resources:
+  - environments/status
+  verbs:
+  - get
+  - patch
+  - update
+
+---
+# Source: stackyard/templates/rbac/metrics-reader-clusterrole.yaml
+# Hand-written (not generated). The metrics endpoint is TLS and authenticated
+# (TokenReview + SubjectAccessReview on the /metrics URL). Bind this ClusterRole
+# to whatever scrapes it, e.g. Prometheus's ServiceAccount; it is not bound to
+# anything by default.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-metrics-reader
+rules:
+  - nonResourceURLs: [/metrics]
+    verbs: [get]
+
+---
+# Source: stackyard/templates/manager.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stackyard-manager
+  labels:
+    app.kubernetes.io/name: stackyard
+    app.kubernetes.io/instance: stackyard
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: stackyard-0.1.0
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: stackyard-manager
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system
+
+---
+# Source: stackyard/templates/rbac/manager-chartpolicy.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stackyard-manager-chartpolicy
+  labels:
+    app.kubernetes.io/name: stackyard
+    app.kubernetes.io/instance: stackyard
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: stackyard-0.1.0
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: stackyard-manager-chartpolicy
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system
+
+---
+# Source: stackyard/templates/rbac/leader-election-role.yaml
+# Hand-written (not generated). Leader election only needs its one Lease, in
+# the manager's own namespace, so it is a namespaced Role rather than cluster
+# rules. hack/sync-chart.sh templates the namespace and subject for the chart.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stackyard-manager-leader-election
+  namespace: stackyard-system
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+
+---
+# Source: stackyard/templates/rbac/leader-election-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stackyard-manager-leader-election
+  namespace: stackyard-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stackyard-manager-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system
+
+---
+# Source: stackyard/templates/manager.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: stackyard-manager-metrics
+  namespace: stackyard-system
+  labels:
+    app.kubernetes.io/name: stackyard
+    app.kubernetes.io/instance: stackyard
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: stackyard-0.1.0
+spec:
+  selector:
+    app: stackyard-manager
+  ports:
+    - name: metrics
+      port: 8443
+      targetPort: metrics
+
+---
+# Source: stackyard/templates/manager.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stackyard-manager
+  namespace: stackyard-system
+  labels:
+    app.kubernetes.io/name: stackyard
+    app.kubernetes.io/instance: stackyard
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: stackyard-0.1.0
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: stackyard-manager
+  template:
+    metadata:
+      labels:
+        app: stackyard-manager
+        app.kubernetes.io/name: stackyard
+        app.kubernetes.io/instance: stackyard
+        app.kubernetes.io/version: "0.1.0"
+        app.kubernetes.io/managed-by: Helm
+        helm.sh/chart: stackyard-0.1.0
+    spec:
+      serviceAccountName: stackyard-manager
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: "ghcr.io/jacobbrewer1/stackyard:v0.1.0"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --leader-elect
+            - "--metrics-bind-address=:8443"
+            - "--health-probe-bind-address=:8081"
+            - "--max-concurrent-reconciles=4"
+            - "--max-environments=400"
+            - "--github-api-url=https://api.github.com"
+            - "--allowed-registries=ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io"
+            - "--resolution-timeout=15m"
+            - "--dependency-timeout=5m"
+            - "--env-quota-pods=50"
+            - "--env-quota-requests-cpu=8"
+            - "--env-quota-requests-memory=16Gi"
+            - "--env-quota-secrets=100"
+          env:
+            - name: GOMEMLIMIT
+              value: "230MiB"
+          ports:
+            - name: metrics
+              containerPort: 8443
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+# Confines the manager's ServiceAccount: it may only create, update or delete
+# namespaces, ServiceAccounts, RoleBindings, NetworkPolicies, ResourceQuotas and
+# LimitRanges that are (or live in) a stackyard workload namespace: named sy-*
+# AND labelled stackyard.dev/environment-uid (on UPDATE/DELETE the label must
+# already be on the existing namespace, so an unlabelled sy-* namespace made by
+# someone else is out of reach). Even a compromised manager therefore cannot
+# touch kube-system, other teams' namespaces, or cluster RBAC outside them.
+#
+# The manager is matched by ServiceAccount NAME in any namespace, so installing
+# the chart into another namespace cannot silently disable the policy. The name
+# is the chart's serviceAccount.name (stackyard-manager by default); the Helm
+# copy is made by hack/sync-chart.sh. Hand-written (not generated).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-manager-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [namespaces, serviceaccounts, resourcequotas, limitranges]
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings]
+      - apiGroups: [networking.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networkpolicies]
+  matchConditions:
+    - name: manager-only
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':stackyard-manager')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: scope
+      expression: "request.resource.resource == 'namespaces' ? variables.target.metadata.name : variables.target.metadata.namespace"
+    # The namespace that must carry the ownership label: the one being created
+    # or changed (as it is before the change), or the one an object lives in.
+    - name: owner
+      expression: "request.resource.resource == 'namespaces' ? (request.operation == 'CREATE' ? object : oldObject) : namespaceObject"
+  validations:
+    - expression: "variables.scope.startsWith('sy-')"
+      message: "the stackyard manager may only modify namespaces named sy-* and objects inside them"
+    - expression: "has(variables.owner.metadata.labels) && 'stackyard.dev/environment-uid' in variables.owner.metadata.labels"
+      message: "the stackyard manager may only modify namespaces it owns (label stackyard.dev/environment-uid) and objects inside them"
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+# The manager has no Secret permissions of its own; an admin Role in a CNPG
+# cluster's namespace, or in the namespace of a direct-mode admin Secret
+# (config/rbac/examples), lets it manage the generated role password Secrets there. That Role cannot name them in advance, so this policy
+# does: the manager may only create, update or delete Secrets called
+# sy-<12 hex>-password, whatever namespaces it was granted.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-manager-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: manager-only
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':stackyard-manager')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: "variables.target.metadata.name.matches('^sy-[0-9a-f]{12}-password$')"
+      message: "the stackyard manager may only modify Secrets named sy-<12 hex>-password"
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+# Confines the RBAC writes of ChartPolicy (docs/design/chart-policy.md). Hand-written.
+#
+# stackyard-manager-rbac: the manager holds `bind` on every ClusterRole (a
+# ceiling cannot be named in advance), so what it may bind is decided here: a
+# RoleBinding or ClusterRoleBinding it writes must point at a stackyard role
+# (never cluster-admin) and name exactly one subject, the stackyard-apply
+# ServiceAccount of the namespace the binding is for. Its ClusterRoleBindings
+# can only be <ns>-ceiling and <ns>-rbac-writer for an sy-* namespace and carry
+# the environment-uid label; it may only delete ClusterRoles of that shape.
+# (CEL cannot check that the namespace exists and is labelled: the apply
+# identity is the one that then holds the binding, and only in that namespace.)
+#
+# stackyard-apply-scope: an environment's apply ServiceAccount
+# (system:serviceaccount:sy-*:stackyard-apply) may only write ClusterRoles and
+# ClusterRoleBindings named with its own namespace prefix; a binding must point
+# at such a ClusterRole and name only ServiceAccounts of its own namespace. The
+# namespace is taken from the username, so one environment cannot touch another's.
+#
+# The manager is matched by ServiceAccount name in any namespace (the Helm copy
+# templates serviceAccount.name; hack/sync-chart.sh).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-manager-rbac
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings, clusterrolebindings, clusterroles]
+  matchConditions:
+    - name: manager-only
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':stackyard-manager')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: cluster
+      expression: "request.resource.resource != 'rolebindings'"
+    - name: owned
+      expression: "variables.target.metadata.name.startsWith('sy-') && has(variables.target.metadata.labels) && 'stackyard.dev/environment-uid' in variables.target.metadata.labels"
+    # The environment namespace a ClusterRoleBinding is for, from its name
+    # (<ns>-ceiling or <ns>-rbac-writer); "" for any other name.
+    - name: crbNS
+      expression: "variables.target.metadata.name.endsWith('-ceiling') ? variables.target.metadata.name.substring(0, size(variables.target.metadata.name) - 8) : (variables.target.metadata.name.endsWith('-rbac-writer') ? variables.target.metadata.name.substring(0, size(variables.target.metadata.name) - 12) : '')"
+  validations:
+    - expression: "request.resource.resource == 'clusterroles' || request.operation == 'DELETE' || (variables.target.roleRef.kind == 'ClusterRole' && (variables.target.roleRef.name in ['stackyard-env-apply', 'stackyard-env-sa', 'stackyard-env-rbac', 'stackyard-env-rbac-writer'] || variables.target.roleRef.name.startsWith('stackyard-ceiling-')))"
+      message: "the stackyard manager may only bind stackyard-env-apply, stackyard-env-sa, stackyard-env-rbac, stackyard-env-rbac-writer or a stackyard-ceiling-* ClusterRole"
+    # Whatever it binds, the only subject is the apply ServiceAccount of the namespace the binding is for.
+    - expression: "request.resource.resource == 'clusterroles' || request.operation == 'DELETE' || (has(variables.target.subjects) && size(variables.target.subjects) == 1 && variables.target.subjects[0].kind == 'ServiceAccount' && variables.target.subjects[0].name == 'stackyard-apply' && variables.target.subjects[0].namespace == (variables.cluster ? variables.crbNS : variables.target.metadata.namespace))"
+      message: "the stackyard manager may only bind the stackyard-apply ServiceAccount of the namespace the binding is for"
+    - expression: "request.resource.resource != 'clusterrolebindings' || request.operation == 'DELETE' || (variables.crbNS.startsWith('sy-') && variables.target.roleRef.kind == 'ClusterRole' && ((variables.target.metadata.name.endsWith('-ceiling') && variables.target.roleRef.name.startsWith('stackyard-ceiling-')) || (variables.target.metadata.name.endsWith('-rbac-writer') && variables.target.roleRef.name == 'stackyard-env-rbac-writer')))"
+      message: "the stackyard manager may only make ClusterRoleBindings <sy-namespace>-ceiling (to a stackyard-ceiling-* role) and <sy-namespace>-rbac-writer (to stackyard-env-rbac-writer)"
+    - expression: "!variables.cluster || variables.owned"
+      message: "the stackyard manager may only write cluster-scoped RBAC named sy-* and labelled stackyard.dev/environment-uid"
+    - expression: "request.operation != 'UPDATE' || !variables.cluster || (has(oldObject.metadata.labels) && 'stackyard.dev/environment-uid' in oldObject.metadata.labels)"
+      message: "the stackyard manager may only change cluster-scoped RBAC it already owns"
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-apply-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [clusterroles, clusterrolebindings]
+  matchConditions:
+    - name: apply-sa-only
+      expression: "request.userInfo.username.matches('^system:serviceaccount:sy-[^:]+:stackyard-apply$')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: ns
+      expression: "request.userInfo.username.split(':')[2]"
+  validations:
+    - expression: "variables.target.metadata.name.startsWith(variables.ns + '-')"
+      message: "an environment may only write cluster-scoped RBAC named <environment namespace>-*"
+    - expression: "request.resource.resource != 'clusterrolebindings' || (variables.target.roleRef.kind == 'ClusterRole' && variables.target.roleRef.name.startsWith(variables.ns + '-'))"
+      message: "an environment's ClusterRoleBinding must bind a ClusterRole named <environment namespace>-*"
+    - expression: "request.resource.resource != 'clusterrolebindings' || !has(variables.target.subjects) || variables.target.subjects.all(s, s.kind == 'ServiceAccount' && s.namespace == variables.ns)"
+      message: "an environment's ClusterRoleBinding may only name ServiceAccounts of its own namespace"
+    # Rules injected into built-in roles, or bootstrap-protected roles, are never an environment's to make.
+    - expression: "request.resource.resource != 'clusterroles' || request.operation == 'DELETE' || (!has(variables.target.aggregationRule) && (!has(variables.target.metadata.labels) || variables.target.metadata.labels.all(k, !k.startsWith('rbac.authorization.k8s.io/aggregate-to-') && !k.startsWith('kubernetes.io/bootstrapping'))))"
+      message: "an environment's ClusterRole may not have an aggregationRule, aggregate-to-* labels or kubernetes.io/bootstrapping labels"
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-manager-scope
+spec:
+  policyName: stackyard-manager-scope
+  validationActions: [Deny]
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-manager-secrets
+spec:
+  policyName: stackyard-manager-secrets
+  validationActions: [Deny]
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-manager-rbac
+spec:
+  policyName: stackyard-manager-rbac
+  validationActions: [Deny]
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-apply-scope
+spec:
+  policyName: stackyard-apply-scope
+  validationActions: [Deny]

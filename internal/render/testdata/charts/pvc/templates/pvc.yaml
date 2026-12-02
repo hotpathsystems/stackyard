@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: steal
+spec:
+  volumeName: someone-elses-pv
+  dataSource: {kind: PersistentVolumeClaim, name: other}
+  dataSourceRef: {kind: PersistentVolumeClaim, name: other}
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Gi}

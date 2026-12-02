@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.stackyard.environment }}-web
+  labels:
+    app: web
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: {{ .Values.stackyard.image }}
+          env:
+            {{- range $dep, $secret := .Values.stackyard.bindings }}
+            - name: {{ upper $dep }}_URI
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: uri
+            {{- end }}
+            - name: LOOKUP
+              value: {{ (lookup "v1" "ConfigMap" "default" "x") | toJson | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: {{ .Values.stackyard.namespace }}
+spec:
+  selector:
+    app: web
+  ports:
+    - port: 80
+---
+# an empty document is skipped
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: init
+          image: {{ .Values.stackyard.image }}
+      containers:
+        - name: migrate
+          image: {{ .Values.stackyard.image }}
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false

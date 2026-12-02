@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Chart checks: lint, golden render of the defaults, and behaviour greps.
+#   hack/helm-test.sh            run the checks
+#   hack/helm-test.sh -update    refresh the golden file (make helm-golden)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+CHART=deploy/helm/stackyard
+GOLDEN=$CHART/testdata/default.golden.yaml
+KV=1.34.0
+DIGEST=sha256:$(printf 'a%.0s' {1..64})
+
+tpl() { helm template stackyard "$CHART" -n stackyard-system --kube-version "$KV" "$@"; }
+
+# notes renders NOTES.txt (helm template does not show it) by including it in
+# a ConfigMap of a scratch copy of the chart. A helm failure fails the script
+# (call it in an assignment: n=$(notes ...)), and the caller asserts a known
+# marker so an empty result cannot pass as "no warnings".
+SCRATCH=$(mktemp -d)
+trap 'rm -rf "$SCRATCH"' EXIT
+# Pin helm to the SDK version in go.mod: render output and schema error text
+# differ between helm releases, so an unpinned helm breaks the golden file.
+GOBIN="$SCRATCH/bin" go install "helm.sh/helm/v4/cmd/helm@$(go list -m -f '{{.Version}}' helm.sh/helm/v4)"
+PATH="$SCRATCH/bin:$PATH"
+notes() {
+  rm -rf "$SCRATCH/chart"
+  cp -r "$CHART" "$SCRATCH/chart"
+  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notes\ndata:\n  notes: |\n{{ include (print $.Template.BasePath "/NOTES.txt") . | indent 4 }}\n' >"$SCRATCH/chart/templates/zz-notes.yaml"
+  helm template stackyard "$SCRATCH/chart" -n stackyard-system --kube-version "$KV" "$@"
+}
+
+default=$(tpl) # the default render, used by the golden file and the default checks
+
+if [ "${1:-}" = "-update" ]; then
+  printf '%s\n' "$default" >"$GOLDEN"
+  echo "wrote $GOLDEN"
+  exit 0
+fi
+
+fail=0
+check() { # check <description> <command...>
+  local d=$1
+  shift
+  if "$@" >/dev/null 2>&1; then echo "ok   $d"; else echo "FAIL $d"; fail=1; fi
+}
+has() { grep -q -- "$1"; } # has <pattern> <<< text
+# lacks fails on empty input: a render that produced nothing must not pass as "does not contain X".
+lacks() {
+  local in
+  in=$(cat)
+  [ -n "$in" ] && ! grep -q -- "$1" <<<"$in"
+}
+# refused <description> <expected error text> <helm args...>: helm must fail AND say why,
+# so a helm crash, a missing binary or a typo cannot pass as "refused".
+refused() {
+  local d=$1 want=$2 out rc=0
+  shift 2
+  out=$(tpl "$@" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] && grep -qF -- "$want" <<<"$out"; then echo "ok   $d"; else
+    echo "FAIL $d (exit $rc, wanted the error: $want)"
+    head -5 <<<"$out"
+    fail=1
+  fi
+}
+
+helm lint "$CHART" --strict --kube-version "$KV" >/dev/null
+echo "ok   helm lint --strict"
+
+if diff -u "$GOLDEN" <(printf '%s\n' "$default") >/dev/null; then echo "ok   golden default render"; else
+  echo "FAIL golden default render (make helm-golden to refresh):"
+  diff -u "$GOLDEN" <(printf '%s\n' "$default") | head -40 || true
+  fail=1
+fi
+
+out=$default
+check "default: 5 CRDs, each keep-annotated" test "$(grep -c '^kind: CustomResourceDefinition' <<<"$out")" = 5 -a "$(grep -c 'helm.sh/resource-policy: keep' <<<"$out")" = 5
+check "default: ChartPolicy CRD" has 'name: chartpolicies.stackyard.dev' <<<"$out"
+check "default: ChartPolicy RBAC roles" test "$(grep -c -e 'name: stackyard-env-sa$' -e 'name: stackyard-env-rbac$' -e 'name: stackyard-env-rbac-writer$' <<<"$out")" = 3
+check "default: manager ChartPolicy role and binding" test "$(grep -c 'name: stackyard-manager-chartpolicy$' <<<"$out")" = 3
+check "default: manager bind is narrow in its base role" has 'stackyard-env-apply' <<<"$out"
+check "default: apply-scope VAP" has 'name: stackyard-apply-scope' <<<"$out"
+check "default: image tag v<appVersion>" has 'image: "ghcr.io/jacobbrewer1/stackyard:v0.1.0"' <<<"$out"
+check "default: all three manager VAPs match the manager SA" test "$(grep -c "endsWith(':stackyard-manager')" <<<"$out")" = 3
+check "default: no token mount" lacks github-token-file <<<"$out"
+
+out=$(tpl --set image.tag=foo --set image.digest="$DIGEST")
+check "digest overrides tag" has "image: \"ghcr.io/jacobbrewer1/stackyard@$DIGEST\"" <<<"$out"
+check "digest overrides tag (no :foo)" lacks ':foo' <<<"$out"
+
+out=$(tpl --set image.tag=foo)
+check "tag used without digest" has 'stackyard:foo"' <<<"$out"
+
+out=$(tpl --set crds.install=false)
+check "crds.install=false drops CRDs" lacks CustomResourceDefinition <<<"$out"
+
+out=$(tpl --set policies.install=false)
+check "policies.install=false drops VAPs" lacks ValidatingAdmissionPolicy <<<"$out"
+# Without the admission policies the manager must not keep the unrestricted bind or ClusterRoleBinding
+# writes ChartPolicy needs: ChartPolicy is then inert (fail-safe), not unconfined.
+check "policies.install=false drops the manager's ChartPolicy role" lacks 'stackyard-manager-chartpolicy' <<<"$out"
+check "policies.install=false leaves no unrestricted bind" lacks "verbs: \[bind, delete\]" <<<"$out"
+check "default: the unrestricted bind is only in the ChartPolicy role" has "verbs: \[bind, delete\]" <<<"$default"
+
+out=$(helm template stackyard "$CHART" -n other-ns --kube-version "$KV" --set serviceAccount.name=mgr)
+check "SA name reaches the VAPs" has "endsWith(':mgr')" <<<"$out"
+check "namespace reaches the lease Role" has 'namespace: other-ns' <<<"$out"
+check "namespace and SA name reach the binding" has 'name: mgr' <<<"$out"
+
+out=$(tpl --set github.tokenSecret=gh-token --set registry.authSecret=reg-auth)
+check "tokenSecret mounts the token" has 'secretName: gh-token' <<<"$out"
+check "tokenSecret sets the flag" has '--github-token-file=/var/run/stackyard/github/token' <<<"$out"
+check "authSecret sets the flag" has '--registry-auth-file=/var/run/stackyard/registry/config.json' <<<"$out"
+
+out=$(tpl --set 'registry.allowedRegistries={ghcr.io,example.com}' --set maxEnvironments=7 --set leaderElection.enabled=false --set goMemLimit=)
+check "allowedRegistries joined" has '--allowed-registries=ghcr.io,example.com' <<<"$out"
+check "maxEnvironments flag" has '--max-environments=7' <<<"$out"
+check "leaderElection=false drops the flag" lacks '--leader-elect' <<<"$out"
+check "empty goMemLimit drops GOMEMLIMIT" lacks GOMEMLIMIT <<<"$out"
+
+refused "replicas=2 without leader election is refused" 'replicas > 1 requires leaderElection.enabled' --set replicas=2 --set leaderElection.enabled=false
+check "replicas=2 with leader election renders" tpl --set replicas=2
+refused "malformed digest rejected by schema" "at '/image/digest'" --set image.digest=sha256:xyz
+refused "unknown value rejected by schema" "additional properties 'nonsense' not allowed" --set nonsense=1
+
+refused "extraArgs cannot enable insecure github" 'use github.allowInsecure, not extraArgs' --set 'extraArgs={--allow-insecure-github}'
+for bad in https://ghcr.io ghcr.io/path 10.0.0.1 '[::1]' 'a b'; do
+  refused "registry '$bad' rejected by schema" "at '/registry/allowedRegistries/0'" --set "registry.allowedRegistries={$bad}"
+done
+check "registry host:port accepted" tpl --set 'registry.allowedRegistries={registry.local:5000}'
+
+n=$(notes)
+check "default notes: rendered" has 'Next steps:' <<<"$n"
+check "default notes: no warnings" lacks WARNING <<<"$n"
+out=$default
+check "default: leases are a namespaced Role" has 'kind: Role$' <<<"$out"
+check "default: lease Role in release namespace" has 'name: stackyard-manager-leader-election' <<<"$out"
+check "default: no cluster-wide lease rule" test "$(awk '/^kind: ClusterRole$/{c=1} /^kind: /&&!/ClusterRole$/{c=0} c&&/leases/' <<<"$out" | wc -l)" = 0
+check "default: runAsGroup set" has 'runAsGroup: 65532' <<<"$out"
+check "default: metrics reader ClusterRole" has 'name: stackyard-metrics-reader' <<<"$out"
+out=$(tpl --set metrics.readerClusterRole=false)
+check "metrics.readerClusterRole=false drops it" lacks stackyard-metrics-reader <<<"$out"
+n=$(notes --set github.allowInsecure=true)
+check "allowInsecure warns" has 'WARNING: github.allowInsecure' <<<"$n"
+n=$(notes --set 'registry.allowedRegistries={example.com}')
+check "custom registries warn" has 'WARNING: registry.allowedRegistries' <<<"$n"
+check "args are quoted" has '"--max-environments=400"' <<<"$out"
+
+exit $fail

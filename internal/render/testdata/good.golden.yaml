@@ -1,0 +1,59 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: web
+  name: alice-web
+  namespace: sy-12345678-alice
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+      - env:
+        - name: POSTGRES_URI
+          valueFrom:
+            secretKeyRef:
+              key: uri
+              name: postgres-binding
+        - name: LOOKUP
+          value: '{}'
+        image: ghcr.io/acme/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        name: web
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: sy-12345678-alice
+spec:
+  ports:
+  - port: 80
+  selector:
+    app: web
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: sy-12345678-alice
+spec:
+  template:
+    spec:
+      containers:
+      - image: ghcr.io/acme/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        name: migrate
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+      initContainers:
+      - image: ghcr.io/acme/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        name: init
+      restartPolicy: Never

@@ -1,0 +1,11 @@
+apiVersion: stackyard.dev/v1alpha1
+kind: System
+metadata:
+  name: informer
+spec:
+  components:
+    - name: informer
+      repo: stackyard-examples/informer
+      chartPath: charts/informer
+      image: registry.k8s.io/e2e-test-images/agnhost
+      defaultRef: main

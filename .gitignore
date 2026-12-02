@@ -1,0 +1,9 @@
+bin/
+*.test
+*.out
+coverage.*
+.env
+go.work
+go.work.sum
+# envtest assets (setup-envtest default is under ~/.local/share; this covers local overrides)
+testbin/

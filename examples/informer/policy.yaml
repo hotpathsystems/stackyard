@@ -1,0 +1,18 @@
+# Admin-owned: lets the charts of these Systems render RBAC, up to the ceiling
+# in ceiling.yaml. A System that no policy selects (informer-nopolicy in the
+# e2e suite) is refused any RBAC kind.
+apiVersion: stackyard.dev/v1alpha1
+kind: ChartPolicy
+metadata:
+  name: informer
+spec:
+  selector:
+    namespaces: [e2e-team]
+    systems: [informer, informer-secrets, informer-namespaced]
+  allowKinds:
+    - ServiceAccount
+    - Role
+    - RoleBinding
+    - ClusterRole
+    - ClusterRoleBinding
+  ceilingClusterRole: stackyard-ceiling-informer

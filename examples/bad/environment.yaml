@@ -1,0 +1,10 @@
+apiVersion: stackyard.dev/v1alpha1
+kind: Environment
+metadata:
+  name: bad
+spec:
+  systemName: bad
+  components:
+    bad:
+      commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      imageDigest: sha256:99c6b4bb4a1e1df3f0b3752168c89358794d02258ebebc26bf21c29399011a85

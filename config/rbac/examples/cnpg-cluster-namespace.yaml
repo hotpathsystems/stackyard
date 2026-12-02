@@ -1,0 +1,49 @@
+# Example: what a cluster admin grants the stackyard manager in the namespace of
+# a shared CloudNativePG cluster used by a postgres DependencyClass. Hand-written;
+# edit the namespace and cluster name and apply it yourself. It is NOT part of
+# the Helm chart: the manager's own ClusterRole has no access to CNPG objects or
+# Secrets, so a cluster only becomes usable once an admin binds this Role.
+#
+# - CNPG objects: Database and DatabaseRole (one of each per environment),
+#   and the Cluster, read-only.
+# - Secrets: `get` the two named ones (the superuser credentials, and the CA
+#   certificate used to verify the server; the CA Secret also holds the CA's key,
+#   which stackyard never reads). The generated role password Secrets
+#   (sy-<12 hex>-password) have names that depend on the Environment, so they
+#   cannot be listed in resourceNames: reading them needs `get` on every Secret in
+#   the namespace, so keep the shared cluster in a namespace of its own. Writing
+#   them is narrowed by the ValidatingAdmissionPolicy in config/policy, which only
+#   lets the manager create or delete Secrets with that name pattern.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stackyard-postgres-provider
+  namespace: databases
+rules:
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [databases, databaseroles]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [shared-pg-superuser, shared-pg-ca]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stackyard-postgres-provider
+  namespace: databases
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stackyard-postgres-provider
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system
