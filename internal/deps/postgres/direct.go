@@ -9,7 +9,8 @@ package postgres
 // Ownership of what exists on the instance is recorded in PostgreSQL itself:
 // the environment's role carries the comment "stackyard:<environment uid>"
 // and its database the comment "stackyard:cfg:<hash>" (the hardening already
-// applied). Nothing is created, altered or dropped that does not carry them.
+// applied). The role is dropped only if its comment carries the mark; the
+// database only if the environment's role owns it.
 
 import (
 	"context"
@@ -25,10 +26,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
@@ -61,21 +60,33 @@ coalesce((SELECT pg_catalog.sum(r.rolconnlimit) FROM pg_catalog.pg_roles r
   WHERE r.rolname <> $1 AND r.rolconnlimit > 0 AND pg_catalog.shobj_description(r.oid, 'pg_authid') LIKE 'stackyard:%'), 0)::bigint`
 	// qPublicConnect lists the other databases the role can still CONNECT to.
 	qPublicConnect = `SELECT coalesce(pg_catalog.array_agg(datname::text ORDER BY datname), '{}') FROM pg_catalog.pg_database
-WHERE pg_catalog.has_database_privilege($1, oid, 'CONNECT') AND datname <> $1`
+WHERE (pg_catalog.has_database_privilege($1, oid, 'CONNECT') OR pg_catalog.has_database_privilege($1, oid, 'TEMPORARY')) AND datname <> $1`
 
 	// minDirectVersion: before PostgreSQL 15 PUBLIC may create in the public
 	// schema of every existing database, which a non-owner admin cannot revoke.
 	minDirectVersion = 150000
 )
 
-// publicConnectNotice names the databases PUBLIC still lets the role CONNECT to.
+// unverifiedNotice is shown when the PUBLIC check itself failed.
+const unverifiedNotice = "could not verify PUBLIC access to the other databases on the instance"
+
+// noticeKey identifies one dependency of one environment.
+type noticeKey struct {
+	uid types.UID
+	dep string
+}
+
+func keyOf(req deps.Request) noticeKey { return noticeKey{req.Env.UID, req.Dep.Name} }
+
+// publicConnectNotice names the databases PUBLIC still lets the role CONNECT to
+// or create temp objects in.
 func publicConnectNotice(dbs []string) string {
 	more := ""
 	if len(dbs) > 10 {
 		dbs, more = dbs[:10], " and more"
 	}
-	return "PUBLIC can still CONNECT to databases on the instance besides the environment's own (" + strings.Join(dbs, ", ") + more + "); " +
-		"revoke that as the instance owner (REVOKE CONNECT ON DATABASE <name> FROM PUBLIC)"
+	return "PUBLIC can still CONNECT to (or create temp objects in) databases on the instance besides the environment's own (" + strings.Join(dbs, ", ") + more + "); " +
+		"if no other application needs that, revoke it as the instance owner (REVOKE CONNECT, TEMPORARY ON DATABASE <name> FROM PUBLIC)"
 }
 
 // admin is the parsed admin connection Secret.
@@ -120,7 +131,7 @@ func (p *Provider) readAdmin(ctx context.Context, c *v1.PostgresConnection) (*ad
 }
 
 func (a *admin) session(p *Provider) *session {
-	return &session{dial: p.dial(), ca: a.ca, serverName: a.serverName, maint: a.db, shared: []string{a.db},
+	return &session{dial: p.dial(), ca: a.ca, serverName: a.serverName, maint: a.db, shared: []string{a.db}, direct: true,
 		dsn: func(db string) string {
 			// CREATE DATABASE copies a template: give it more room than the other statements.
 			q := url.Values{"sslmode": {a.sslmode}, "connect_timeout": {"10"}, "application_name": {"stackyard"},
@@ -160,11 +171,7 @@ type roleInfo struct {
 }
 
 func queryRole(ctx context.Context, c conn, name string) (ri roleInfo, err error) {
-	err = c.QueryRow(ctx, qRoleInfo, name).Scan(&ri.comment, &ri.limit)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return roleInfo{}, nil
-	}
-	ri.exists = err == nil
+	ri.exists, err = lookup(ctx, c, qRoleInfo, name, &ri.comment, &ri.limit)
 	return ri, err
 }
 
@@ -174,11 +181,7 @@ type dbInfo struct {
 }
 
 func queryDB(ctx context.Context, c conn, name string) (di dbInfo, err error) {
-	err = c.QueryRow(ctx, qDBInfo, name).Scan(&di.owner, &di.comment)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return dbInfo{}, nil
-	}
-	di.exists = err == nil
+	di.exists, err = lookup(ctx, c, qDBInfo, name, &di.owner, &di.comment)
 	return di, err
 }
 
@@ -231,26 +234,17 @@ func alterRoleStatement(name, verifier string, limit int64) string {
 	return fmt.Sprintf("ALTER ROLE %s CONNECTION LIMIT %d PASSWORD %s", ident(name), limit, literal(verifier))
 }
 
-func (p *Provider) failSQL(what string, err error) error {
+func failSQL(what string, err error) error {
 	return deps.Errorf(v1.ReasonDependencyFailed, "%s: %v", what, err)
 }
 
 // Notice returns a warning to show next to a ready dependency: PUBLIC can
-// still connect to other databases of the instance, which a non-superuser
-// admin cannot revoke. It does no I/O.
+// still connect to other databases of the instance, which direct mode leaves
+// alone by design. It does no I/O.
 func (p *Provider) Notice(req deps.Request) string {
-	n, _ := p.notices.Load(req.Env.UID)
+	n, _ := p.notices.Load(keyOf(req))
 	s, _ := n.(string)
 	return s
-}
-
-func (p *Provider) preflightDirect(ctx context.Context, class v1.DependencyClass) error {
-	_, err := p.readAdmin(ctx, class.Spec.Postgres.Connection)
-	return err
-}
-
-func egressDirect(class v1.DependencyClass) []networkingv1.NetworkPolicyEgressRule {
-	return deps.EgressRules(class.Spec.Postgres.Egress)
 }
 
 // admit checks that a role with the class's connection limit fits next to the
@@ -267,20 +261,11 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 	s := req.Class.Spec.Postgres
 	name, uid := Name(req.Env.UID), string(req.Env.UID)
 
-	pw, fresh, err := p.password(ctx, s.Connection.SecretNamespace, name, req.Env)
+	a, err := p.readAdmin(ctx, s.Connection)
 	if err != nil {
 		return nil, err
 	}
-	// A password Secret made now has to reach the role before this returns. If
-	// it does not, drop the Secret: the next reconcile would find it and never
-	// set the password (it is only written when the Secret is new).
-	set := false
-	defer func() {
-		if fresh && !set {
-			_ = p.deletePassword(context.WithoutCancel(ctx), s.Connection.SecretNamespace, name, req.Env)
-		}
-	}()
-	a, err := p.readAdmin(ctx, s.Connection)
+	pw, applied, err := p.password(ctx, s.Connection.SecretNamespace, name, req.Env)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +283,7 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 
 	w, err := queryWho(ctx, c)
 	if err != nil {
-		return nil, p.failSQL("reading the admin role's privileges", err)
+		return nil, failSQL("reading the admin role's privileges", err)
 	}
 	if !w.super && !(w.createRole && w.createDB) {
 		return nil, deps.Errorf(v1.ReasonDependencyFailed, "admin role %q needs SUPERUSER or both CREATEROLE and CREATEDB", w.user)
@@ -309,14 +294,14 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 
 	ri, err := queryRole(ctx, c, name)
 	if err != nil {
-		return nil, p.failSQL("reading role "+name, err)
+		return nil, failSQL("reading role "+name, err)
 	}
 	if ri.exists && ri.comment != roleMark+uid {
 		return nil, deps.Errorf(v1.ReasonDependencyFailed, "role %s already exists on the instance and is not managed by this environment (its comment is %q)", name, ri.comment)
 	}
 	di, err := queryDB(ctx, c, name)
 	if err != nil {
-		return nil, p.failSQL("reading database "+name, err)
+		return nil, failSQL("reading database "+name, err)
 	}
 	if di.exists && di.owner != name {
 		return nil, deps.Errorf(v1.ReasonDependencyFailed, "database %s already exists on the instance and is owned by %q, not by this environment's role", name, di.owner)
@@ -328,8 +313,9 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 		}
 	}
 	// The role is written only when it is new, its limit drifted or its
-	// password Secret is new (rotation, or a Secret lost): not on every reconcile.
-	if !ri.exists || drift || fresh {
+	// password was never applied (rotation, a Secret lost, a crash before the
+	// mark): not on every reconcile.
+	if !ri.exists || drift || !applied {
 		verifier, err := newVerifier(pw)
 		if err != nil {
 			return nil, deps.Errorf(v1.ReasonDependencyFailed, "hashing password: %v", err)
@@ -339,13 +325,18 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 			stmt = createRoleStatement(name, uid, verifier, connLimit(s))
 		}
 		if _, err := c.Exec(ctx, stmt); err != nil {
-			return nil, p.failSQL("configuring role "+name, err)
+			return nil, failSQL("configuring role "+name, err)
 		}
 	}
-	set = true
+	if !applied {
+		// Only now does the role have the Secret's password.
+		if err := p.markPasswordApplied(ctx, s.Connection.SecretNamespace, name, req.Env); err != nil {
+			return nil, err
+		}
+	}
 	if !w.super {
 		if _, err := c.Exec(ctx, grantStatement(name, w.user, w.version)); err != nil {
-			return nil, p.failSQL("granting role "+name+" to the admin role", err)
+			return nil, failSQL("granting role "+name+" to the admin role", err)
 		}
 	}
 
@@ -359,41 +350,50 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 			if errors.As(err, &pe) && pe.Code == sqlstateObjectInUse {
 				return nil, &deps.PendingError{Message: fmt.Sprintf("template %s is in use by another session; retrying", s.Template)}
 			}
-			return nil, p.failSQL("creating database "+name, err)
+			return nil, failSQL("creating database "+name, err)
 		}
 	}
 
-	want, err := configHash(name, name, s)
+	want, err := configHash(name, name, s, true)
 	if err != nil {
 		return nil, deps.Errorf(v1.ReasonDependencyFailed, "class settings: %v", err)
 	}
 	if di.comment != cfgMark+want {
 		if err := sess.harden(ctx, name, name, s); err != nil {
-			return nil, p.failSQL("configuring database "+name, err)
+			return nil, failSQL("configuring database "+name, err)
 		}
 		if _, err := c.Exec(ctx, "COMMENT ON DATABASE "+ident(name)+" IS "+literal(cfgMark+want)); err != nil {
-			return nil, p.failSQL("recording configuration of "+name, err)
+			return nil, failSQL("recording configuration of "+name, err)
 		}
 	}
 
-	// A non-superuser cannot revoke PUBLIC's access to databases it does not
-	// own (REVOKE only warns): say so, but do not fail. Isolation between environments does not
-	// depend on it.
+	// PUBLIC's access to the instance's other databases is left alone (they
+	// may belong to other applications): say so, but do not fail. Isolation
+	// between environments does not depend on it. If the check itself fails
+	// the previous notice stays, plus a note that it could not be verified.
 	var open []string
-	if err := c.QueryRow(ctx, qPublicConnect, name).Scan(&open); err == nil && len(open) > 0 {
-		p.notices.Store(req.Env.UID, publicConnectNotice(open))
-	} else {
-		p.notices.Delete(req.Env.UID)
+	switch err := c.QueryRow(ctx, qPublicConnect, name).Scan(&open); {
+	case err != nil:
+		prev, _ := p.notices.Load(keyOf(req))
+		n, _ := prev.(string)
+		if !strings.Contains(n, unverifiedNotice) {
+			n = strings.TrimPrefix(n+"; "+unverifiedNotice, "; ")
+		}
+		p.notices.Store(keyOf(req), n)
+	case len(open) > 0:
+		p.notices.Store(keyOf(req), publicConnectNotice(open))
+	default:
+		p.notices.Delete(keyOf(req))
 	}
 	return a.bindingData(name, pw), nil
 }
 
 // deprovisionDirect removes the database, then the role, then the password
-// Secret. Each SQL step runs only against what carries this environment's mark.
+// Secret. The role is dropped only if its comment carries the mark; the database only if the environment's role owns it.
 func (p *Provider) deprovisionDirect(ctx context.Context, req deps.Request) error {
 	s := req.Class.Spec.Postgres
 	name, uid := Name(req.Env.UID), string(req.Env.UID)
-	defer p.notices.Delete(req.Env.UID)
+	defer p.notices.Delete(keyOf(req))
 	a, err := p.readAdmin(ctx, s.Connection)
 	if err != nil {
 		return err // without the admin connection the role and database cannot be dropped
@@ -408,34 +408,39 @@ func (p *Provider) deprovisionDirect(ctx context.Context, req deps.Request) erro
 		defer closeConn(c)
 		ri, err := queryRole(ctx, c, name)
 		if err != nil {
-			return p.failSQL("reading role "+name, err)
+			return failSQL("reading role "+name, err)
+		}
+		di, err := queryDB(ctx, c, name)
+		if err != nil {
+			return failSQL("reading database "+name, err)
 		}
 		if !ri.exists || ri.comment != roleMark+uid {
+			if di.exists {
+				// Not ours to drop, and the password Secret is the record that
+				// this environment once provisioned: keep it, and say what is left.
+				return deps.Errorf(v1.ReasonDependencyFailed, "database %s exists on the instance but this environment's role does not own it (the role is missing or not managed by this environment); it is left in place: drop it by hand, or set the orphan-on-delete annotation on the Environment to release it", name)
+			}
 			return nil // nothing of ours
 		}
 		w, err := queryWho(ctx, c)
 		if err != nil {
-			return p.failSQL("reading the admin role's privileges", err)
+			return failSQL("reading the admin role's privileges", err)
 		}
 		if !w.super {
 			if err := execAll(ctx, c, grantStatement(name, w.user, w.version)); err != nil {
-				return p.failSQL("granting role "+name+" to the admin role", err)
+				return failSQL("granting role "+name+" to the admin role", err)
 			}
-		}
-		di, err := queryDB(ctx, c, name)
-		if err != nil {
-			return p.failSQL("reading database "+name, err)
 		}
 		if di.exists && di.owner == name {
 			if err := execAll(ctx, c, dropStatements(name)...); err != nil {
-				return p.failSQL("dropping database "+name, err)
+				return failSQL("dropping database "+name, err)
 			}
 		}
 		if err := sess.dropOwned(ctx, name); err != nil {
-			return p.failSQL("dropping privileges of role "+name, err)
+			return failSQL("dropping privileges of role "+name, err)
 		}
 		if err := execAll(ctx, c, "DROP ROLE "+ident(name)); err != nil {
-			return p.failSQL("dropping role "+name, err)
+			return failSQL("dropping role "+name, err)
 		}
 		return nil
 	}(); err != nil {
@@ -447,6 +452,7 @@ func (p *Provider) deprovisionDirect(ctx context.Context, req deps.Request) erro
 func (p *Provider) existingDirect(ctx context.Context, req deps.Request) ([]string, error) {
 	s := req.Class.Spec.Postgres
 	name, uid := Name(req.Env.UID), string(req.Env.UID)
+	p.notices.Delete(keyOf(req)) // Existing lists what an orphaned environment leaves behind
 	var out []string
 	sec, err := p.ownedPassword(ctx, s.Connection.SecretNamespace, name, req.Env)
 	if err != nil {

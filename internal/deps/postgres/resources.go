@@ -198,7 +198,7 @@ func (p *Provider) session(ctx context.Context, s *v1.PostgresClassSpec) (*sessi
 		return nil, err
 	}
 	h := host(s.ClusterName, s.ClusterNamespace)
-	return &session{dial: p.dial(), ca: ca, dsn: func(db string) string {
+	return &session{dial: p.dial(), ca: ca, maint: "postgres", shared: []string{"postgres", "template1"}, dsn: func(db string) string {
 		q := url.Values{"sslmode": {"verify-full"}, "connect_timeout": {"10"}, "application_name": {"stackyard"},
 			"statement_timeout": {"60s"}, "lock_timeout": {"10s"}, "search_path": {adminSearchPath}}
 		return (&url.URL{Scheme: "postgres", User: url.UserPassword(user, pw), Host: net.JoinHostPort(h, strconv.Itoa(port)), Path: "/" + db, RawQuery: q.Encode()}).String()
@@ -353,6 +353,26 @@ func (p *Provider) deletePassword(ctx context.Context, ns, name string, env *v1.
 	}
 	if err := p.Client.Delete(ctx, sec); client.IgnoreNotFound(err) != nil {
 		return deps.Errorf(v1.ReasonDependencyFailed, "deleting password Secret: %v", err)
+	}
+	return nil
+}
+
+// markPasswordApplied records on the password Secret that the role has its password.
+func (p *Provider) markPasswordApplied(ctx context.Context, ns, name string, env *v1.Environment) error {
+	sec, err := p.ownedPassword(ctx, ns, name, env)
+	if err == nil && sec == nil {
+		err = deps.Errorf(v1.ReasonDependencyFailed, "password Secret %s/%s disappeared", ns, passwordSecretName(name))
+	}
+	if err != nil {
+		return err
+	}
+	orig := sec.DeepCopy()
+	if sec.Annotations == nil {
+		sec.Annotations = map[string]string{}
+	}
+	sec.Annotations[annPasswordApplied] = "true"
+	if err := p.Client.Patch(ctx, sec, client.MergeFrom(orig)); err != nil {
+		return deps.Errorf(v1.ReasonDependencyFailed, "marking password Secret %s/%s: %v", ns, sec.Name, err)
 	}
 	return nil
 }

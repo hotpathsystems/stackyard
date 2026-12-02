@@ -125,10 +125,15 @@ func ms(d time.Duration) (string, error) {
 // database, the databases every role can reach by default (postgres,
 // template1, and the template) are closed to PUBLIC, and the role gets the
 // class's timeouts as defaults (a timeout the class does not set is reset, so
-// editing the class converges). The role may override them with SET.
-func hardenStatements(db, role string, s *v1.PostgresClassSpec) ([]string, error) {
+// editing the class converges). The role may override them with SET. In
+// direct mode postgres and template1 are left alone: on a shared instance the
+// admin may own them, and revoking would cut off every other app's users.
+func hardenStatements(db, role string, s *v1.PostgresClassSpec, direct bool) ([]string, error) {
 	out := []string{"REVOKE ALL ON DATABASE " + ident(db) + " FROM PUBLIC"}
-	shared := []string{"postgres", "template1"}
+	var shared []string
+	if !direct {
+		shared = []string{"postgres", "template1"}
+	}
 	if s.Template != "" {
 		shared = append(shared, s.Template)
 	}
@@ -193,8 +198,8 @@ $stackyard$`, literal(ident(oldOwner)), ident(oldOwner), literal(db), ident(role
 
 // configHash identifies the post-create SQL for a class, so it runs again
 // only when the class changes.
-func configHash(db, role string, s *v1.PostgresClassSpec) (string, error) {
-	stmts, err := hardenStatements(db, role, s)
+func configHash(db, role string, s *v1.PostgresClassSpec, direct bool) (string, error) {
+	stmts, err := hardenStatements(db, role, s, direct)
 	if err != nil {
 		return "", err
 	}
@@ -213,13 +218,19 @@ func dropStatements(db string) []string {
 	}
 }
 
-func exists(ctx context.Context, c conn, query, name string) (bool, error) {
-	var one int
-	err := c.QueryRow(ctx, query, name).Scan(&one)
+// lookup runs a query by name and scans its row into dest; found is false when
+// there is no row.
+func lookup(ctx context.Context, c conn, query, name string, dest ...any) (found bool, err error) {
+	err = c.QueryRow(ctx, query, name).Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func exists(ctx context.Context, c conn, query, name string) (bool, error) {
+	var one int
+	return lookup(ctx, c, query, name, &one)
 }
 
 const (
@@ -246,21 +257,15 @@ func dropDatabase(ctx context.Context, c conn, db string) error {
 	return execAll(ctx, c, dropStatements(db)...)
 }
 
-// session opens superuser connections to one cluster.
+// session opens admin connections to one instance (superuser, or CREATEROLE and CREATEDB).
 type session struct {
 	dial       func(ctx context.Context, dsn string, ca []byte, serverName string) (conn, error)
 	dsn        func(db string) string
 	ca         []byte
 	serverName string   // certificate name to verify; the DSN host when empty
-	maint      string   // maintenance database; postgres when empty
-	shared     []string // databases the role may hold privileges in; postgres and template1 when empty
-}
-
-func (s *session) maintDB() string {
-	if s.maint != "" {
-		return s.maint
-	}
-	return "postgres"
+	maint      string   // maintenance database
+	shared     []string // databases the role may hold privileges in
+	direct     bool     // direct mode: no REVOKE on postgres or template1 (see hardenStatements)
 }
 
 func (s *session) open(ctx context.Context, db string) (conn, error) {
@@ -274,11 +279,7 @@ func (s *session) open(ctx context.Context, db string) (conn, error) {
 // dropOwned removes the role's privileges in the shared databases, which
 // DROP ROLE would otherwise refuse over. The role's own database is already gone.
 func (s *session) dropOwned(ctx context.Context, role string) error {
-	dbs := s.shared
-	if len(dbs) == 0 {
-		dbs = []string{"postgres", "template1"}
-	}
-	for _, db := range dbs {
+	for _, db := range s.shared {
 		if err := func() error {
 			c, err := s.open(ctx, db)
 			if err != nil {
@@ -298,7 +299,7 @@ func (s *session) dropOwned(ctx context.Context, role string) error {
 }
 
 func (s *session) dropRole(ctx context.Context, role string) error {
-	c, err := s.open(ctx, s.maintDB())
+	c, err := s.open(ctx, s.maint)
 	if err != nil {
 		return err
 	}
@@ -307,7 +308,7 @@ func (s *session) dropRole(ctx context.Context, role string) error {
 }
 
 func (s *session) dropDatabase(ctx context.Context, db string) error {
-	c, err := s.open(ctx, s.maintDB())
+	c, err := s.open(ctx, s.maint)
 	if err != nil {
 		return err
 	}
@@ -318,11 +319,11 @@ func (s *session) dropDatabase(ctx context.Context, db string) error {
 // harden applies hardenStatements, then the schema statements and (when the
 // database was copied from a template) the ownership hand-over in the new database.
 func (s *session) harden(ctx context.Context, db, role string, spec *v1.PostgresClassSpec) error {
-	stmts, err := hardenStatements(db, role, spec)
+	stmts, err := hardenStatements(db, role, spec, s.direct)
 	if err != nil {
 		return err
 	}
-	c, err := s.open(ctx, s.maintDB())
+	c, err := s.open(ctx, s.maint)
 	if err != nil {
 		return err
 	}

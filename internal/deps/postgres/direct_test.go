@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,10 +46,11 @@ type server struct {
 	dbOwner     string
 	dbComment   string
 
-	execs    []string
-	queries  []string
-	qargs    [][]any
-	failExec func(sql string) error
+	execs     []string
+	queries   []string
+	qargs     [][]any
+	failExec  func(sql string) error
+	failQuery func(sql string) error
 
 	dsns        []string
 	cas         [][]byte
@@ -140,6 +142,11 @@ func (c *sconn) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	defer s.mu.Unlock()
 	s.queries, s.qargs = append(s.queries, sql), append(s.qargs, args)
 	return row(func(dest ...any) error {
+		if s.failQuery != nil {
+			if err := s.failQuery(sql); err != nil {
+				return err
+			}
+		}
 		switch {
 		case strings.Contains(sql, "server_version_num"):
 			return assign(dest, "postgres", s.super, s.createRole, s.createDB, int64(s.version))
@@ -420,22 +427,6 @@ func TestDirectPasswordIsSetOnlyWhenNeeded(t *testing.T) {
 		t.Error("password Secret was not regenerated")
 	}
 
-	// A failed ALTER must not leave a Secret whose password the role never got.
-	if err := r.c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: passwordSecretName(Name("uid-1"))}}); err != nil {
-		t.Fatal(err)
-	}
-	r.s.failExec = func(sql string) error {
-		if strings.HasPrefix(sql, "ALTER ROLE") {
-			return errors.New("boom")
-		}
-		return nil
-	}
-	if _, err := r.provision(t, "uid-1", nil); err == nil {
-		t.Fatal("want the ALTER failure")
-	}
-	if _, ok := r.password(t, "uid-1"); ok {
-		t.Error("the Secret survived a failed ALTER ROLE: the next reconcile would never apply it")
-	}
 }
 
 func TestDirectRefusesPostgres14AndOlder(t *testing.T) {
@@ -783,17 +774,19 @@ func TestDirectDeprovisionNeverTouchesForeignObjects(t *testing.T) {
 		name      string
 		setup     func(*server)
 		forbidden []string
-		roleLives bool
-		dbLives   bool
+		wantErr   bool // a database of this name is left behind: teardown fails and keeps the password Secret
 	}{
-		{"role of another environment", func(s *server) { s.roleComment = "stackyard:other" }, []string{"DROP", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate", "GRANT"}, true, true},
-		{"role without comment", func(s *server) { s.roleComment = "" }, []string{"DROP", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate", "GRANT"}, true, true},
-		{"database owned by someone else", func(s *server) { s.dbOwner = "someone" }, []string{"DROP DATABASE", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate"}, false, true},
+		{"role of another environment", func(s *server) { s.roleComment = "stackyard:other" }, []string{"DROP", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate", "GRANT"}, true},
+		{"role without comment", func(s *server) { s.roleComment = "" }, []string{"DROP", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate", "GRANT"}, true},
+		{"role gone, database left", func(s *server) { s.roleExists = false }, []string{"DROP", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate", "GRANT"}, true},
+		{"role of another environment, no database", func(s *server) { s.roleComment, s.dbExists = "stackyard:other", false }, []string{"DROP", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate", "GRANT"}, false},
+		{"database owned by someone else", func(s *server) { s.dbOwner = "someone" }, []string{"DROP DATABASE", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, rq := provisionedDirect(t)
 			tc.setup(r.s)
-			_ = r.p.Deprovision(t.Context(), rq)
+			wasRole, wasDB := r.s.roleExists, r.s.dbExists
+			err := r.p.Deprovision(t.Context(), rq)
 			for _, e := range r.s.execs {
 				for _, f := range tc.forbidden {
 					if strings.HasPrefix(e, f) {
@@ -801,11 +794,24 @@ func TestDirectDeprovisionNeverTouchesForeignObjects(t *testing.T) {
 					}
 				}
 			}
-			if r.s.roleExists != tc.roleLives && tc.roleLives || r.s.dbExists != tc.dbLives {
-				t.Errorf("role exists %t, database exists %t", r.s.roleExists, r.s.dbExists)
+			_, secret := r.password(t, "uid-1")
+			if tc.wantErr {
+				if reason(err) != v1.ReasonDependencyFailed || !strings.Contains(err.Error(), Name("uid-1")) || !strings.Contains(err.Error(), "orphan") {
+					t.Errorf("err = %v, want DependencyFailed naming the database and the orphan-on-delete way out", err)
+				}
+				if !secret {
+					t.Error("the password Secret must stay while the database is left behind")
+				}
+				if r.s.roleExists != wasRole || r.s.dbExists != wasDB {
+					t.Error("teardown changed objects it does not own")
+				}
+				return
 			}
-			if _, ok := r.password(t, "uid-1"); ok {
-				t.Error("the password Secret is ours and must go")
+			if err != nil {
+				t.Errorf("err = %v", err)
+			}
+			if secret {
+				t.Error("nothing left behind: the password Secret is ours and must go")
 			}
 		})
 	}
@@ -880,5 +886,375 @@ func TestDirectEgressAndPreflight(t *testing.T) {
 	}
 	if err := r.p.Preflight(t.Context(), rq.Class); reason(err) != v1.ReasonDependencyFailed {
 		t.Errorf("Preflight without the Secret = %v", err)
+	}
+}
+
+// applied reports whether the password Secret carries the password-applied mark.
+func (r *drig) applied(t *testing.T, uid string) bool {
+	t.Helper()
+	var sec corev1.Secret
+	if err := r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: passwordSecretName(Name(types.UID(uid)))}, &sec); err != nil {
+		t.Fatal(err)
+	}
+	return sec.Annotations[annPasswordApplied] == "true"
+}
+
+func failOn(prefix string) func(string) error {
+	return func(sql string) error {
+		if strings.HasPrefix(sql, prefix) {
+			return errors.New("boom")
+		}
+		return nil
+	}
+}
+
+func (r *drig) dropPassword(t *testing.T, uid string) {
+	t.Helper()
+	if err := r.c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: passwordSecretName(Name(types.UID(uid)))}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The password Secret is marked only once the role has the password, and the
+// password is set whenever the mark is missing: a crash between creating the
+// Secret and setting the password, or a failed provision, never leaves a
+// binding whose password the role does not have.
+func TestDirectPasswordAppliedMark(t *testing.T) {
+	t.Run("marked after the role got it, then never set again", func(t *testing.T) {
+		r := newDirect(t, nil)
+		if _, err := r.provision(t, "uid-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		if !r.applied(t, "uid-1") {
+			t.Fatal("password Secret not marked as applied")
+		}
+		r.s.execs = nil
+		if _, err := r.provision(t, "uid-1", nil); err != nil || len(r.s.ran("ALTER ROLE")) != 0 {
+			t.Errorf("steady state: err %v, ALTER ROLE %q", err, r.s.ran("ALTER ROLE"))
+		}
+	})
+	t.Run("crash after the Secret was created: next provision sets the password", func(t *testing.T) {
+		r := newDirect(t, nil)
+		if _, err := r.provision(t, "uid-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		var sec corev1.Secret
+		key := types.NamespacedName{Namespace: adminNS, Name: passwordSecretName(Name("uid-1"))}
+		if err := r.c.Get(t.Context(), key, &sec); err != nil {
+			t.Fatal(err)
+		}
+		sec.Annotations = nil // the Secret exists, the role never got its password
+		if err := r.c.Update(t.Context(), &sec); err != nil {
+			t.Fatal(err)
+		}
+		r.s.execs = nil
+		b, err := r.provision(t, "uid-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alter := r.s.ran("ALTER ROLE")
+		if len(alter) != 1 || !strings.Contains(alter[0], "PASSWORD '") {
+			t.Fatalf("ALTER ROLE = %q, want one setting the password", alter)
+		}
+		if !verifierMatches(t, verifierIn(t, alter[0]), string(sec.Data["password"])) || string(b["password"]) != string(sec.Data["password"]) {
+			t.Error("the role's password is not the one in the Secret and the binding")
+		}
+		if !r.applied(t, "uid-1") {
+			t.Error("not marked after setting the password")
+		}
+	})
+	t.Run("failure after the password was set: same password, no second ALTER", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, failing string
+			rotate        bool // the role exists already, so the password goes through ALTER ROLE
+		}{
+			{"create role, then CREATE DATABASE fails", "CREATE DATABASE", false},
+			{"create role, then the grant fails", `GRANT "`, false},
+			{"alter role, then the grant fails", `GRANT "`, true},
+			{"create role, then hardening fails", "REVOKE ALL ON DATABASE", false},
+			{"create role, then COMMENT ON DATABASE fails", "COMMENT ON DATABASE", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newDirect(t, nil)
+				if tc.rotate {
+					if _, err := r.provision(t, "uid-1", nil); err != nil {
+						t.Fatal(err)
+					}
+					r.dropPassword(t, "uid-1")
+				}
+				r.s.execs, r.s.failExec = nil, failOn(tc.failing)
+				if _, err := r.provision(t, "uid-1", nil); err == nil {
+					t.Fatal("want the failure")
+				}
+				pw, ok := r.password(t, "uid-1")
+				if !ok || !r.applied(t, "uid-1") {
+					t.Fatalf("Secret kept %t, marked %t: the role has this password, so both must hold", ok, ok && r.applied(t, "uid-1"))
+				}
+				r.s.execs, r.s.failExec = nil, nil
+				b, err := r.provision(t, "uid-1", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, a := range r.s.ran("ALTER ROLE") {
+					if strings.Contains(a, "PASSWORD") {
+						t.Errorf("password set again: %q", a)
+					}
+				}
+				if string(b["password"]) != pw {
+					t.Error("the binding's password changed")
+				}
+			})
+		}
+	})
+	t.Run("a failed ALTER keeps the Secret unmarked and is retried", func(t *testing.T) {
+		r := newDirect(t, nil)
+		if _, err := r.provision(t, "uid-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		r.dropPassword(t, "uid-1")
+		r.s.failExec = failOn("ALTER ROLE")
+		if _, err := r.provision(t, "uid-1", nil); err == nil {
+			t.Fatal("want the ALTER failure")
+		}
+		if _, ok := r.password(t, "uid-1"); !ok || r.applied(t, "uid-1") {
+			t.Fatal("the Secret must survive, unmarked")
+		}
+		r.s.failExec = nil
+		if _, err := r.provision(t, "uid-1", nil); err != nil || len(r.s.ran("ALTER ROLE")) == 0 || !r.applied(t, "uid-1") {
+			t.Errorf("retry: err %v, ALTER ROLE %q, marked %t", err, r.s.ran("ALTER ROLE"), r.applied(t, "uid-1"))
+		}
+	})
+}
+
+// The stored SCRAM verifier is the one of the password in the Secret and the
+// binding, on creation and on rotation.
+func TestDirectVerifierMatchesStoredPassword(t *testing.T) {
+	r := newDirect(t, nil)
+	b, err := r.provision(t, "uid-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := r.password(t, "uid-1")
+	create := verifierIn(t, r.s.ran("CREATE ROLE")[0])
+	if string(b["password"]) != pw || !verifierMatches(t, create, pw) {
+		t.Error("CREATE ROLE's verifier does not belong to the stored password")
+	}
+	r.dropPassword(t, "uid-1")
+	r.s.execs = nil
+	b, err = r.provision(t, "uid-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	npw, _ := r.password(t, "uid-1")
+	alter := verifierIn(t, r.s.ran("ALTER ROLE")[0])
+	if npw == pw || string(b["password"]) != npw || !verifierMatches(t, alter, npw) || verifierMatches(t, alter, pw) {
+		t.Error("ALTER ROLE's verifier does not belong to the rotated password (or still accepts the old one)")
+	}
+}
+
+// A new limit and a new password are one ALTER and one admission check; a
+// rotation alone never asks for admission.
+func TestDirectLimitDriftAndPasswordRotationTogether(t *testing.T) {
+	admissions := func(s *server) (n int) {
+		for _, q := range s.queries {
+			if strings.Contains(q, "max_connections") {
+				n++
+			}
+		}
+		return n
+	}
+	t.Run("both", func(t *testing.T) {
+		r := newDirect(t, nil)
+		if _, err := r.provision(t, "uid-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		r.dropPassword(t, "uid-1")
+		r.s.execs, r.s.queries = nil, nil
+		if _, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.ConnectionLimit = 5 }); err != nil {
+			t.Fatal(err)
+		}
+		alter := r.s.ran("ALTER ROLE")
+		if len(alter) != 1 || !strings.Contains(alter[0], "CONNECTION LIMIT 5") || !strings.Contains(alter[0], "PASSWORD '") {
+			t.Errorf("ALTER ROLE = %q, want exactly one with the limit and the password", alter)
+		}
+		if n := admissions(r.s); n != 1 {
+			t.Errorf("%d admission checks, want 1", n)
+		}
+	})
+	t.Run("password only, budget full", func(t *testing.T) {
+		r := newDirect(t, nil)
+		if _, err := r.provision(t, "uid-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		r.dropPassword(t, "uid-1")
+		r.s.execs, r.s.queries = nil, nil
+		r.s.used = 1000 // nothing more fits, but the role's limit is unchanged
+		if _, err := r.provision(t, "uid-1", nil); err != nil {
+			t.Fatalf("rotation must not need admission: %v", err)
+		}
+		if n := admissions(r.s); n != 0 {
+			t.Errorf("%d admission checks, want 0", n)
+		}
+		if got := r.s.ran("ALTER ROLE"); len(got) != 1 || !strings.Contains(got[0], "PASSWORD '") {
+			t.Errorf("ALTER ROLE = %q", got)
+		}
+	})
+}
+
+// Direct mode never revokes on postgres or template1: on a shared instance the
+// admin may own them, and revoking would cut off every other app's users.
+func TestDirectDoesNotRevokeOnSharedDatabases(t *testing.T) {
+	r := newDirect(t, nil)
+	if _, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.Template = "seed" }); err != nil {
+		t.Fatal(err)
+	}
+	name := Name("uid-1")
+	var revokes []string
+	for _, e := range r.s.execs {
+		if strings.HasPrefix(e, "REVOKE CONNECT") {
+			revokes = append(revokes, e)
+		}
+	}
+	if want := []string{`REVOKE CONNECT, TEMPORARY ON DATABASE "seed" FROM PUBLIC`}; !slices.Equal(revokes, want) {
+		t.Errorf("REVOKE CONNECT statements = %q, want only the template's", revokes)
+	}
+	if got := r.s.ran(`REVOKE ALL ON DATABASE "` + name + `"`); len(got) != 1 {
+		t.Errorf("the environment's own database must still be revoked: %q", got)
+	}
+	// The notice looks at TEMPORARY as well as CONNECT.
+	if !strings.Contains(qPublicConnect, "has_database_privilege($1, oid, 'CONNECT') OR pg_catalog.has_database_privilege($1, oid, 'TEMPORARY')") {
+		t.Errorf("qPublicConnect = %s", qPublicConnect)
+	}
+}
+
+func TestDirectNoticeIsPerDependency(t *testing.T) {
+	r := newDirect(t, nil)
+	r.s.connectable = []string{"other_app"}
+	a, b := dreq("uid-1", nil), dreq("uid-1", nil)
+	a.Dep.Name, b.Dep.Name = "primary", "reports"
+	if _, err := r.p.Provision(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	r.s.connectable = nil
+	if _, err := r.p.Provision(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.p.Notice(a); !strings.Contains(n, "other_app") {
+		t.Errorf("notice of the first dependency = %q (clobbered by the second)", n)
+	}
+	if n := r.p.Notice(b); n != "" {
+		t.Errorf("notice of the second dependency = %q, want none", n)
+	}
+}
+
+func TestDirectNoticeWhenThePublicCheckFails(t *testing.T) {
+	failCheck := func(sql string) error {
+		if strings.Contains(sql, "has_database_privilege") {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	r := newDirect(t, nil)
+	r.s.connectable = []string{"other_app"}
+	rq := dreq("uid-1", nil)
+	if _, err := r.p.Provision(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	r.s.failQuery = failCheck
+	for range 2 { // twice: the message is not appended again
+		if _, err := r.p.Provision(t.Context(), rq); err != nil {
+			t.Fatalf("a failed check must not fail the provision: %v", err)
+		}
+	}
+	n := r.p.Notice(rq)
+	if !strings.Contains(n, "other_app") || strings.Count(n, "could not verify PUBLIC access") != 1 {
+		t.Errorf("notice = %q, want the previous notice kept plus one \"could not verify PUBLIC access\"", n)
+	}
+
+	fresh := newDirect(t, nil)
+	fresh.s.failQuery = failCheck
+	if _, err := fresh.p.Provision(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	if n := fresh.p.Notice(rq); !strings.Contains(n, "could not verify PUBLIC access") {
+		t.Errorf("notice = %q", n)
+	}
+}
+
+func TestDirectNoticeSurvivesAFailedProvisionAndGoesOnOrphan(t *testing.T) {
+	r := newDirect(t, nil)
+	r.s.connectable = []string{"other_app"}
+	rq := dreq("uid-1", nil)
+	if _, err := r.p.Provision(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	// A later reconcile that fails keeps the last known notice: the controller
+	// shows it only next to a ready dependency, and the instance did not change.
+	r.s.failExec = failOn(`GRANT "`)
+	if _, err := r.p.Provision(t.Context(), rq); err == nil {
+		t.Fatal("want the failure")
+	}
+	if n := r.p.Notice(rq); !strings.Contains(n, "other_app") {
+		t.Errorf("notice = %q, want it kept", n)
+	}
+	// Orphan-on-delete lists what exists (Existing) and never calls Deprovision.
+	if _, err := r.p.Existing(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.p.Notice(rq); n != "" {
+		t.Errorf("notice %q outlived an orphaned environment", n)
+	}
+}
+
+// Every step of teardown that fails is retryable and keeps the password Secret
+// (the only record of the role's password until the role is gone).
+func TestDirectDeprovisionFailureBranches(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*server)
+	}{
+		{"reading the role", func(s *server) {
+			s.failQuery = func(sql string) error {
+				if strings.Contains(sql, "rolconnlimit") {
+					return errors.New("boom")
+				}
+				return nil
+			}
+		}},
+		{"granting the role to the admin", func(s *server) { s.failExec = failOn(`GRANT "`) }},
+		{"DROP OWNED", func(s *server) { s.failExec = failOn("DROP OWNED") }},
+		{"DROP ROLE", func(s *server) { s.failExec = failOn("DROP ROLE") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, rq := provisionedDirect(t)
+			tc.setup(r.s)
+			err := r.p.Deprovision(t.Context(), rq)
+			if reason(err) != v1.ReasonDependencyFailed || errors.Is(err, deps.ErrPending) {
+				t.Fatalf("err = %v, want a retryable DependencyFailed", err)
+			}
+			if _, ok := r.password(t, "uid-1"); !ok {
+				t.Error("password Secret deleted although teardown failed")
+			}
+		})
+	}
+}
+
+// A non-superuser admin is made a member of the role before anything is
+// dropped (from PostgreSQL 16 it only has ADMIN); a superuser needs no grant.
+func TestDirectDeprovisionGrantPrecedesDrops(t *testing.T) {
+	r, rq := provisionedDirect(t)
+	if err := r.p.Deprovision(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	grant := slices.IndexFunc(r.s.execs, func(e string) bool { return strings.HasPrefix(e, `GRANT "`) })
+	first := slices.IndexFunc(r.s.execs, func(e string) bool { return strings.HasPrefix(e, "DROP") || strings.HasPrefix(e, "ALTER DATABASE") })
+	if grant < 0 || first < 0 || grant > first {
+		t.Errorf("GRANT at %d, first drop at %d in:\n%s", grant, first, strings.Join(r.s.execs, "\n"))
+	}
+
+	su, rq := provisionedDirect(t)
+	su.s.super = true
+	if err := su.p.Deprovision(t.Context(), rq); err != nil || len(su.s.ran(`GRANT "`)) != 0 {
+		t.Errorf("superuser: err %v, GRANT %q", err, su.s.ran(`GRANT "`))
 	}
 }

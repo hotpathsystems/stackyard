@@ -5,13 +5,13 @@
 # NOT part of the Helm chart: the manager has no Secret access of its own.
 #
 # - The admin connection Secret (class.spec.postgres.connection.secretName):
-#   keys host, port, username, password, ca.crt and optionally database,
-#   tlsServerName, sslmode. The admin role must be a superuser, or have
+#   required: host, username, password, ca.crt; optional: port (default 5432),
+#   database (default postgres), tlsServerName, sslmode. The admin role must be a superuser, or have
 #   CREATEROLE and CREATEDB (the usual Cloud SQL "postgres" user does).
 # - The generated role password Secrets (sy-<12 hex>-password) are created in
 #   the same namespace as the admin Secret. Their names depend on the
 #   Environment, so they cannot be listed in resourceNames: the manager needs
-#   get, create and delete on every Secret in the namespace (writes are narrowed
+#   get, create, patch and delete on every Secret in the namespace (writes are narrowed
 #   to that name pattern by the ValidatingAdmissionPolicy in config/policy).
 #   Keep the admin Secret in a namespace of its own, with nothing else in it.
 #
@@ -29,7 +29,7 @@ rules:
     verbs: [get]
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [get, create, delete]
+    verbs: [get, create, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

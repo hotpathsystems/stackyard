@@ -1,6 +1,7 @@
 // Package postgres provisions a logical database per Environment on a shared
-// CloudNativePG cluster. CNPG objects are handled as unstructured so the CNPG
-// Go module (and its dependency tree) is not imported.
+// CloudNativePG cluster or, in direct mode (direct.go), on any PostgreSQL
+// reached with an admin connection Secret. CNPG objects are handled as
+// unstructured so the CNPG Go module (and its dependency tree) is not imported.
 //
 // Most settings go through CNPG's own Database and DatabaseRole CRs; direct
 // SQL (over the cluster's superuser Secret) is used only for what they cannot
@@ -53,6 +54,8 @@ const (
 
 	labelEnvUID   = "stackyard.dev/environment-uid"
 	annConfigured = "stackyard.dev/configured"
+	// annPasswordApplied marks a direct-mode password Secret whose password the role has.
+	annPasswordApplied = "stackyard.dev/password-applied"
 )
 
 var (
@@ -77,7 +80,7 @@ type Provider struct {
 	Dial func(ctx context.Context, dsn string, caPEM []byte, serverName string) (conn, error)
 
 	locks   sync.Map // string -> *sync.Mutex
-	notices sync.Map // types.UID -> string: a direct-mode warning to show with the ready dependency
+	notices sync.Map // noticeKey -> string: a direct-mode warning to show with the ready dependency
 }
 
 var _ deps.Provider = (*Provider)(nil)
@@ -196,7 +199,7 @@ func BindingData(s *v1.PostgresClassSpec, name, password string, ca []byte) map[
 func (p *Provider) Egress(class v1.DependencyClass) []networkingv1.NetworkPolicyEgressRule {
 	s := class.Spec.Postgres
 	if s.Connection != nil {
-		return egressDirect(class)
+		return deps.EgressRules(s.Egress)
 	}
 	ns := &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": s.ClusterNamespace}}
 	peers := []networkingv1.NetworkPolicyPeer{{
@@ -224,8 +227,9 @@ func get(ctx context.Context, c client.Reader, gvk schema.GroupVersionKind, key 
 // Preflight checks the CNPG CRDs are installed and established, and the
 // Cluster exists, is ready and allows superuser access (the SQL steps need it).
 func (p *Provider) Preflight(ctx context.Context, class v1.DependencyClass) error {
-	if class.Spec.Postgres.Connection != nil {
-		return p.preflightDirect(ctx, class)
+	if c := class.Spec.Postgres.Connection; c != nil {
+		_, err := p.readAdmin(ctx, c)
+		return err
 	}
 	for _, name := range crds {
 		crd, err := get(ctx, p.Client, schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}, types.NamespacedName{Name: name})
@@ -323,7 +327,7 @@ func (p *Provider) Provision(ctx context.Context, req deps.Request) (map[string]
 	if ok, msg := applied(db); !ok {
 		return nil, p.waiting(db, "Database "+name, msg)
 	}
-	want, err := configHash(name, name, s)
+	want, err := configHash(name, name, s, false)
 	if err != nil {
 		return nil, deps.Errorf(v1.ReasonDependencyFailed, "class settings: %v", err)
 	}
@@ -380,9 +384,10 @@ func (p *Provider) waiting(u *unstructured.Unstructured, what, msg string) error
 	return &deps.PendingError{Message: what + ": " + msg}
 }
 
-// password returns the role's password, generating the Secret on first use
-// (created reports that it did).
-func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Environment) (pw string, created bool, err error) {
+// password returns the role's password, generating the Secret on first use.
+// applied reports that the Secret carries the direct-mode mark: the role has
+// this password (a Secret made now is never marked).
+func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Environment) (pw string, applied bool, err error) {
 	key := types.NamespacedName{Namespace: ns, Name: passwordSecretName(name)}
 	var s corev1.Secret
 	err = p.Reader.Get(ctx, key, &s)
@@ -397,7 +402,6 @@ func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Enviro
 			Data:       map[string][]byte{"username": []byte(name), "password": []byte(hex.EncodeToString(b))},
 		}
 		err = p.Client.Create(ctx, &s)
-		created = err == nil
 		if apierrors.IsAlreadyExists(err) { // another reconcile won the race: use its password
 			err = p.Reader.Get(ctx, key, &s)
 		}
@@ -408,7 +412,7 @@ func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Enviro
 	if s.Labels[labelEnvUID] != string(env.UID) || len(s.Data["password"]) == 0 {
 		return "", false, deps.Errorf(v1.ReasonDependencyFailed, "Secret %s exists but is not this environment's role password", key)
 	}
-	return string(s.Data["password"]), created, nil
+	return string(s.Data["password"]), s.Annotations[annPasswordApplied] == "true", nil
 }
 
 func newObj(gvk schema.GroupVersionKind, ns, name string, env *v1.Environment, spec map[string]any) *unstructured.Unstructured {

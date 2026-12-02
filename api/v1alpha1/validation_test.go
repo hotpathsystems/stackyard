@@ -161,6 +161,7 @@ func TestPostgresDirectClass(t *testing.T) {
 		{"only clusterName", pg(func(s *v1.PostgresClassSpec) { s.ClusterName = "c" }), "set together"},
 		{"only clusterNamespace", pg(func(s *v1.PostgresClassSpec) { s.ClusterNamespace = "n" }), "set together"},
 		{"direct without egress", pg(func(s *v1.PostgresClassSpec) { s.Connection = conn }), "egress"},
+		{"cnpg with egress", pg(func(s *v1.PostgresClassSpec) { s.ClusterName, s.ClusterNamespace, s.Egress = "c", "n", eg }), "egress is only valid with connection"},
 		{"direct with pooler", pg(func(s *v1.PostgresClassSpec) { s.Connection, s.Egress, s.PoolerServiceName = conn, eg, "p" }), "poolerServiceName"},
 		{"direct empty secretName", pg(func(s *v1.PostgresClassSpec) {
 			s.Connection, s.Egress = &v1.PostgresConnection{SecretNamespace: "n"}, eg

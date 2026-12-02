@@ -287,8 +287,8 @@ spec:
                   connection:
                     description: |-
                       Connection selects direct mode: the Secret holds an admin connection
-                      (keys host, port, username, password, ca.crt; optional database,
-                      tlsServerName, sslmode).
+                      (required: host, username, password, ca.crt; optional: port (default
+                      5432), database (default postgres), tlsServerName, sslmode).
                     properties:
                       secretName:
                         minLength: 1
@@ -373,9 +373,10 @@ spec:
                   reserveConnections:
                     description: |-
                       ReserveConnections is admission headroom on the cluster, on top of
-                      PostgreSQL's superuser_reserved_connections. It must cover everything that
-                      connects outside stackyard's roles: the operator, replication, poolers and
-                      monitoring. Defaults to 10.
+                      PostgreSQL's superuser_reserved_connections and reserved_connections on
+                      PostgreSQL 16+. It must cover everything that connects outside
+                      stackyard's roles: the operator, replication, poolers and monitoring.
+                      Defaults to 10.
                     format: int32
                     minimum: 0
                     type: integer
@@ -400,6 +401,8 @@ spec:
                     > 0)'
                 - message: connection does not support poolerServiceName
                   rule: '!has(self.connection) || !has(self.poolerServiceName)'
+                - message: egress is only valid with connection
+                  rule: has(self.connection) || !has(self.egress)
               type:
                 description: DependencyType is the kind of a dependency or the class
                   that satisfies it.
@@ -936,8 +939,8 @@ spec:
                             connection:
                               description: |-
                                 Connection selects direct mode: the Secret holds an admin connection
-                                (keys host, port, username, password, ca.crt; optional database,
-                                tlsServerName, sslmode).
+                                (required: host, username, password, ca.crt; optional: port (default
+                                5432), database (default postgres), tlsServerName, sslmode).
                               properties:
                                 secretName:
                                   minLength: 1
@@ -1027,9 +1030,10 @@ spec:
                             reserveConnections:
                               description: |-
                                 ReserveConnections is admission headroom on the cluster, on top of
-                                PostgreSQL's superuser_reserved_connections. It must cover everything that
-                                connects outside stackyard's roles: the operator, replication, poolers and
-                                monitoring. Defaults to 10.
+                                PostgreSQL's superuser_reserved_connections and reserved_connections on
+                                PostgreSQL 16+. It must cover everything that connects outside
+                                stackyard's roles: the operator, replication, poolers and monitoring.
+                                Defaults to 10.
                               format: int32
                               minimum: 0
                               type: integer
@@ -1057,6 +1061,8 @@ spec:
                               > 0)'
                           - message: connection does not support poolerServiceName
                             rule: '!has(self.connection) || !has(self.poolerServiceName)'
+                          - message: egress is only valid with connection
+                            rule: has(self.connection) || !has(self.egress)
                         type:
                           description: DependencyType is the kind of a dependency
                             or the class that satisfies it.

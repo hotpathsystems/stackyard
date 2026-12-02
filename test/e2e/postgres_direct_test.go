@@ -56,12 +56,7 @@ func kubeconfig() string {
 	return "../../bin/e2e.kubeconfig"
 }
 
-// directPSQL runs sql as the instance's bootstrap superuser (local socket) and returns its output.
-func directPSQL(t *testing.T, sql string) string {
-	t.Helper()
-	return directPSQLIn(t, "postgres", sql)
-}
-
+// directPSQLIn runs sql in db as the instance's bootstrap superuser (local socket) and returns its output.
 func directPSQLIn(t *testing.T, db, sql string) string {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "kubectl", "--kubeconfig", kubeconfig(), "-n", sqlNS, "exec", sqlName, "--",
@@ -150,7 +145,7 @@ func startInstance(t *testing.T) (podIP, clusterIP string, caPEM []byte) {
 		t.Fatal(err)
 	}
 	// The init script ran before the Pod was Ready: the admin role is not a superuser.
-	if got := directPSQL(t, "select rolsuper, rolcreaterole, rolcreatedb from pg_roles where rolname = '"+adminLogin+"'"); got != "f|t|t" {
+	if got := directPSQLIn(t, "postgres", "select rolsuper, rolcreaterole, rolcreatedb from pg_roles where rolname = '"+adminLogin+"'"); got != "f|t|t" {
 		t.Fatalf("admin role attributes = %q, want f|t|t", got)
 	}
 	return pod.Status.PodIP, svc.Spec.ClusterIP, ca
@@ -295,18 +290,18 @@ func TestPostgresDirect(t *testing.T) {
 			t.Fatalf("both environments got database %s", dbA)
 		}
 		for _, db := range []string{dbA, dbB} {
-			if got := directPSQL(t, "select count(*) from pg_database where datname = '"+db+"'"); got != "1" {
+			if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+db+"'"); got != "1" {
 				t.Errorf("database %s count = %s, want 1", db, got)
 			}
 		}
-		if got := directPSQL(t, "select count(*) from pg_database where datname like 'sy\\_%'"); got != "2" {
+		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname like 'sy\\_%'"); got != "2" {
 			t.Errorf("%s sy_ databases, want 2 (one per environment, shared by its two dependencies)", got)
 		}
 		dc := cond(a, "DependenciesReady")
 		if dc == nil || dc.Status != metav1.ConditionTrue {
 			t.Fatalf("DependenciesReady = %+v", dc)
 		}
-		// The admin role does not own the postgres database, so it cannot close it to PUBLIC: the message says so.
+		// Direct mode leaves PUBLIC on postgres alone by design: the message says so.
 		if !strings.Contains(dc.Message, "PUBLIC can still CONNECT") {
 			t.Errorf("DependenciesReady message lacks the PUBLIC notice: %q", dc.Message)
 		}
@@ -320,7 +315,7 @@ func TestPostgresDirect(t *testing.T) {
 		if bind["dbname"] != dbA || bind["username"] != dbA || bind["host"] != sqlName+"."+sqlNS+".svc" || !strings.Contains(bind["uri"], "sslmode=verify-full") || bind["ca.crt"] != string(ca) {
 			t.Errorf("binding = dbname %q username %q host %q uri %q", bind["dbname"], bind["username"], bind["host"], bind["uri"])
 		}
-		if got := directPSQL(t, "select rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolconnlimit, shobj_description(oid, 'pg_authid') from pg_roles where rolname = '"+dbA+"'"); got != "f|f|f|f|f|10|stackyard:"+string(a.UID) {
+		if got := directPSQLIn(t, "postgres", "select rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolconnlimit, shobj_description(oid, 'pg_authid') from pg_roles where rolname = '"+dbA+"'"); got != "f|f|f|f|f|10|stackyard:"+string(a.UID) {
 			t.Errorf("role = %q", got)
 		}
 	})
@@ -394,7 +389,7 @@ echo ISOLATED`
 		})
 		// Give the manager time to (wrongly) tear the shared database down, then look.
 		time.Sleep(15 * time.Second)
-		if got := directPSQL(t, "select count(*) from pg_database where datname = '"+dbB+"'"); got != "1" {
+		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+dbB+"'"); got != "1" {
 			t.Errorf("database %s count = %s after removing the second dependency, want 1", dbB, got)
 		}
 		ok, out = runPsql(t, psqlPod(nsB, "psql-b-after", "postgres-binding", `psql -X -tA "$DATABASE_URI" -c 'select id from keep'`))
@@ -416,7 +411,7 @@ echo ISOLATED`
 			t.Fatal(err)
 		}
 		eventually(t, 3*time.Minute, "the held session to appear", func(context.Context) (bool, error) {
-			return directPSQL(t, "select count(*) from pg_stat_activity where datname = '"+dbA+"'") != "0", nil
+			return directPSQLIn(t, "postgres", "select count(*) from pg_stat_activity where datname = '"+dbA+"'") != "0", nil
 		})
 		if err := c.Delete(ctx, &v1.Environment{ObjectMeta: metav1.ObjectMeta{Name: "dir-a", Namespace: teamNS}}); err != nil {
 			t.Fatal(err)
@@ -425,16 +420,16 @@ echo ISOLATED`
 			err := c.Get(ctx, types.NamespacedName{Namespace: teamNS, Name: "dir-a"}, &v1.Environment{})
 			return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 		})
-		if got := directPSQL(t, "select count(*) from pg_database where datname = '"+dbA+"'"); got != "0" {
+		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+dbA+"'"); got != "0" {
 			t.Errorf("database %s still exists", dbA)
 		}
-		if got := directPSQL(t, "select count(*) from pg_roles where rolname = '"+dbA+"'"); got != "0" {
+		if got := directPSQLIn(t, "postgres", "select count(*) from pg_roles where rolname = '"+dbA+"'"); got != "0" {
 			t.Errorf("role %s still exists", dbA)
 		}
 		if left := passwordSecrets(t, a.UID); len(left) != 0 {
 			t.Errorf("password Secrets left: %v", left)
 		}
-		if got := directPSQL(t, "select count(*) from pg_database where datname = '"+dbB+"'"); got != "1" {
+		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+dbB+"'"); got != "1" {
 			t.Errorf("dir-b's database count = %s, want 1", got)
 		}
 	})
@@ -447,7 +442,7 @@ echo ISOLATED`
 		if b == nil {
 			t.Skip("EnvironmentsReady did not complete")
 		}
-		directPSQL(t, "create database "+tplDB+" owner "+adminLogin+" is_template true")
+		directPSQLIn(t, "postgres", "create database "+tplDB+" owner "+adminLogin+" is_template true")
 		tpl := directClass(classTpl, adminFull, podIP+"/32", clusterIP+"/32")
 		tpl.Spec.Postgres.Template = tplDB
 		if err := c.Create(ctx, tpl); err != nil {
@@ -465,7 +460,7 @@ echo ISOLATED`
 		h := waitEnv(t, "dir-h", 5*time.Minute, "dir-h Ready", ready)
 		db := postgres.Name(h.UID)
 		hardened := func() string {
-			return directPSQL(t, "select shobj_description(oid, 'pg_database') from pg_database where datname = '"+db+"'")
+			return directPSQLIn(t, "postgres", "select shobj_description(oid, 'pg_database') from pg_database where datname = '"+db+"'")
 		}
 		before := hardened()
 
@@ -509,10 +504,10 @@ SQL`))
 		if err := resetTeamNS(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if got := directPSQL(t, `select count(*) from pg_database where datname like 'sy\_%'`); got != "0" {
+		if got := directPSQLIn(t, "postgres", `select count(*) from pg_database where datname like 'sy\_%'`); got != "0" {
 			t.Errorf("%s sy_ databases left", got)
 		}
-		if got := directPSQL(t, `select count(*) from pg_roles where rolname like 'sy\_%'`); got != "0" {
+		if got := directPSQLIn(t, "postgres", `select count(*) from pg_roles where rolname like 'sy\_%'`); got != "0" {
 			t.Errorf("%s sy_ roles left", got)
 		}
 		var secrets corev1.SecretList

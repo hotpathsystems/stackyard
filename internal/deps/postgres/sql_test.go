@@ -2,9 +2,11 @@ package postgres
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +18,7 @@ import (
 )
 
 func TestHardenStatements(t *testing.T) {
-	got, err := hardenStatements("sy_ab", "sy_ab", spec())
+	got, err := hardenStatements("sy_ab", "sy_ab", spec(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,20 +37,36 @@ func TestHardenStatements(t *testing.T) {
 	// An unset timeout is reset, so editing the class converges.
 	s := spec()
 	s.LockTimeout = nil
-	if got, _ := hardenStatements("sy_ab", "sy_ab", s); got[4] != `ALTER ROLE "sy_ab" RESET lock_timeout` {
+	if got, _ := hardenStatements("sy_ab", "sy_ab", s, false); got[4] != `ALTER ROLE "sy_ab" RESET lock_timeout` {
 		t.Errorf("unset timeout must RESET, got %q", got[4])
 	}
 
 	// The template database is closed to PUBLIC too.
 	s = spec()
 	s.Template = "seed_shop"
-	got, _ = hardenStatements("sy_ab", "sy_ab", s)
+	got, _ = hardenStatements("sy_ab", "sy_ab", s, false)
 	if !slices.Contains(got, `REVOKE CONNECT, TEMPORARY ON DATABASE "seed_shop" FROM PUBLIC`) {
 		t.Errorf("template not revoked: %v", got)
 	}
 
+	// Direct mode leaves postgres and template1 alone (the admin may own them
+	// on a shared instance) and revokes only on the environment's database and the template.
+	got, _ = hardenStatements("sy_ab", "sy_ab", s, true)
+	for _, d := range []string{"postgres", "template1"} {
+		if slices.Contains(got, `REVOKE CONNECT, TEMPORARY ON DATABASE "`+d+`" FROM PUBLIC`) {
+			t.Errorf("direct mode revokes on %s: %v", d, got)
+		}
+	}
+	if !slices.Contains(got, `REVOKE ALL ON DATABASE "sy_ab" FROM PUBLIC`) || !slices.Contains(got, `REVOKE CONNECT, TEMPORARY ON DATABASE "seed_shop" FROM PUBLIC`) {
+		t.Errorf("direct mode must still revoke on the environment's database and the template: %v", got)
+	}
+	cnpgHash, _ := configHash("d", "r", s, false)
+	if directHash, _ := configHash("d", "r", s, true); directHash == cnpgHash {
+		t.Error("configHash must differ between the modes")
+	}
+
 	hash := func(s *v1.PostgresClassSpec) string {
-		x, err := configHash("d", "r", s)
+		x, err := configHash("d", "r", s, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +112,7 @@ func TestMsRoundsUpAndRejectsNonPositive(t *testing.T) {
 	}
 	s := spec()
 	s.StatementTimeout = &metav1.Duration{}
-	if _, err := hardenStatements("d", "r", s); err == nil {
+	if _, err := hardenStatements("d", "r", s, false); err == nil {
 		t.Error("a zero timeout must be refused, not rendered as 0 (off)")
 	}
 }
@@ -116,16 +134,10 @@ func TestScramVerifierMatchesRFC7677(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var iter int
-	var vs, vstored, vserver string
-	if _, err := fmt.Sscanf(strings.NewReplacer("$", " ", ":", " ").Replace(v), "SCRAM-SHA-256 %d %s %s %s", &iter, &vs, &vstored, &vserver); err != nil {
-		t.Fatalf("verifier %q: %v", v, err)
-	}
+	iter, vs, stored, server := parseVerifier(t, v)
 	if iter != 4096 || vs != saltB64 {
 		t.Fatalf("verifier %q: iterations %d salt %s", v, iter, vs)
 	}
-	stored, _ := base64.StdEncoding.DecodeString(vstored)
-	server, _ := base64.StdEncoding.DecodeString(vserver)
 	msg := clientBare + "," + serverRes + "," + finalNoPrf
 	mac := func(key []byte) []byte {
 		h := hmac.New(sha256.New, key)
@@ -162,4 +174,48 @@ func TestAdminSQLIsSchemaQualified(t *testing.T) {
 			}
 		}
 	}
+}
+
+// parseVerifier splits SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>.
+func parseVerifier(t *testing.T, v string) (iter int, salt string, stored, server []byte) {
+	t.Helper()
+	var st, sv string
+	if _, err := fmt.Sscanf(strings.NewReplacer("$", " ", ":", " ").Replace(v), "SCRAM-SHA-256 %d %s %s %s", &iter, &salt, &st, &sv); err != nil {
+		t.Fatalf("verifier %q: %v", v, err)
+	}
+	stored, _ = base64.StdEncoding.DecodeString(st)
+	server, _ = base64.StdEncoding.DecodeString(sv)
+	return iter, salt, stored, server
+}
+
+var verifierRE = regexp.MustCompile(`PASSWORD '(SCRAM-SHA-256\$[^']+)'`)
+
+// verifierIn returns the SCRAM verifier a CREATE ROLE or ALTER ROLE statement carries.
+func verifierIn(t *testing.T, stmt string) string {
+	t.Helper()
+	m := verifierRE.FindStringSubmatch(stmt)
+	if m == nil {
+		t.Fatalf("no SCRAM verifier in: %s", stmt)
+	}
+	return m[1]
+}
+
+// verifierMatches reports whether a server holding verifier accepts password:
+// StoredKey = H(ClientKey) and ServerKey, both derived from the salted password
+// (the derivation TestScramVerifierMatchesRFC7677 pins to RFC 7677).
+func verifierMatches(t *testing.T, verifier, password string) bool {
+	t.Helper()
+	iter, salt, stored, server := parseVerifier(t, verifier)
+	raw, _ := base64.StdEncoding.DecodeString(salt)
+	salted, err := pbkdf2.Key(sha256.New, password, raw, iter, sha256.Size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := func(msg string) []byte {
+		h := hmac.New(sha256.New, salted)
+		h.Write([]byte(msg))
+		return h.Sum(nil)
+	}
+	clientKey := sha256.Sum256(mac("Client Key"))
+	return string(clientKey[:]) == string(stored) && hmac.Equal(mac("Server Key"), server)
 }

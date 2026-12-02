@@ -22,6 +22,7 @@ type DependencyClassSpec struct {
 // +kubebuilder:validation:XValidation:rule="has(self.connection) || (has(self.clusterName) && has(self.clusterNamespace))",message="clusterName and clusterNamespace must be set together"
 // +kubebuilder:validation:XValidation:rule="!has(self.connection) || (has(self.egress) && size(self.egress) > 0)",message="connection requires a non-empty egress"
 // +kubebuilder:validation:XValidation:rule="!has(self.connection) || !has(self.poolerServiceName)",message="connection does not support poolerServiceName"
+// +kubebuilder:validation:XValidation:rule="has(self.connection) || !has(self.egress)",message="egress is only valid with connection"
 // PostgresClassSpec provisions a logical database per Environment, either on a
 // shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
 // Postgres reachable with an admin connection Secret (connection and egress:
@@ -35,8 +36,8 @@ type PostgresClassSpec struct {
 	// +optional
 	ClusterNamespace string `json:"clusterNamespace,omitempty"`
 	// Connection selects direct mode: the Secret holds an admin connection
-	// (keys host, port, username, password, ca.crt; optional database,
-	// tlsServerName, sslmode).
+	// (required: host, username, password, ca.crt; optional: port (default
+	// 5432), database (default postgres), tlsServerName, sslmode).
 	// +optional
 	Connection *PostgresConnection `json:"connection,omitempty"`
 	// Egress lists the destinations Environment pods may reach (direct mode):
@@ -68,9 +69,10 @@ type PostgresClassSpec struct {
 	// +optional
 	PoolerServiceName string `json:"poolerServiceName,omitempty"`
 	// ReserveConnections is admission headroom on the cluster, on top of
-	// PostgreSQL's superuser_reserved_connections. It must cover everything that
-	// connects outside stackyard's roles: the operator, replication, poolers and
-	// monitoring. Defaults to 10.
+	// PostgreSQL's superuser_reserved_connections and reserved_connections on
+	// PostgreSQL 16+. It must cover everything that connects outside
+	// stackyard's roles: the operator, replication, poolers and monitoring.
+	// Defaults to 10.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	ReserveConnections *int32 `json:"reserveConnections,omitempty"`
