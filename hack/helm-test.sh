@@ -53,9 +53,14 @@ if diff -u "$GOLDEN" <(printf '%s\n' "$default") >/dev/null; then echo "ok   gol
 fi
 
 out=$default
-check "default: 4 CRDs, each keep-annotated" test "$(grep -c '^kind: CustomResourceDefinition' <<<"$out")" = 4 -a "$(grep -c 'helm.sh/resource-policy: keep' <<<"$out")" = 4
+check "default: 5 CRDs, each keep-annotated" test "$(grep -c '^kind: CustomResourceDefinition' <<<"$out")" = 5 -a "$(grep -c 'helm.sh/resource-policy: keep' <<<"$out")" = 5
+check "default: ChartPolicy CRD" has 'name: chartpolicies.stackyard.dev' <<<"$out"
+check "default: ChartPolicy RBAC roles" test "$(grep -c -e 'name: stackyard-env-sa$' -e 'name: stackyard-env-rbac$' -e 'name: stackyard-env-rbac-writer$' <<<"$out")" = 3
+check "default: manager ChartPolicy role and binding" test "$(grep -c 'name: stackyard-manager-chartpolicy$' <<<"$out")" = 3
+check "default: manager bind is narrow in its base role" has 'stackyard-env-apply' <<<"$out"
+check "default: apply-scope VAP" has 'name: stackyard-apply-scope' <<<"$out"
 check "default: image tag v<appVersion>" has 'image: "ghcr.io/jacobbrewer1/stackyard:v0.1.0"' <<<"$out"
-check "default: both VAPs match the manager SA" test "$(grep -c "endsWith(':stackyard-manager')" <<<"$out")" = 2
+check "default: all three manager VAPs match the manager SA" test "$(grep -c "endsWith(':stackyard-manager')" <<<"$out")" = 3
 check "default: no token mount" lacks github-token-file <<<"$out"
 
 out=$(tpl --set image.tag=foo --set image.digest="$DIGEST")
@@ -70,6 +75,11 @@ check "crds.install=false drops CRDs" lacks CustomResourceDefinition <<<"$out"
 
 out=$(tpl --set policies.install=false)
 check "policies.install=false drops VAPs" lacks ValidatingAdmissionPolicy <<<"$out"
+# Without the admission policies the manager must not keep the unrestricted bind or ClusterRoleBinding
+# writes ChartPolicy needs: ChartPolicy is then inert (fail-safe), not unconfined.
+check "policies.install=false drops the manager's ChartPolicy role" lacks 'stackyard-manager-chartpolicy' <<<"$out"
+check "policies.install=false leaves no unrestricted bind" lacks "verbs: \[bind, delete\]" <<<"$out"
+check "default: the unrestricted bind is only in the ChartPolicy role" has "verbs: \[bind, delete\]" <<<"$default"
 
 out=$(helm template stackyard "$CHART" -n other-ns --kube-version "$KV" --set serviceAccount.name=mgr)
 check "SA name reaches the VAPs" has "endsWith(':mgr')" <<<"$out"

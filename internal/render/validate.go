@@ -3,16 +3,19 @@ package render
 import (
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // AllowedKinds is the explicit allowlist of "apiVersion/Kind". Everything
-// else, including every cluster-scoped kind, ServiceAccount, Role and
-// RoleBinding, is rejected. config/rbac/env-apply-clusterrole.yaml must grant
-// exactly these.
+// else, including every cluster-scoped kind, is rejected, except the RBAC kinds
+// of rbacKinds that a ChartPolicy allows. config/rbac/env-apply-clusterrole.yaml
+// must grant exactly these.
 var AllowedKinds = map[string]bool{
 	"apps/v1/Deployment":                     true,
 	"apps/v1/StatefulSet":                    true,
@@ -25,6 +28,24 @@ var AllowedKinds = map[string]bool{
 	"policy/v1/PodDisruptionBudget":          true,
 	"autoscaling/v2/HorizontalPodAutoscaler": true,
 }
+
+// rbacKinds are the kinds a ChartPolicy can allow, by "apiVersion/Kind".
+var rbacKinds = map[string]string{
+	"v1/ServiceAccount":                               "ServiceAccount",
+	"rbac.authorization.k8s.io/v1/Role":               "Role",
+	"rbac.authorization.k8s.io/v1/RoleBinding":        "RoleBinding",
+	"rbac.authorization.k8s.io/v1/ClusterRole":        "ClusterRole",
+	"rbac.authorization.k8s.io/v1/ClusterRoleBinding": "ClusterRoleBinding",
+}
+
+// reservedRoleBindings and reservedClusterSuffixes are the names the manager
+// uses for the apply identity's own grants; a chart may not take them over.
+var (
+	reservedRoleBindings    = []string{"stackyard-apply", "stackyard-sa", "stackyard-rbac", "stackyard-ceiling"}
+	reservedClusterSuffixes = []string{"ceiling", "rbac-writer"}
+)
+
+const aggregatePrefix = "rbac.authorization.k8s.io/aggregate-to-"
 
 // podSpecPath locates the PodSpec in the kinds that carry one.
 var podSpecPath = map[string][]string{
@@ -53,7 +74,8 @@ func (v Violation) String() string { return fmt.Sprintf("%s %q: %s", v.Kind, v.N
 
 // validate returns every guardrail violation in o and defaults an empty
 // metadata.namespace to ns.
-func validate(o *unstructured.Unstructured, ns string) []Violation {
+func validate(o *unstructured.Unstructured, in Input) []Violation {
+	ns := in.Namespace
 	gvk := o.GroupVersionKind()
 	key := gvk.Version + "/" + gvk.Kind
 	if gvk.Group != "" {
@@ -77,16 +99,28 @@ func validate(o *unstructured.Unstructured, ns string) []Violation {
 	if _, ok := o.GetAnnotations()["helm.sh/hook"]; ok {
 		add("helm-hook", "helm hooks are not allowed")
 	}
-	if !AllowedKinds[key] {
+	rbac, isRBAC := rbacKinds[key]
+	switch {
+	case isRBAC && !slices.Contains(in.AllowRBAC, rbac):
+		add("kind-not-allowed", "%s not allowed for System %s; ask your platform admin to add it to a ChartPolicy", rbac, in.System)
+		return v
+	case !isRBAC && !AllowedKinds[key]:
 		add("kind-not-allowed", "kind is not allowed (not on the allowlist, or cluster-scoped)")
 		return v
 	}
-	switch got := o.GetNamespace(); got {
-	case "":
-		o.SetNamespace(ns)
-	case ns:
-	default:
-		add("namespace", "metadata.namespace %q is not the environment namespace %q", got, ns)
+	if rbac == "ClusterRole" || rbac == "ClusterRoleBinding" {
+		o.SetNamespace("") // cluster-scoped; helm tolerates a stray namespace
+	} else {
+		switch got := o.GetNamespace(); got {
+		case "":
+			o.SetNamespace(ns)
+		case ns:
+		default:
+			add("namespace", "metadata.namespace %q is not the environment namespace %q", got, ns)
+		}
+	}
+	if isRBAC {
+		v = append(v, validateRBAC(o, key, rbac, ns)...)
 	}
 	switch key {
 	case "v1/Service":
@@ -178,6 +212,70 @@ func validatePodSpec(kind, name string, ps *corev1.PodSpec) []Violation {
 			}
 			if sc.Capabilities != nil && len(sc.Capabilities.Add) > 0 {
 				add("capabilities", "container %q adds capabilities %v", c.Name, sc.Capabilities.Add)
+			}
+		}
+	}
+	return v
+}
+
+// validateRBAC applies the ChartPolicy rules (docs/design/chart-policy.md) to
+// one RBAC object. How much a Role may grant is not checked here: the apply
+// identity's ceiling bounds it when it is applied.
+func validateRBAC(o *unstructured.Unstructured, key, kind, ns string) []Violation {
+	var v []Violation
+	add := func(rule, format string, a ...any) {
+		v = append(v, Violation{Rule: rule, Kind: key, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})
+	}
+	prefix := ns + "-"
+	switch kind {
+	case "ServiceAccount":
+		if o.GetName() == applyServiceAccount {
+			add("apply-service-account", "ServiceAccount may not be named %s", applyServiceAccount)
+		}
+	case "ClusterRole":
+		if !strings.HasPrefix(o.GetName(), prefix) {
+			add("cluster-prefix", "name must start with the environment's clusterPrefix %q", prefix)
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(o.Object, "aggregationRule"); found {
+			add("aggregation-rule", "aggregationRule is not allowed")
+		}
+		for k := range o.GetLabels() {
+			if strings.HasPrefix(k, aggregatePrefix) {
+				add("aggregate-label", "label %s is not allowed: it would add rules to a built-in role", k)
+			}
+		}
+	case "RoleBinding", "ClusterRoleBinding":
+		var rb rbacv1.RoleBinding // ClusterRoleBinding has the same roleRef and subjects
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(o.Object, &rb); err != nil {
+			add("rbac-invalid", "invalid %s: %v", kind, err)
+			return v
+		}
+		ref := rb.RoleRef
+		clusterRef := ref.Kind == "ClusterRole" && strings.HasPrefix(ref.Name, prefix)
+		switch {
+		case kind == "RoleBinding" && ref.Kind == "Role":
+		case clusterRef:
+		case kind == "RoleBinding":
+			add("role-ref", "roleRef must be a Role in the environment namespace or a ClusterRole named with the clusterPrefix %q", prefix)
+		default:
+			add("role-ref", "roleRef must be a ClusterRole named with the clusterPrefix %q", prefix)
+		}
+		if kind == "RoleBinding" && slices.Contains(reservedRoleBindings, o.GetName()) {
+			add("reserved-name", "RoleBinding name %q is reserved", o.GetName())
+		}
+		if kind == "ClusterRoleBinding" {
+			if !strings.HasPrefix(o.GetName(), prefix) {
+				add("cluster-prefix", "name must start with the environment's clusterPrefix %q", prefix)
+			}
+			for _, s := range reservedClusterSuffixes {
+				if o.GetName() == prefix+s {
+					add("reserved-name", "ClusterRoleBinding name %q is reserved", o.GetName())
+				}
+			}
+		}
+		for _, s := range rb.Subjects {
+			if s.Kind != "ServiceAccount" || s.Namespace != ns {
+				add("subject", "subject %s %q must be a ServiceAccount in the environment namespace %q", s.Kind, s.Name, ns)
 			}
 		}
 	}

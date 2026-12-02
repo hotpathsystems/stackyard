@@ -1,0 +1,60 @@
+# An app that lists and watches pods cluster-wide. Cluster-scoped objects are
+# named with the clusterPrefix stackyard injects; `default ""` makes the same
+# chart install unchanged outside stackyard. Needs a ChartPolicy that allows
+# ServiceAccount, ClusterRole and ClusterRoleBinding (examples/informer/policy.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: informer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
+subjects:
+  - kind: ServiceAccount
+    name: informer
+    namespace: {{ .Values.stackyard.namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: informer
+  labels: {app: informer}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: informer}
+  template:
+    metadata:
+      labels: {app: informer}
+    spec:
+      serviceAccountName: informer
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: informer
+          image: {{ .Values.stackyard.image | quote }}
+          args: ["pause"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}

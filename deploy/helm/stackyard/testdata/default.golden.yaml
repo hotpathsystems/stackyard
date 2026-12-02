@@ -12,6 +12,138 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: stackyard-0.1.0
 ---
+# Source: stackyard/templates/crds/stackyard.dev_chartpolicies.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: chartpolicies.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: ChartPolicy
+    listKind: ChartPolicyList
+    plural: chartpolicies
+    singular: chartpolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.selector.namespaces
+      name: Namespaces
+      type: string
+    - jsonPath: .spec.allowKinds
+      name: Kinds
+      type: string
+    - jsonPath: .spec.ceilingClusterRole
+      name: Ceiling
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ChartPolicy is an admin-owned grant of RBAC kinds to the charts
+          of some Systems.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ChartPolicySpec lets the charts of some Systems render RBAC
+              objects.
+            properties:
+              allowKinds:
+                description: AllowKinds are the kinds charts of the selected Systems
+                  may render.
+                items:
+                  description: |-
+                    ChartKind is a rendered kind a ChartPolicy can allow. The set is closed:
+                    CRDs, webhooks and other cluster-scoped kinds can never be allowed.
+                  enum:
+                  - ServiceAccount
+                  - Role
+                  - RoleBinding
+                  - ClusterRole
+                  - ClusterRoleBinding
+                  type: string
+                maxItems: 5
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+              ceilingClusterRole:
+                description: |-
+                  CeilingClusterRole is the most any environment of the selected Systems
+                  can grant: its apply identity holds exactly this role, so Kubernetes'
+                  RBAC escalation check refuses anything larger.
+                maxLength: 253
+                type: string
+                x-kubernetes-validations:
+                - message: must start with stackyard-ceiling-
+                  rule: self.startsWith('stackyard-ceiling-')
+              selector:
+                description: ChartPolicySelector picks Systems by namespace and, optionally,
+                  name.
+                properties:
+                  namespaces:
+                    description: Namespaces are the System namespaces the policy applies
+                      to.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  systems:
+                    description: Systems narrows the policy to Systems with these
+                      names in those namespaces.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - namespaces
+                type: object
+            required:
+            - allowKinds
+            - selector
+            type: object
+            x-kubernetes-validations:
+            - message: ceilingClusterRole is required when Role, RoleBinding, ClusterRole
+                or ClusterRoleBinding is allowed
+              rule: '!self.allowKinds.exists(k, k != ''ServiceAccount'') || has(self.ceilingClusterRole)'
+            - message: ceilingClusterRole must not be set when only ServiceAccount
+                is allowed
+              rule: '!has(self.ceilingClusterRole) || self.allowKinds.exists(k, k
+                != ''ServiceAccount'')'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+---
 # Source: stackyard/templates/crds/stackyard.dev_dependencyclasses.yaml
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -1021,6 +1153,64 @@ rules:
     resources: [horizontalpodautoscalers]
     verbs: [get, list, watch, create, update, patch, delete]
 ---
+# Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
+# Hand-written (not generated). Only bound when a ChartPolicy allows RBAC kinds
+# for an environment (see docs/design/chart-policy.md):
+#   stackyard-env-sa           RoleBinding stackyard-sa: ServiceAccounts (ServiceAccount allowed)
+#   stackyard-env-rbac         RoleBinding stackyard-rbac: Roles and RoleBindings (Role or RoleBinding allowed)
+#   stackyard-env-rbac-writer  ClusterRoleBinding <envns>-rbac-writer
+# The apply ServiceAccount can only grant what it holds (Kubernetes' escalation
+# check), which is the ChartPolicy ceiling plus stackyard-env-apply.
+# config/policy/rbac-vap.yaml confines the cluster-scoped writes to the
+# environment's own name prefix.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-sa
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, create, update, patch, delete]
+---
+# Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-rbac
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, create, update, patch, delete]
+---
+# Source: stackyard/templates/rbac/env-rbac-clusterroles.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-rbac-writer
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    verbs: [get, create, update, patch, delete]
+---
+# Source: stackyard/templates/rbac/manager-chartpolicy.yaml
+# Hand-written (not generated). The manager's ChartPolicy rights that are only
+# safe behind config/policy/rbac-vap.yaml, so the chart installs this role only
+# when policies.install is true. Without it ChartPolicy cannot work (the manager
+# cannot bind a ceiling or write grant bindings) and the manager keeps the v0.1
+# `bind` on stackyard-env-apply alone: fail-safe.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-manager-chartpolicy
+rules:
+  # Ceilings cannot be named in advance; the VAP restricts what may be bound.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [bind, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings]
+    verbs: [create, update, patch, delete]
+---
 # Source: stackyard/templates/rbac/manager-clusterrole.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -1110,6 +1300,21 @@ rules:
   - watch
 - apiGroups:
   - rbac.authorization.k8s.io
+  resources:
+  - clusterrolebindings
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - clusterroles
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
   resourceNames:
   - stackyard-env-apply
   resources:
@@ -1122,6 +1327,7 @@ rules:
   - rolebindings
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
@@ -1130,6 +1336,7 @@ rules:
 - apiGroups:
   - stackyard.dev
   resources:
+  - chartpolicies
   - dependencyclasses
   - systems
   verbs:
@@ -1202,6 +1409,26 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: stackyard-manager
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system
+---
+# Source: stackyard/templates/rbac/manager-chartpolicy.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stackyard-manager-chartpolicy
+  labels:
+    app.kubernetes.io/name: stackyard
+    app.kubernetes.io/instance: stackyard
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: stackyard-0.1.0
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: stackyard-manager-chartpolicy
 subjects:
   - kind: ServiceAccount
     name: stackyard-manager
@@ -1415,6 +1642,98 @@ spec:
       message: "the stackyard manager may only modify Secrets named sy-<12 hex>-password"
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
+# Confines the RBAC writes of ChartPolicy (docs/design/chart-policy.md). Hand-written.
+#
+# stackyard-manager-rbac: the manager holds `bind` on every ClusterRole (a
+# ceiling cannot be named in advance), so what it may bind is decided here: a
+# RoleBinding or ClusterRoleBinding it writes must point at a stackyard role
+# (never cluster-admin) and name exactly one subject, the stackyard-apply
+# ServiceAccount of the namespace the binding is for. Its ClusterRoleBindings
+# can only be <ns>-ceiling and <ns>-rbac-writer for an sy-* namespace and carry
+# the environment-uid label; it may only delete ClusterRoles of that shape.
+# (CEL cannot check that the namespace exists and is labelled: the apply
+# identity is the one that then holds the binding, and only in that namespace.)
+#
+# stackyard-apply-scope: an environment's apply ServiceAccount
+# (system:serviceaccount:sy-*:stackyard-apply) may only write ClusterRoles and
+# ClusterRoleBindings named with its own namespace prefix; a binding must point
+# at such a ClusterRole and name only ServiceAccounts of its own namespace. The
+# namespace is taken from the username, so one environment cannot touch another's.
+#
+# The manager is matched by ServiceAccount name in any namespace (the Helm copy
+# templates serviceAccount.name; hack/sync-chart.sh).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-manager-rbac
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings, clusterrolebindings, clusterroles]
+  matchConditions:
+    - name: manager-only
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':stackyard-manager')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: cluster
+      expression: "request.resource.resource != 'rolebindings'"
+    - name: owned
+      expression: "variables.target.metadata.name.startsWith('sy-') && has(variables.target.metadata.labels) && 'stackyard.dev/environment-uid' in variables.target.metadata.labels"
+    # The environment namespace a ClusterRoleBinding is for, from its name
+    # (<ns>-ceiling or <ns>-rbac-writer); "" for any other name.
+    - name: crbNS
+      expression: "variables.target.metadata.name.endsWith('-ceiling') ? variables.target.metadata.name.substring(0, size(variables.target.metadata.name) - 8) : (variables.target.metadata.name.endsWith('-rbac-writer') ? variables.target.metadata.name.substring(0, size(variables.target.metadata.name) - 12) : '')"
+  validations:
+    - expression: "request.resource.resource == 'clusterroles' || request.operation == 'DELETE' || (variables.target.roleRef.kind == 'ClusterRole' && (variables.target.roleRef.name in ['stackyard-env-apply', 'stackyard-env-sa', 'stackyard-env-rbac', 'stackyard-env-rbac-writer'] || variables.target.roleRef.name.startsWith('stackyard-ceiling-')))"
+      message: "the stackyard manager may only bind stackyard-env-apply, stackyard-env-sa, stackyard-env-rbac, stackyard-env-rbac-writer or a stackyard-ceiling-* ClusterRole"
+    # Whatever it binds, the only subject is the apply ServiceAccount of the namespace the binding is for.
+    - expression: "request.resource.resource == 'clusterroles' || request.operation == 'DELETE' || (has(variables.target.subjects) && size(variables.target.subjects) == 1 && variables.target.subjects[0].kind == 'ServiceAccount' && variables.target.subjects[0].name == 'stackyard-apply' && variables.target.subjects[0].namespace == (variables.cluster ? variables.crbNS : variables.target.metadata.namespace))"
+      message: "the stackyard manager may only bind the stackyard-apply ServiceAccount of the namespace the binding is for"
+    - expression: "request.resource.resource != 'clusterrolebindings' || request.operation == 'DELETE' || (variables.crbNS.startsWith('sy-') && variables.target.roleRef.kind == 'ClusterRole' && ((variables.target.metadata.name.endsWith('-ceiling') && variables.target.roleRef.name.startsWith('stackyard-ceiling-')) || (variables.target.metadata.name.endsWith('-rbac-writer') && variables.target.roleRef.name == 'stackyard-env-rbac-writer')))"
+      message: "the stackyard manager may only make ClusterRoleBindings <sy-namespace>-ceiling (to a stackyard-ceiling-* role) and <sy-namespace>-rbac-writer (to stackyard-env-rbac-writer)"
+    - expression: "!variables.cluster || variables.owned"
+      message: "the stackyard manager may only write cluster-scoped RBAC named sy-* and labelled stackyard.dev/environment-uid"
+    - expression: "request.operation != 'UPDATE' || !variables.cluster || (has(oldObject.metadata.labels) && 'stackyard.dev/environment-uid' in oldObject.metadata.labels)"
+      message: "the stackyard manager may only change cluster-scoped RBAC it already owns"
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-apply-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [clusterroles, clusterrolebindings]
+  matchConditions:
+    - name: apply-sa-only
+      expression: "request.userInfo.username.matches('^system:serviceaccount:sy-[^:]+:stackyard-apply$')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: ns
+      expression: "request.userInfo.username.split(':')[2]"
+  validations:
+    - expression: "variables.target.metadata.name.startsWith(variables.ns + '-')"
+      message: "an environment may only write cluster-scoped RBAC named <environment namespace>-*"
+    - expression: "request.resource.resource != 'clusterrolebindings' || (variables.target.roleRef.kind == 'ClusterRole' && variables.target.roleRef.name.startsWith(variables.ns + '-'))"
+      message: "an environment's ClusterRoleBinding must bind a ClusterRole named <environment namespace>-*"
+    - expression: "request.resource.resource != 'clusterrolebindings' || !has(variables.target.subjects) || variables.target.subjects.all(s, s.kind == 'ServiceAccount' && s.namespace == variables.ns)"
+      message: "an environment's ClusterRoleBinding may only name ServiceAccounts of its own namespace"
+    # Rules injected into built-in roles, or bootstrap-protected roles, are never an environment's to make.
+    - expression: "request.resource.resource != 'clusterroles' || request.operation == 'DELETE' || (!has(variables.target.aggregationRule) && (!has(variables.target.metadata.labels) || variables.target.metadata.labels.all(k, !k.startsWith('rbac.authorization.k8s.io/aggregate-to-') && !k.startsWith('kubernetes.io/bootstrapping'))))"
+      message: "an environment's ClusterRole may not have an aggregationRule, aggregate-to-* labels or kubernetes.io/bootstrapping labels"
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
@@ -1430,4 +1749,22 @@ metadata:
   name: stackyard-manager-secrets
 spec:
   policyName: stackyard-manager-secrets
+  validationActions: [Deny]
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-manager-rbac
+spec:
+  policyName: stackyard-manager-rbac
+  validationActions: [Deny]
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-apply-scope
+spec:
+  policyName: stackyard-apply-scope
   validationActions: [Deny]

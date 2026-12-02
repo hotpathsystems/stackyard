@@ -87,6 +87,21 @@ rules:
   - watch
 - apiGroups:
   - rbac.authorization.k8s.io
+  resources:
+  - clusterrolebindings
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - clusterroles
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
   resourceNames:
   - stackyard-env-apply
   resources:
@@ -99,6 +114,7 @@ rules:
   - rolebindings
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
@@ -107,6 +123,7 @@ rules:
 - apiGroups:
   - stackyard.dev
   resources:
+  - chartpolicies
   - dependencyclasses
   - systems
   verbs:

@@ -36,6 +36,7 @@ const (
 	ReasonClassTypeMismatch      = "ClassTypeMismatch"
 	ReasonRateLimited            = "RateLimited"
 	ReasonRenderRejected         = "RenderRejected"
+	ReasonPolicyConflict         = "PolicyConflict"
 	ReasonUntrustedNotSupported  = "UntrustedNotSupported"
 )
 

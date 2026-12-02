@@ -472,7 +472,7 @@ func TestManagerScopePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	denied := func(err error) bool { return err != nil && strings.Contains(err.Error(), "may only modify") }
+	denied := func(err error) bool { return err != nil && strings.Contains(err.Error(), "may only") }
 	// The policy binding activates asynchronously.
 	waitFor(t, "policy to deny a non-sy namespace", func() bool {
 		err := mgrC.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "not-stackyard-"}})

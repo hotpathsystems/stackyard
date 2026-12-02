@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	"github.com/Jacobbrewer1/stackyard/internal/apply"
 )
 
 const (
@@ -135,6 +136,13 @@ func dumpOnFailure(t *testing.T) {
 			for _, e := range evs.Items {
 				t.Logf("event %s/%s: %s %s: %s", n.Name, e.InvolvedObject.Name, e.Type, e.Reason, e.Message)
 			}
+		}
+		var dns corev1.PodList
+		report("list coredns pods", c.List(ctx, &dns, client.InNamespace("kube-system"), client.MatchingLabels{"k8s-app": "kube-dns"}))
+		for _, p := range dns.Items {
+			b, err := cs.CoreV1().Pods(p.Namespace).GetLogs(p.Name, &corev1.PodLogOptions{TailLines: ptr.To[int64](100)}).DoRaw(ctx)
+			report("logs of "+p.Name, err)
+			t.Logf("%s logs:\n%s", p.Name, b)
 		}
 		for _, app := range []string{"stackyard-manager", "fakegithub"} {
 			var pods corev1.PodList
@@ -295,7 +303,19 @@ func TestE2E(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				ok, out := runConnect(t, tc.ns, tc.name, tc.target)
+				var ok bool
+				var out string
+				if tc.wantOK {
+					// Right after the Deployments are Available CoreDNS and the endpoints may still be warming up.
+					attempt := 0
+					eventually(t, time.Minute, "connect "+tc.target+" from "+tc.ns, func(context.Context) (bool, error) {
+						attempt++
+						ok, out = runConnect(t, tc.ns, fmt.Sprintf("%s-%d", tc.name, attempt), tc.target)
+						return ok, nil
+					})
+				} else {
+					ok, out = runConnect(t, tc.ns, tc.name, tc.target)
+				}
 				switch {
 				case ok != tc.wantOK:
 					t.Fatalf("connect %s from %s: reachable=%t (%q), want %t", tc.target, tc.ns, ok, out, tc.wantOK)
@@ -376,29 +396,169 @@ func TestE2E(t *testing.T) {
 		}
 	})
 
-	t.Run("ManagerRBAC", func(t *testing.T) {
-		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: mgrSA,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "bind", Group: "rbac.authorization.k8s.io", Resource: "clusterroles", Name: "cluster-admin"}}}
-		if err := c.Create(ctx, sar); err != nil {
-			t.Fatal(err)
+	t.Run("ChartPolicy", func(t *testing.T) {
+		mkSystem := func(name, chart string) {
+			sys := &v1.System{}
+			load(t, "informer/system.yaml", sys)
+			sys.Name, sys.Namespace = name, teamNS
+			sys.Spec.Components[0].ChartPath = chart
+			if err := c.Create(ctx, sys); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if sar.Status.Allowed {
-			t.Error("manager may bind clusterrole cluster-admin, want denied")
+		mkEnv := func(name, system string) *v1.Environment {
+			env := &v1.Environment{}
+			load(t, "informer/environment.yaml", env)
+			env.Name, env.Namespace, env.Spec.SystemName = name, teamNS, system
+			if err := c.Create(ctx, env); err != nil {
+				t.Fatal(err)
+			}
+			return env
+		}
+		deployedFalse := func(reason string) func(*v1.Environment) bool {
+			return func(e *v1.Environment) bool {
+				d := cond(e, "Deployed")
+				return d != nil && d.Status == metav1.ConditionFalse && d.Reason == reason
+			}
+		}
+		can := func(user, ns, verb, resource string) bool {
+			sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: user,
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: verb, Resource: resource, Namespace: ns}}}
+			if err := c.Create(ctx, sar); err != nil {
+				t.Fatal(err)
+			}
+			return sar.Status.Allowed
+		}
+		gone := func(what string, obj client.Object) {
+			eventually(t, 2*time.Minute, what+" removed", func(ctx context.Context) (bool, error) {
+				err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+				return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+			})
 		}
 
-		// RBAC alone would allow rolebindings anywhere; the ValidatingAdmissionPolicy
-		// is what stops kube-system, and a SubjectAccessReview cannot see it. So
-		// make a real (dry-run) create as the manager.
+		mkSystem("informer-nopolicy", "charts/informer")
+		mkSystem("informer", "charts/informer")
+		mkSystem("informer-secrets", "charts/informer-secrets")
+		mkSystem("informer-namespaced", "charts/informer-namespaced")
+
+		t.Run("NoPolicyRejected", func(t *testing.T) {
+			mkEnv("informer-nopolicy", "informer-nopolicy")
+			env := waitEnv(t, "informer-nopolicy", 2*time.Minute, "RenderRejected", deployedFalse("RenderRejected"))
+			if m := cond(env, "Deployed").Message; !strings.Contains(m, "ServiceAccount not allowed for System") || !strings.Contains(m, "ask your platform admin to add it to a ChartPolicy") {
+				t.Errorf("message = %q", m)
+			}
+		})
+
+		// Cluster-scoped, so they outlive the team namespace: always remove them.
+		ceiling, policy := &rbacv1.ClusterRole{}, &v1.ChartPolicy{}
+		load(t, "informer/ceiling.yaml", ceiling)
+		load(t, "informer/policy.yaml", policy)
+		for _, o := range []client.Object{policy, ceiling} {
+			if err := client.IgnoreNotFound(c.Delete(ctx, o.DeepCopyObject().(client.Object))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, o := range []client.Object{ceiling, policy} {
+			if err := c.Create(ctx, o); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Delete(context.Background(), o) })
+		}
+
+		var clusterNS string
+		t.Run("ClusterRBACReady", func(t *testing.T) {
+			mkEnv("informer-a", "informer")
+			env := waitEnv(t, "informer-a", 3*time.Minute, "informer-a Ready", ready)
+			clusterNS = env.Status.Namespace
+			user := "system:serviceaccount:" + clusterNS + ":informer"
+			eventually(t, time.Minute, "the informer ServiceAccount to list pods cluster-wide", func(context.Context) (bool, error) {
+				return can(user, "", "list", "pods"), nil
+			})
+			if can(user, "", "list", "secrets") {
+				t.Error("the informer may list secrets, want only the ceiling (pods)")
+			}
+			var cr rbacv1.ClusterRole
+			if err := c.Get(ctx, types.NamespacedName{Name: clusterNS + "-informer"}, &cr); err != nil {
+				t.Errorf("ClusterRole: %v", err)
+			}
+			for _, name := range []string{clusterNS + "-informer", clusterNS + "-ceiling", clusterNS + "-rbac-writer"} {
+				if err := c.Get(ctx, types.NamespacedName{Name: name}, &rbacv1.ClusterRoleBinding{}); err != nil {
+					t.Errorf("ClusterRoleBinding %s: %v", name, err)
+				}
+			}
+		})
+
+		t.Run("ExceedingTheCeilingIsForbidden", func(t *testing.T) {
+			env := mkEnv("informer-secrets", "informer-secrets")
+			got := waitEnv(t, env.Name, 3*time.Minute, "ApplyForbidden", deployedFalse("ApplyForbidden"))
+			if m := cond(got, "Deployed").Message; !strings.Contains(m, "secrets") {
+				t.Errorf("message = %q, want the refused permission named", m)
+			}
+			err := c.Get(ctx, types.NamespacedName{Name: apply.NamespaceName(got.UID, got.Name) + "-informer"}, &rbacv1.ClusterRole{})
+			if !apierrors.IsNotFound(err) {
+				t.Errorf("the over-ceiling ClusterRole exists: %v", err)
+			}
+		})
+
+		t.Run("NamespacedRBACReady", func(t *testing.T) {
+			mkEnv("informer-ns", "informer-namespaced")
+			env := waitEnv(t, "informer-ns", 3*time.Minute, "informer-ns Ready", ready)
+			user := "system:serviceaccount:" + env.Status.Namespace + ":informer"
+			eventually(t, time.Minute, "the informer ServiceAccount to list pods in its namespace", func(context.Context) (bool, error) {
+				return can(user, env.Status.Namespace, "list", "pods"), nil
+			})
+			if can(user, "", "list", "pods") || can(user, clusterNS, "list", "pods") {
+				t.Error("a namespaced grant must not reach pods cluster-wide or in another namespace")
+			}
+		})
+
+		t.Run("DeleteRemovesClusterObjects", func(t *testing.T) {
+			if clusterNS == "" {
+				t.Skip("ClusterRBACReady did not complete")
+			}
+			if err := c.Delete(ctx, &v1.Environment{ObjectMeta: metav1.ObjectMeta{Name: "informer-a", Namespace: teamNS}}); err != nil {
+				t.Fatal(err)
+			}
+			gone("Environment informer-a", &v1.Environment{ObjectMeta: metav1.ObjectMeta{Name: "informer-a", Namespace: teamNS}})
+			gone("ClusterRole", &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: clusterNS + "-informer"}})
+			for _, name := range []string{clusterNS + "-informer", clusterNS + "-ceiling", clusterNS + "-rbac-writer"} {
+				gone("ClusterRoleBinding "+name, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name}})
+			}
+		})
+	})
+
+	t.Run("ManagerRBAC", func(t *testing.T) {
+		// bind is granted on every ClusterRole (ceilings cannot be named in
+		// advance); the admission policy is what keeps it from cluster-admin,
+		// and a SubjectAccessReview cannot see it. So make real (dry-run)
+		// creates as the manager.
 		cfg := rest.CopyConfig(restCfg)
 		cfg.Impersonate = rest.ImpersonationConfig{UserName: mgrSA}
 		mc, err := client.New(cfg, client.Options{Scheme: c.Scheme()})
 		if err != nil {
 			t.Fatal(err)
 		}
+		crb := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "sy-e2e-ceiling", Labels: map[string]string{"stackyard.dev/environment-uid": "e2e"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster-admin"},
+			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "stackyard-apply", Namespace: "sy-e2e"}},
+		}
+		if err := mc.Create(ctx, crb, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "may only bind") {
+			t.Errorf("manager dry-run bind of cluster-admin: err = %v, want denied by the stackyard-manager-rbac policy", err)
+		}
+		crb.RoleRef.Name = "stackyard-ceiling-informer"
+		crb.Subjects = []rbacv1.Subject{{Kind: "User", Name: "mallory"}}
+		if err := mc.Create(ctx, crb, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "may only bind") {
+			t.Errorf("manager dry-run bind of a ceiling to an arbitrary subject: err = %v, want denied", err)
+		}
+		crb.Subjects = []rbacv1.Subject{{Kind: "ServiceAccount", Name: "stackyard-apply", Namespace: "sy-e2e"}}
+		if err := mc.Create(ctx, crb, client.DryRunAll); err != nil {
+			t.Errorf("manager dry-run bind of a ceiling to the apply SA: %v", err)
+		}
 		rb := &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "e2e-should-be-denied", Namespace: "kube-system"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "stackyard-env-apply"},
-			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "default", Namespace: "kube-system"}},
+			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "stackyard-apply", Namespace: "kube-system"}},
 		}
 		err = mc.Create(ctx, rb, client.DryRunAll)
 		if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {

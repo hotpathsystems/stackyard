@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,6 +73,22 @@ func run(m *testing.M) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "env-apply ClusterRole:", err)
 		return 1
+	}
+	// The ChartPolicy write roles, for the tests that use the apply identity's grants.
+	b, err = os.ReadFile(filepath.Join("..", "..", "config", "rbac", "env-rbac-clusterroles.yaml"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "env-rbac ClusterRoles:", err)
+		return 1
+	}
+	for _, doc := range strings.Split(string(b), "\n---\n") {
+		var r rbacv1.ClusterRole
+		if err := yaml.UnmarshalStrict([]byte(doc), &r); err == nil {
+			err = k8s.Create(context.Background(), &r)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "env-rbac ClusterRole:", err)
+			return 1
+		}
 	}
 	return m.Run()
 }

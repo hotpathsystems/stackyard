@@ -29,7 +29,7 @@ spec:
     - RoleBinding
     - ClusterRole
     - ClusterRoleBinding
-  ceilingClusterRole: stackyard-ceiling-game-backend   # required if any RBAC kind is allowed; must start with "stackyard-ceiling-"
+  ceilingClusterRole: stackyard-ceiling-game-backend   # required if any kind but ServiceAccount is allowed, and rejected if only ServiceAccount is; must start with "stackyard-ceiling-"
 ```
 
 - **Kinds.** `allowKinds` is a closed enum: `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole`, `ClusterRoleBinding`. CRDs, webhooks, APIServices, PriorityClasses and other cluster-scoped kinds are never allowable. Those belong to cluster infrastructure, not environments.
@@ -81,10 +81,37 @@ The per-environment `stackyard-apply` ServiceAccount gets these grants when a po
 - **Inventory.** It records cluster-scoped objects (empty namespace).
 - **Prune.** It handles cluster-scoped objects with the same label and UID checks.
 - **Teardown.** It deletes the environment's cluster-scoped objects and its two ClusterRoleBindings before releasing the finalizer. Namespace deletion does not remove them. As a safety sweep, it also deletes any ClusterRole or ClusterRoleBinding labelled with this env UID.
-- **Policy removed or narrowed.** The next reconcile refuses the now-disallowed kinds with `RenderRejected`. Already-applied cluster objects stay until the Environment is deleted or the chart drops them, so a policy edit never deletes running permissions.
+- **Policy removed or narrowed.** The next reconcile deletes the applied RBAC objects (of any of the five kinds, namespaced or cluster-scoped, label and UID checked) whose kind is no longer allowed, then revokes the apply identity's grants, raises a Warning Event `PolicyRevoked` listing what it deleted, and refuses the chart's now-disallowed kinds with `RenderRejected`. (Earlier drafts kept applied objects; leaving permissions in place that an admin just withdrew was wrong.)
 - **New conditions and reasons:**
   - `Deployed=False/ApplyForbidden`: the API server refused an RBAC object because it exceeds the ceiling. The message names the object.
   - `Resolved=False/PolicyConflict`.
+
+## Implementation notes
+
+Where the implementation made a choice the sections above leave open:
+
+- **Reasons.** `Resolved=False/PolicyCeilingMissing` when the named ceiling ClusterRole does not exist (polled every 30s: ClusterRoles are not watched). `Deployed=False/GrantsFailed` when the manager cannot write the grant bindings. `ApplyForbidden` is set for any Forbidden from the apply (not only RBAC objects); the message names the object, and the reconcile is retried with backoff because an admin can widen the ceiling. A Forbidden inside the 30s after namespace creation is still `RBACPropagating`.
+- **Binding names.** Namespaced: RoleBindings `stackyard-rbac` (to `stackyard-env-rbac`) and `stackyard-ceiling` (to the ceiling, only if Role or RoleBinding is allowed). Cluster: ClusterRoleBindings `<envns>-rbac-writer` and `<envns>-ceiling`. `stackyard-rbac` is bound if ServiceAccount, Role or RoleBinding is allowed. Charts may not render RoleBindings named `stackyard-apply`, `stackyard-rbac` or `stackyard-ceiling`, or ClusterRoleBindings named `<clusterPrefix>ceiling` or `<clusterPrefix>rbac-writer`.
+- **`get` is added** to the verbs of both new ClusterRoles (prune reads before it deletes). A ServiceAccount alone needs no ceiling (the CEL rule only requires one for the other four kinds).
+- **Who deletes.** The manager, not the apply identity, deletes cluster-scoped objects (prune and teardown), so a policy that no longer grants the writer role cannot strand them. Its `delete` on ClusterRoles and ClusterRoleBindings, and `get`/`list` on both (the ceiling check, the label sweep), are confined by the same manager VAP to `sy-*` objects carrying the environment-uid label.
+- **Revocation.** Grants are converged on every reconcile, before rendering, so narrowing a policy revokes them even when the render is then refused. A chart that was applied and whose RBAC kinds are no longer allowed is re-rendered on the next reconcile (and refused) even if its revision did not change.
+- **Cluster-scoped objects carry no namespace.** `metadata.namespace` on a ClusterRole or ClusterRoleBinding is cleared by validation.
+- **Ceiling semantics.** The apply identity also holds `stackyard-env-apply`, so a namespaced Role can always grant what that role grants in the namespace (for example Secrets); only permissions beyond the base role and the ceiling are refused.
+
+## Review hardening
+
+Where this section and the ones above disagree, this one wins.
+
+- **Ceiling vetting.** The ceiling ClusterRole must carry the label `stackyard.dev/ceiling: "true"`, have no `aggregationRule`, no `*` in apiGroups, resources or verbs, none of the verbs `escalate`, `bind`, `impersonate`, and no `nonResourceURLs`. Otherwise the System is `Resolved=False/PolicyCeilingInvalid`. `PolicyConflict`, `PolicyCeilingMissing` and `PolicyCeilingInvalid` all fail closed: the environment's grants are removed before the reconcile stops. The ceiling is watched (label-selected cache), so fixing or widening it wakes the Environments; the timer is a backstop. No admission backstop on the ceiling itself: admins write ClusterRoles through their own RBAC, which the apply-identity policy does not govern.
+- **ServiceAccount split.** `stackyard-env-sa` (RoleBinding `stackyard-sa`, bound when ServiceAccount is allowed) holds only ServiceAccount writes; `stackyard-env-rbac` (RoleBinding `stackyard-rbac`, bound when Role or RoleBinding is allowed) holds Role and RoleBinding writes. A ServiceAccount-only policy cannot write Roles. A ceiling on such a policy is rejected by the CRD and ignored by the controller.
+- **Manager VAP is exact.** Whatever the manager binds, the only subject is the `stackyard-apply` ServiceAccount of the namespace the binding is for, and its ClusterRoleBindings can only be `<sy-namespace>-ceiling` (to a `stackyard-ceiling-*` role) and `<sy-namespace>-rbac-writer` (to `stackyard-env-rbac-writer`). CEL cannot check that the namespace exists and carries the label; the binding only helps the apply identity of that namespace.
+- **Apply-identity VAP** also refuses a ClusterRole with an `aggregationRule` or `aggregate-to-*` / `kubernetes.io/bootstrapping` labels (create and update).
+- **`policies.install=false` is fail-safe.** The unrestricted `bind` and the ClusterRoleBinding and ClusterRole write rights live in a separate ClusterRole (`stackyard-manager-chartpolicy`) that the chart installs only with the admission policies. Without them the manager keeps the v0.1 `bind` on `stackyard-env-apply` alone, ChartPolicy cannot grant anything (`GrantsFailed`), and everything else works.
+- **No stealing.** A cluster-scoped object a chart renders that already exists without this environment's UID label is refused (`Deployed=False/ClusterObjectConflict`, retried every minute), never applied over. Teardown and the sweep only delete objects carrying the label.
+- **Changed ceiling.** roleRef is immutable, so a binding whose ceiling changed is deleted and recreated.
+- **`ApplyForbidden`** is only for RBAC kinds, retried on a timer (no error backoff) and woken by the ceiling watch; any other Forbidden is `ApplyFailed` or `RBACPropagating`.
+- **Namespace gone or terminating:** grants are not touched; the reconcile falls through to the namespace path.
+- **Teardown failure** (deleting cluster-scoped objects) is `Deprovisioned=False/TeardownFailed` with an Event and the `ClusterRBACDelete` metric; the finalizer stays. An orphaned environment's Event lists the grant bindings it leaves.
 
 ## Out of scope
 

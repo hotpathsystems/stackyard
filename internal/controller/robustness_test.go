@@ -130,7 +130,7 @@ func TestTeardownNamespaceFailures(t *testing.T) {
 	t.Run("delete failure keeps the finalizer", func(t *testing.T) {
 		env := deletingEnv("alice")
 		l := newLC(t, env, nsFor(env, string(env.UID)))
-		l.r.Applier = &apply.Applier{}
+		l.r.Applier = &apply.Applier{Client: l.c, Reader: l.c}
 		l.deleteHook = func(client.WithWatch, client.Object) error { return errors.New("apiserver down") }
 		before := errCount("NamespaceDelete")
 		_, err := l.reconcileErr("alice")
@@ -148,7 +148,7 @@ func TestTeardownNamespaceFailures(t *testing.T) {
 	t.Run("a different namespace under the name on re-read releases the finalizer", func(t *testing.T) {
 		env := deletingEnv("alice")
 		l := newLC(t, env, nsFor(env, string(env.UID)))
-		l.r.Applier = &apply.Applier{}
+		l.r.Applier = &apply.Applier{Client: l.c, Reader: l.c}
 		// Our namespace goes, and someone else's takes the name before the re-read.
 		l.deleteHook = func(c client.WithWatch, obj client.Object) error {
 			if err := c.Delete(t.Context(), obj); err != nil {
@@ -172,7 +172,7 @@ func TestTeardownNamespaceFailures(t *testing.T) {
 		t.Run("namespace get error on read "+string(rune('0'+failOn)), func(t *testing.T) {
 			env := deletingEnv("alice")
 			l := newLC(t, env, nsFor(env, string(env.UID)))
-			l.r.Applier = &apply.Applier{}
+			l.r.Applier = &apply.Applier{Client: l.c, Reader: l.c}
 			reads := 0
 			l.hr.fail = func(o client.Object) error {
 				if _, ok := o.(*corev1.Namespace); !ok {
@@ -212,7 +212,7 @@ func TestReleaseTreatsNotFoundAsSuccess(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLC(t, deletingEnv("alice"))
-			l.r.Applier = &apply.Applier{}
+			l.r.Applier = &apply.Applier{Client: l.c, Reader: l.c}
 			l.updateErr = func(client.Object) error { return tc.err }
 			before := errCount("Finalizer")
 			_, err := l.reconcileErr("alice")
@@ -303,7 +303,7 @@ func TestPruneDependenciesFailureModes(t *testing.T) {
 	t.Run("deleting the binding Secret fails", func(t *testing.T) {
 		l, env := pruneFixture(t, newFake(), "sy-ns")
 		// An apply client pointed at nothing: the Secret delete cannot succeed.
-		l.r.Applier = &apply.Applier{Client: l.c, Config: &rest.Config{Host: "http://127.0.0.1:1"}, Scheme: l.r.Scheme}
+		l.r.Applier = &apply.Applier{Client: l.c, Reader: l.c, Config: &rest.Config{Host: "http://127.0.0.1:1"}, Scheme: l.r.Scheme}
 		before := errCount("BindingDelete")
 		res, err := l.r.pruneDependencies(t.Context(), env, env.DeepCopy(), nil)
 		if err == nil || res == nil || !strings.Contains(err.Error(), "delete binding") {

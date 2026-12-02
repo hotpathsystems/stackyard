@@ -1,0 +1,15 @@
+# Admin-owned: the most any environment of the Systems selected by policy.yaml
+# can grant. Read access to pods, and nothing else. It must carry the
+# stackyard.dev/ceiling label and stay plain: no wildcards, no escalate, bind or
+# impersonate verbs, no nonResourceURLs, no aggregationRule (otherwise
+# Resolved=False/PolicyCeilingInvalid).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-ceiling-informer
+  labels:
+    stackyard.dev/ceiling: "true"
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]

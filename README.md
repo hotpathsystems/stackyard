@@ -16,6 +16,7 @@ For each Environment the controller resolves refs, pull requests and image tags 
 | `System` | namespace (a team's) | the team | The components (repo, chart path, image) and dependencies (allowed classes) of one product. |
 | `Environment` | same namespace as its System | the team | One instance of the System: a commit per component, a class per dependency, an optional `ttl`. |
 | `EnvironmentRevision` | same namespace as its Environment | the controller | The immutable resolved result: commits and image digests only, never tags or branches. |
+| `ChartPolicy` | cluster | platform admin | Lets the charts of selected Systems render RBAC objects (ServiceAccount, Role, RoleBinding, ClusterRole, ClusterRoleBinding), up to a ceiling the admin writes. Without one, charts may not render RBAC at all. |
 
 ```yaml
 apiVersion: stackyard.dev/v1alpha1
@@ -41,6 +42,60 @@ spec:
 ```
 
 `kubectl get environments` shows readiness; `kubectl describe environment alice-checkout` shows the conditions (`Resolved`, `DependenciesReady`, `Deployed`, `Ready`, `Expired`, `Deprovisioned`). The full contract is in [docs/design/v0.1.md](docs/design/v0.1.md).
+
+## Charts that need RBAC: ChartPolicy
+
+By default a chart may not render `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole` or `ClusterRoleBinding`: the Environment is refused with `Deployed=False/RenderRejected`. An app that watches pods needs them, so the platform admin can grant them per System with a cluster-scoped `ChartPolicy`, plus a **ceiling**: a ClusterRole holding the most any of those environments may grant. Kubernetes' own escalation check enforces it, because the environment's apply identity holds exactly the ceiling (and the base `stackyard-env-apply` kinds in its own namespace).
+
+```yaml
+# admin
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-ceiling-game-backend            # must start with stackyard-ceiling-
+  labels: {stackyard.dev/ceiling: "true"}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [get, list, watch]}
+---
+apiVersion: stackyard.dev/v1alpha1
+kind: ChartPolicy
+metadata: {name: game-backend}
+spec:
+  selector:
+    namespaces: [team-game]       # System namespaces
+    systems: [shop]               # optional: only these Systems
+  allowKinds: [ServiceAccount, ClusterRole, ClusterRoleBinding]   # any of the five
+  ceilingClusterRole: stackyard-ceiling-game-backend              # required for anything but ServiceAccount
+```
+
+Several policies can match one System: their kinds are unioned, but two different ceilings are never merged (`Resolved=False/PolicyConflict`). A ceiling that does not exist is `Resolved=False/PolicyCeilingMissing`. All of these stop the environment and remove its grants.
+
+**Developer workflow.** Cluster-scoped objects are shared by every environment, so name them with the prefix stackyard injects as `.Values.stackyard.clusterPrefix` (`<environment namespace>-`). `default ""` keeps the chart installable outside stackyard:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
+rules: [{apiGroups: [""], resources: [pods], verbs: [get, list, watch]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Values.stackyard.clusterPrefix | default "" }}informer}
+subjects: [{kind: ServiceAccount, name: informer, namespace: {{ .Values.stackyard.namespace }}}]   # only ServiceAccounts of the environment namespace
+```
+
+Namespaced Roles and RoleBindings need no prefix. A ClusterRole may not have an `aggregationRule` or `rbac.authorization.k8s.io/aggregate-to-*` labels. A RoleBinding may point at a Role in the namespace or a prefixed ClusterRole; a ClusterRoleBinding only at a prefixed ClusterRole. Subjects are only ServiceAccounts in the environment namespace. There are three outcomes:
+
+| What happens | Condition |
+|---|---|
+| No policy covers the System, or it does not allow the kind | `Deployed=False/RenderRejected`: `ClusterRole not allowed for System team/shop; ask your platform admin to add it to a ChartPolicy` |
+| The chart asks for more than the ceiling (for example `secrets` when the ceiling is pods read) | `Deployed=False/ApplyForbidden`, naming the refused object; retried with backoff, so widening the ceiling fixes it |
+| Within the ceiling | `Ready`; the cluster-scoped objects are deleted with the Environment (or when the chart drops them) |
+
+Narrowing or deleting a policy takes effect at the next reconcile: the environment's applied RBAC objects of kinds no longer allowed are deleted (a `PolicyRevoked` Warning Event lists them), its grants are revoked and the chart is refused. A ceiling must carry the label `stackyard.dev/ceiling: "true"` and be plain (no wildcards, no `escalate`/`bind`/`impersonate`, no `nonResourceURLs`, no `aggregationRule`), otherwise `Resolved=False/PolicyCeilingInvalid`. Without the admission policies (`policies.install=false`) ChartPolicy does nothing. See [examples/informer](examples/informer) and [docs/design/chart-policy.md](docs/design/chart-policy.md).
 
 ## Requirements
 

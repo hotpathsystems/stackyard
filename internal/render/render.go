@@ -35,6 +35,10 @@ type Input struct {
 	Namespace   string
 	Image       string            // <repository>@<digest>
 	Bindings    map[string]string // dependency name -> Secret name
+	// System is "<namespace>/<name>" for refusal messages; AllowRBAC the RBAC
+	// kinds the System's ChartPolicies allow (none: the v0.1 allowlist only).
+	System    string
+	AllowRBAC []string
 }
 
 // maxShownViolations bounds Error() so a condition message stays far below
@@ -84,6 +88,8 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 		"namespace":   in.Namespace,
 		"image":       in.Image,
 		"bindings":    bindings,
+		// Charts name cluster-scoped objects {{ .Values.stackyard.clusterPrefix | default "" }}<name>.
+		"clusterPrefix": in.Namespace + "-",
 	}}
 	vals, err := chartutil.ToRenderValues(chrt, overlay, common.ReleaseOptions{Name: in.Environment, Namespace: in.Namespace, IsInstall: true, Revision: 1}, nil)
 	if err != nil {
@@ -124,7 +130,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 			return nil, fmt.Errorf("%s: %w", n, err)
 		}
 		for _, o := range docs {
-			violations = append(violations, validate(o, in.Namespace)...)
+			violations = append(violations, validate(o, in)...)
 			objs = append(objs, o)
 		}
 	}

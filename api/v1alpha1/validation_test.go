@@ -371,3 +371,43 @@ func TestEnvironmentRevision(t *testing.T) {
 		}
 	})
 }
+
+func TestChartPolicy(t *testing.T) {
+	needEnv(t)
+	sel := v1.ChartPolicySelector{Namespaces: []string{"team"}}
+	tests := []struct {
+		name    string
+		spec    v1.ChartPolicySpec
+		wantErr string
+	}{
+		{"full ok", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}, CeilingClusterRole: "stackyard-ceiling-x"}, ""},
+		{"serviceaccount alone needs no ceiling", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, ""},
+		{"systems narrowing ok", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: []string{"team"}, Systems: []string{"shop"}}, AllowKinds: []v1.ChartKind{"Role"}, CeilingClusterRole: "stackyard-ceiling-x"}, ""},
+		{"role needs ceiling", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"Role"}}, "ceilingClusterRole is required"},
+		{"rolebinding needs ceiling", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"RoleBinding"}}, "ceilingClusterRole is required"},
+		{"clusterrole needs ceiling", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"ClusterRole"}}, "ceilingClusterRole is required"},
+		{"clusterrolebinding needs ceiling", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"ClusterRoleBinding", "ServiceAccount"}}, "ceilingClusterRole is required"},
+		{"ceiling prefix", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"Role"}, CeilingClusterRole: "cluster-admin"}, "must start with stackyard-ceiling-"},
+		{"ceiling prefix even when unneeded", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"ServiceAccount"}, CeilingClusterRole: "admin"}, "must start with stackyard-ceiling-"},
+		{"ceiling on a serviceaccount-only policy", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"ServiceAccount"}, CeilingClusterRole: "stackyard-ceiling-x"}, "must not be set when only ServiceAccount"},
+		{"empty namespace name", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: []string{""}}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at least 1 chars"},
+		{"too many namespaces", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: manyNames(65)}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at most 64"},
+		{"too many systems", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: []string{"a"}, Systems: manyNames(65)}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at most 64"},
+		{"unknown kind", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"CustomResourceDefinition"}}, "Unsupported value"},
+		{"no kinds", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{}}, "at least 1"},
+		{"no namespaces", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: []string{}}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at least 1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			check(t, &v1.ChartPolicy{ObjectMeta: metav1.ObjectMeta{GenerateName: "cp-"}, Spec: tc.spec}, tc.wantErr)
+		})
+	}
+}
+
+func manyNames(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("n%d", i)
+	}
+	return out
+}

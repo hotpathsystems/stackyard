@@ -1,0 +1,34 @@
+{{- if .Values.policies.install }}
+# Hand-written (not generated). The manager's ChartPolicy rights that are only
+# safe behind config/policy/rbac-vap.yaml, so the chart installs this role only
+# when policies.install is true. Without it ChartPolicy cannot work (the manager
+# cannot bind a ceiling or write grant bindings) and the manager keeps the v0.1
+# `bind` on stackyard-env-apply alone: fail-safe.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-manager-chartpolicy
+rules:
+  # Ceilings cannot be named in advance; the VAP restricts what may be bound.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [bind, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings]
+    verbs: [create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stackyard-manager-chartpolicy
+  labels:
+    {{- include "stackyard.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: stackyard-manager-chartpolicy
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -28,6 +28,29 @@ done
 
 cp config/rbac/role.yaml "$T/rbac/manager-clusterrole.yaml"
 cp config/rbac/env-apply-clusterrole.yaml "$T/rbac/env-apply-clusterrole.yaml"
+cp config/rbac/env-rbac-clusterroles.yaml "$T/rbac/env-rbac-clusterroles.yaml"
+# ChartPolicy's manager rights (unrestricted bind, ClusterRoleBinding writes) only
+# exist together with the admission policies that confine them.
+{
+  echo '{{- if .Values.policies.install }}'
+  cat config/rbac/chartpolicy-clusterrole.yaml
+  echo '---'
+  echo 'apiVersion: rbac.authorization.k8s.io/v1'
+  echo 'kind: ClusterRoleBinding'
+  echo 'metadata:'
+  echo '  name: stackyard-manager-chartpolicy'
+  echo '  labels:'
+  echo '    {{- include "stackyard.labels" . | nindent 4 }}'
+  echo 'roleRef:'
+  echo '  apiGroup: rbac.authorization.k8s.io'
+  echo '  kind: ClusterRole'
+  echo '  name: stackyard-manager-chartpolicy'
+  echo 'subjects:'
+  echo '  - kind: ServiceAccount'
+  echo '    name: {{ .Values.serviceAccount.name }}'
+  echo '    namespace: {{ .Release.Namespace }}'
+  echo '{{- end }}'
+} >"$T/rbac/manager-chartpolicy.yaml"
 {
   echo '{{- if .Values.metrics.readerClusterRole }}'
   cat config/rbac/metrics-reader-clusterrole.yaml
@@ -39,6 +62,8 @@ sed -e 's#namespace: stackyard-system#namespace: {{ .Release.Namespace }}#' -e '
 {
   echo '{{- if .Values.policies.install }}'
   sed "s#endsWith(':stackyard-manager')#endsWith(':{{ .Values.serviceAccount.name }}')#" config/policy/manager-scope-vap.yaml
+  echo "---"
+  sed "s#endsWith(':stackyard-manager')#endsWith(':{{ .Values.serviceAccount.name }}')#" config/policy/rbac-vap.yaml
   echo '{{- end }}'
 } >"$T/policy/manager-vaps.yaml"
 grep -q 'Values.serviceAccount.name' "$T/policy/manager-vaps.yaml" || { echo "sync-chart: identity not templated" >&2; exit 1; }

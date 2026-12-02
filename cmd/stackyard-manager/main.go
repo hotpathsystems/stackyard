@@ -16,6 +16,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -185,11 +186,17 @@ func run() error {
 		return fmt.Errorf("label requirement: %w", err)
 	}
 	ownedOnly := cache.ByObject{Label: labels.NewSelector().Add(*owned)}
+	// Only ceiling ClusterRoles are watched (to wake Environments when one is widened); never the rest of the cluster's RBAC.
+	ceiling, err := labels.NewRequirement(v1.LabelCeiling, selection.Equals, []string{"true"})
+	if err != nil {
+		return fmt.Errorf("label requirement: %w", err)
+	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: scheme,
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.Namespace{}:  ownedOnly,
-			&appsv1.Deployment{}: ownedOnly,
+			&corev1.Namespace{}:   ownedOnly,
+			&appsv1.Deployment{}:  ownedOnly,
+			&rbacv1.ClusterRole{}: {Label: labels.NewSelector().Add(*ceiling)},
 		}},
 		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 		Metrics: metricsserver.Options{

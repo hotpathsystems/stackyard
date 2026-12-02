@@ -19,6 +19,10 @@ Role in the CloudNativePG cluster's namespace to the manager ServiceAccount
 ({{ .Release.Namespace }}/{{ .Values.serviceAccount.name }}); for an external class, a Role that lets it get
 the one named Secret. Copy and edit the examples in config/rbac/examples/ of the stackyard
 repository (cnpg-cluster-namespace.yaml, external-secret.yaml).
+
+Charts may not render RBAC objects (ServiceAccount, Role, ClusterRole, ...) unless a cluster-scoped ChartPolicy
+allows them for the System, with a ceiling ClusterRole you write (stackyard-ceiling-*). Without one they are
+refused (RenderRejected). See the ChartPolicy section of the README.
 {{- if .Values.github.allowInsecure }}
 
 WARNING: github.allowInsecure=true. The GitHub token may be sent over plain http to {{ .Values.github.apiUrl }}.

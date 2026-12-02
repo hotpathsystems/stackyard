@@ -22,7 +22,7 @@ const (
 	image  = "ghcr.io/acme/web@" + digest
 )
 
-var input = Input{Environment: "alice", Namespace: ns, Image: image, Bindings: map[string]string{"postgres": "postgres-binding"}}
+var input = Input{Environment: "alice", Namespace: ns, Image: image, System: "team/shop", Bindings: map[string]string{"postgres": "postgres-binding"}}
 
 // loadChart reads testdata/charts/<name> into memory, adding a minimal
 // Chart.yaml when the directory has none.
@@ -83,7 +83,7 @@ func TestRenderRejects(t *testing.T) {
 		count int // exact number of violations
 		want  []string
 	}{
-		{"clusterrole", 1, []string{`rbac.authorization.k8s.io/v1/ClusterRole "grab-everything": kind is not allowed`}},
+		{"clusterrole", 1, []string{`rbac.authorization.k8s.io/v1/ClusterRole "grab-everything": ClusterRole not allowed for System team/shop; ask your platform admin to add it to a ChartPolicy`}},
 		{"hook", 1, []string{"helm hooks are not allowed"}},
 		{"tagimage", 1, []string{`image "nginx:latest" is not pinned`}},
 		{"hostpath", 6, []string{"hostNetwork", "hostPID", "hostIPC", `hostPath volume "root"`, "is privileged", "allows privilege escalation"}},

@@ -1,0 +1,29 @@
+# The informer, watching only its own namespace: a Role and RoleBinding, which
+# need no cluster prefix. Needs a ChartPolicy that allows ServiceAccount, Role
+# and RoleBinding (examples/informer/policy.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: informer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: informer
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: informer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: informer
+subjects:
+  - kind: ServiceAccount
+    name: informer
+    namespace: {{ .Values.stackyard.namespace }}

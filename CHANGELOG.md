@@ -2,6 +2,12 @@
 
 All notable changes are listed here. The API (`stackyard.dev/v1alpha1`) may change incompatibly between releases.
 
+## Unreleased
+
+- **ChartPolicy** (v0.2 preview): a cluster-scoped `ChartPolicy` lets the charts of selected Systems render `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole` and `ClusterRoleBinding`, bounded by an admin-written ceiling ClusterRole that the environment's apply identity holds exactly. New values-contract entry `stackyard.clusterPrefix`; new conditions `Resolved=False/PolicyConflict` and `PolicyCeilingMissing`, `Deployed=False/ApplyForbidden`; inventory, prune and teardown now cover cluster-scoped objects. The default is unchanged: no policy means RBAC kinds stay refused. See [docs/design/chart-policy.md](docs/design/chart-policy.md).
+- **ChartPolicy review hardening:** ceilings must be labelled `stackyard.dev/ceiling=true` and plain (`PolicyCeilingInvalid`); conflicting, missing or invalid policies fail closed; narrowing a policy deletes the chart's now-disallowed RBAC objects; the manager's bindings are pinned to the `stackyard-apply` ServiceAccount of the right namespace; the manager's unrestricted `bind` lives in its own ClusterRole, installed only with `policies.install=true`; new `stackyard-env-sa` role splits ServiceAccount writes from Role writes; cluster-scoped objects of other owners are never taken over (`ClusterObjectConflict`); `ApplyForbidden` retries on a timer and wakes when the ceiling changes.
+- **Manager RBAC changed:** `bind` is now granted on all ClusterRoles (ceilings cannot be named in advance) and the manager can create, update and delete ClusterRoleBindings and delete ClusterRoles. The new `stackyard-manager-rbac` ValidatingAdmissionPolicy is what keeps `bind` from being cluster-admin, so `policies.install=false` is now more dangerous than before. New `stackyard-apply-scope` policy confines every environment's apply identity to cluster RBAC with its own prefix.
+
 ## v0.1.0 (unreleased)
 
 First alpha.

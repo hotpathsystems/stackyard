@@ -74,6 +74,7 @@ type Applier struct {
 
 	mu      sync.Mutex
 	clients map[types.UID]cachedClient
+	grants  map[types.UID]cachedGrants // last converged by EnsureGrants
 	base    *http.Client
 }
 

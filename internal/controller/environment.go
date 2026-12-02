@@ -17,6 +17,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -80,10 +81,15 @@ const (
 // +kubebuilder:rbac:groups=stackyard.dev,resources=environmentrevisions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts;resourcequotas;limitranges,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=stackyard.dev,resources=chartpolicies,verbs=get;list;watch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
+// ChartPolicy's writes (bind on ceilings, ClusterRoleBinding create, ClusterRole delete) are NOT here: they live in
+// config/rbac/chartpolicy-clusterrole.yaml, which the chart installs only with the admission policies that confine them.
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=get;list;watch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=stackyard-env-apply
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,verbs=get;list
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=impersonate,resourceNames=stackyard-apply
 
 // EnvironmentReconciler drives an Environment through resolve, render,
@@ -134,6 +140,9 @@ func jitter(d time.Duration) time.Duration {
 // SetupWithManager registers the reconciler. It watches Environments (spec
 // changes and deletion), the Deployments stackyard applied, and Systems.
 func (r *EnvironmentReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
+	if r.Applier == nil || r.Applier.Reader == nil {
+		return errors.New("Applier.Reader (uncached) is required: cluster-wide RBAC must never be cached")
+	}
 	err := mgr.GetFieldIndexer().IndexField(ctx, &v1.Environment{}, idxStatusNS, func(o client.Object) []string {
 		if ns := o.(*v1.Environment).Status.Namespace; ns != "" {
 			return []string{ns}
@@ -163,6 +172,8 @@ func (r *EnvironmentReconciler) SetupWithManager(ctx context.Context, mgr ctrl.M
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.envsForDeployment)).
 		Watches(&v1.System{}, handler.EnqueueRequestsFromMapFunc(r.envsForSystem)).
 		Watches(&v1.DependencyClass{}, handler.EnqueueRequestsFromMapFunc(r.envsForClass)).
+		Watches(&v1.ChartPolicy{}, handler.EnqueueRequestsFromMapFunc(r.envsForPolicy)).
+		Watches(&rbacv1.ClusterRole{}, handler.EnqueueRequestsFromMapFunc(r.envsForCeiling)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: max(r.MaxConcurrent, 1)}).
 		Complete(r)
 }
@@ -330,6 +341,32 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		return ctrl.Result{}, fmt.Errorf("get system: %w", err)
 	}
 
+	policy, halt, err := r.checkPolicy(ctx, env, &sys)
+	if halt != nil {
+		return *halt, err
+	}
+
+	// An existing namespace converges now, so a policy that no longer allows
+	// something revokes it even if the render below is refused: first the chart's
+	// RBAC objects of kinds no longer allowed (through the apply identity, whose
+	// grants are still there), then the grants themselves.
+	granted, revoked := false, false
+	if ns := env.Status.Namespace; ns != "" {
+		usable, err := r.namespaceUsable(ctx, ns)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if usable {
+			if revoked, err = r.revokeKinds(ctx, env, ns, policy); err != nil {
+				return ctrl.Result{}, err
+			}
+			if err := r.ensureGrants(ctx, env, ns, policy); err != nil {
+				return ctrl.Result{}, err
+			}
+			granted = true
+		}
+	}
+
 	classes, err := r.classesFor(ctx, env, &sys)
 	if err != nil {
 		stop(env, CondResolved, metav1.ConditionFalse, ReasonResolveFailed, "reading DependencyClasses failed (details in the manager log)")
@@ -374,7 +411,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	// while an earlier stage (a flapping dependency, a resolve error) is
 	// failing, and that must not force a re-fetch and re-apply of a revision
 	// that is still running.
-	needApply := env.Status.AppliedRevision != rev.Name || meta.IsStatusConditionFalse(env.Status.Conditions, CondDeployed)
+	needApply := env.Status.AppliedRevision != rev.Name || meta.IsStatusConditionFalse(env.Status.Conditions, CondDeployed) || revoked // re-render: the chart still has the kinds, and is now refused
 	if !needApply {
 		_, missing, err := r.inventoryDeployments(ctx, env)
 		if err != nil {
@@ -387,7 +424,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	var objs []*unstructured.Unstructured
 	if needApply {
 		var res *ctrl.Result
-		if objs, res, err = r.renderAll(ctx, env, rev); res != nil {
+		if objs, res, err = r.renderAll(ctx, env, rev, policy); res != nil {
 			return *res, err
 		}
 	}
@@ -403,6 +440,11 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		return ctrl.Result{}, err
 	}
 	env.Status.Namespace = ns
+	if !granted {
+		if err := r.ensureGrants(ctx, env, ns, policy); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if len(bindings) > 0 {
 		// Before the chart: its pods read these Secrets.
 		if err := r.Applier.ApplyBindings(ctx, env, ns, bindings); err != nil {
@@ -423,6 +465,18 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		if err != nil {
 			if res, ok := r.rbacPropagating(ctx, env, ns, err); ok {
 				return res, nil
+			}
+			if errors.Is(err, apply.ErrClusterObjectConflict) {
+				stop(env, CondDeployed, metav1.ConditionFalse, ReasonClusterObjectConflict, err.Error())
+				failed("ClusterObjectConflict")
+				return ctrl.Result{RequeueAfter: pruneRetry}, nil // the owner may go away; nothing is ever taken over
+			}
+			if rbacForbidden(err) {
+				// An RBAC object over the ChartPolicy ceiling. The admin may widen the
+				// ceiling (the ClusterRole watch wakes us); the timer is a backstop.
+				stop(env, CondDeployed, metav1.ConditionFalse, ReasonApplyForbidden, forbiddenMessage(err))
+				failed("ApplyForbidden")
+				return ctrl.Result{RequeueAfter: systemRetry}, nil
 			}
 			stop(env, CondDeployed, metav1.ConditionFalse, ReasonApplyFailed, err.Error())
 			failed("ApplyFailed")
@@ -626,7 +680,7 @@ func setSequence(rev *v1.EnvironmentRevision, n int) {
 
 // renderAll fetches, renders and validates every component. A non-nil result
 // means the reconcile must stop and return it with the error.
-func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environment, rev *v1.EnvironmentRevision) ([]*unstructured.Unstructured, *ctrl.Result, error) {
+func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environment, rev *v1.EnvironmentRevision, policy policyDecision) ([]*unstructured.Unstructured, *ctrl.Result, error) {
 	ns := apply.NamespaceName(env.UID, env.Name)
 	bindings := map[string]string{}
 	for _, d := range rev.Spec.Dependencies {
@@ -646,6 +700,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 		}
 		objs, err := render.Render(ctx, files, render.Input{
 			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings,
+			System: env.Namespace + "/" + env.Spec.SystemName, AllowRBAC: policy.Kinds,
 		})
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -838,7 +893,7 @@ func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environmen
 	name := apply.NamespaceName(env.UID, env.Name)
 
 	if env.Annotations[AnnotationOrphan] == "true" {
-		orphaned := []string{"Namespace/" + name}
+		orphaned := []string{"Namespace/" + name, "ClusterRoleBinding/" + name + "-ceiling (if any)", "ClusterRoleBinding/" + name + "-rbac-writer (if any)"}
 		for _, ref := range env.Status.Inventory {
 			orphaned = append(orphaned, ref.Kind+"/"+ref.Name)
 		}
@@ -852,6 +907,15 @@ func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environmen
 	// stays until they are gone.
 	if done, res, err := r.deprovision(ctx, env); !done {
 		return res, err
+	}
+	// Namespace deletion does not remove cluster-scoped objects.
+	if err := r.Applier.DeleteClusterObjects(ctx, env, env.Status.Inventory); err != nil {
+		failed("ClusterRBACDelete")
+		r.log().Error("delete cluster-scoped objects", "environment", env.Name, "err", err)
+		msg := "deleting the environment's cluster-scoped RBAC failed (details in the manager log)"
+		r.setDeprovisioned(ctx, env, ReasonTeardownFailed, msg)
+		r.event(env, corev1.EventTypeWarning, ReasonTeardownFailed, msg)
+		return ctrl.Result{}, fmt.Errorf("delete cluster-scoped objects: %w", err)
 	}
 
 	var ns corev1.Namespace
@@ -892,4 +956,58 @@ func (r *EnvironmentReconciler) release(ctx context.Context, env *v1.Environment
 		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
 	}
 	return ctrl.Result{}, nil
+}
+
+// ensureGrants converges the apply identity's grants on the policy, recording
+// a failure as Deployed=False.
+func (r *EnvironmentReconciler) ensureGrants(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) error {
+	err := r.Applier.EnsureGrants(ctx, env, ns, policy.grants())
+	if err != nil {
+		r.log().Error("converge ChartPolicy grants", "environment", env.Name, "namespace", ns, "err", err)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, "granting the ChartPolicy's access failed (details in the manager log)")
+		failed("GrantsFailed")
+		return fmt.Errorf("ensure grants: %w", err)
+	}
+	return nil
+}
+
+// forbiddenMessage says which object the API server refused, when it is known.
+func forbiddenMessage(err error) string {
+	var oe *apply.ObjectError
+	if errors.As(err, &oe) {
+		return fmt.Sprintf("the API server refused %s %q: it exceeds what the environment may grant (the ChartPolicy ceiling): %v", oe.Kind, oe.Name, oe.Err)
+	}
+	return "the API server refused the apply: " + err.Error()
+}
+
+// revokeKinds deletes the applied RBAC objects of kinds the policy no longer
+// allows, and says so in a Warning Event. It reports whether any went.
+func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (bool, error) {
+	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds)
+	if err != nil {
+		r.log().Error("revoke RBAC objects the ChartPolicy no longer allows", "environment", env.Name, "err", err)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, "deleting RBAC objects the ChartPolicy no longer allows failed (details in the manager log)")
+		failed("PolicyRevoke")
+		return false, fmt.Errorf("revoke: %w", err)
+	}
+	if len(gone) == 0 {
+		return false, nil
+	}
+	names := make([]string, len(gone))
+	for i, g := range gone {
+		names[i] = g.Kind + "/" + g.Name
+	}
+	env.Status.Inventory = rest
+	r.event(env, corev1.EventTypeWarning, ReasonPolicyRevoked, "deleted because no ChartPolicy allows their kind any more: "+strings.Join(names, ", "))
+	return true, nil
+}
+
+// rbacForbidden reports whether err is the API server refusing an RBAC object.
+func rbacForbidden(err error) bool {
+	var oe *apply.ObjectError
+	if !errors.As(err, &oe) || !apierrors.IsForbidden(err) {
+		return false
+	}
+	_, ok := apply.RBACKind(v1.InventoryRef{Group: oe.Group, Kind: oe.Kind})
+	return ok
 }

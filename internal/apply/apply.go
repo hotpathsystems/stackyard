@@ -70,6 +70,11 @@ func (a *Applier) Forget(key types.NamespacedName) {
 			delete(a.clients, uid)
 		}
 	}
+	for uid, e := range a.grants {
+		if e.key == key {
+			delete(a.grants, uid)
+		}
+	}
 }
 
 func refOf(o *unstructured.Unstructured) v1.InventoryRef {
@@ -89,8 +94,18 @@ func (a *Applier) Apply(ctx context.Context, env *v1.Environment, ns string, obj
 	inv := make([]v1.InventoryRef, 0, len(objs))
 	seen := map[v1.InventoryRef]bool{}
 	for _, o := range objs {
-		if o.GetNamespace() != ns {
+		if want := ns; IsClusterScoped(o.GroupVersionKind().Group, o.GetKind()) {
+			want = "" // cluster-scoped: render guarantees it has no namespace
+			if o.GetNamespace() != want {
+				return unionRefs(prev, inv), fmt.Errorf("%s %q is cluster-scoped but has namespace %q", o.GetKind(), o.GetName(), o.GetNamespace())
+			}
+		} else if o.GetNamespace() != ns {
 			return unionRefs(prev, inv), fmt.Errorf("%s %q is in namespace %q, not %q", o.GetKind(), o.GetName(), o.GetNamespace(), ns)
+		}
+		if IsClusterScoped(o.GroupVersionKind().Group, o.GetKind()) {
+			if err := a.checkClusterObject(ctx, env, o); err != nil {
+				return unionRefs(prev, inv), &ObjectError{Kind: o.GetKind(), Group: o.GroupVersionKind().Group, Name: o.GetName(), Err: err}
+			}
 		}
 		obj := o.DeepCopy()
 		labels := obj.GetLabels()
@@ -100,7 +115,7 @@ func (a *Applier) Apply(ctx context.Context, env *v1.Environment, ns string, obj
 		labels[LabelEnvUID] = string(env.UID) // selects this environment in label-scoped caches
 		obj.SetLabels(labels)
 		if err := a.apply(ctx, c, obj); err != nil {
-			return unionRefs(prev, inv), fmt.Errorf("apply %s %q: %w", o.GetKind(), o.GetName(), err)
+			return unionRefs(prev, inv), &ObjectError{Kind: o.GetKind(), Group: o.GroupVersionKind().Group, Name: o.GetName(), Err: err}
 		}
 		r := refOf(o)
 		seen[r] = true
@@ -111,7 +126,14 @@ func (a *Applier) Apply(ctx context.Context, env *v1.Environment, ns string, obj
 		if seen[r] {
 			continue
 		}
-		if err := prune(ctx, c, env, ns, r); err != nil {
+		// The manager deletes cluster-scoped objects (its delete rights are
+		// confined to sy-* objects with the environment label), so pruning
+		// still works after a policy stopped granting the writer role.
+		pc, pns := c, ns
+		if IsClusterScoped(r.Group, r.Kind) {
+			pc, pns = a.Client, ""
+		}
+		if err := prune(ctx, pc, env, pns, r); err != nil {
 			// Keep it in the inventory so the next reconcile retries.
 			inv = append(inv, r)
 			if pruneErr == nil {
