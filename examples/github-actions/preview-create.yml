@@ -1,6 +1,5 @@
-# Creates (or updates) a stackyard Environment for a pull request when it is
-# labelled "preview", and redeploys it on every push while the label is on.
-# Copy to .github/workflows/ in the app repo and set the env values below.
+# Label a PR "preview" to get the Environment in .github/preview/environment.yaml
+# running its head commit; every push redeploys. Copy to .github/workflows/.
 name: preview-create
 
 on:
@@ -9,67 +8,73 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: preview-${{ github.event.number }}
+  pull-requests: read
 
 env:
-  NAMESPACE: previews       # namespace that holds the Environments
-  SYSTEM: shop              # the System to instantiate
-  COMPONENT: api            # the System component this repo builds
-  TTL: 72h                  # safety net if preview-delete never runs
+  MANIFEST: .github/preview/environment.yaml
+  PR: ${{ github.event.number }}
+  SHA: ${{ github.event.pull_request.head.sha }}
 
 jobs:
   create:
-    # Only when asked, and never for fork PRs (stackyard refuses them anyway).
+    # Open, labelled, same-repo PRs only (stackyard refuses forks anyway).
     if: >-
+      github.event.pull_request.state == 'open' &&
       contains(github.event.pull_request.labels.*.name, 'preview') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    # Job-level, so skipped events never take the slot: a newer push or the
+    # delete workflow cancels a create that is still waiting.
+    concurrency:
+      group: preview-${{ github.event.number }}
+      cancel-in-progress: true
     steps:
-      # Cluster access: a kubeconfig whose identity may only manage
-      # Environments in $NAMESPACE (see ci-rbac.yaml). Swap for your cloud's
-      # OIDC login action to avoid a stored credential.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # Swap for your cloud's OIDC login to avoid a stored credential.
       - name: Configure cluster access
         env:
           KUBECONFIG_DATA: ${{ secrets.STACKYARD_KUBECONFIG }}
         run: |
-          install -m 600 /dev/null "$RUNNER_TEMP/kubeconfig"
+          [ -n "$KUBECONFIG_DATA" ] || { echo "::error::secret STACKYARD_KUBECONFIG is not set"; exit 1; }
+          umask 077
           printf '%s' "$KUBECONFIG_DATA" > "$RUNNER_TEMP/kubeconfig"
           echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
 
-      # stackyard resolves the PR to its head commit and the commit to the
-      # image tag sha-<commit>, so your normal CI must push that image. Until it
-      # exists the Environment waits (ImageNotFound, retried every 30s).
-      # The commit annotation changes on every push, which triggers an
-      # immediate redeploy instead of waiting for the next resync.
-      - name: Apply Environment
+      # Your normal CI must push the image tag sha-<commit>; until it exists the
+      # Environment waits (ImageNotFound, retried every 30s; after 15m it
+      # reports ResolutionTimedOut and polls every 5m).
+      - name: Deploy
         env:
-          PR: ${{ github.event.number }}
-          SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          kubectl apply -n "$NAMESPACE" -f - <<EOF
-          apiVersion: stackyard.dev/v1alpha1
-          kind: Environment
-          metadata:
-            name: ${SYSTEM}-pr-${PR}
-            annotations:
-              stackyard.dev/commit: "${SHA}"
-          spec:
-            systemName: ${SYSTEM}
-            ttl: ${TTL}
-            components:
-              ${COMPONENT}:
-                pullRequest: ${PR}
-          EOF
-
-      - name: Wait for Ready
-        env:
-          PR: ${{ github.event.number }}
-        run: |
-          if ! kubectl wait -n "$NAMESPACE" "environment/${SYSTEM}-pr-${PR}" --for=condition=Ready --timeout=15m; then
-            kubectl get -n "$NAMESPACE" "environment/${SYSTEM}-pr-${PR}" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
-            exit 1
+          # A queued run carries the labels of its event: re-check the live PR.
+          wanted=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.state == "open" and any(.labels[]; .name == "preview")')
+          if [ "$wanted" != true ]; then
+            echo "::notice::PR closed or unlabelled since this run was queued; nothing to do"
+            exit 0
           fi
-          ns=$(kubectl get -n "$NAMESPACE" "environment/${SYSTEM}-pr-${PR}" -o jsonpath='{.status.namespace}')
-          echo "Preview ready in namespace $ns" >> "$GITHUB_STEP_SUMMARY"
+
+          env=$RUNNER_TEMP/environment.yaml
+          # shellcheck disable=SC2016 # literal: envsubst's list of variables to replace
+          envsubst '$PR $SHA' < "$MANIFEST" > "$env"
+          kubectl apply -f "$env"
+
+          # Pinning the commit changes the spec, so wait for Ready at the
+          # current generation: the previous commit's Ready never counts.
+          q='{.metadata.generation}/{.status.conditions[?(@.type=="Ready")].observedGeneration}/{.status.conditions[?(@.type=="Ready")].status}'
+          deadline=$((SECONDS + 900))
+          until s=$(kubectl get -f "$env" -o jsonpath="$q") && [ "${s%%/*}/True" = "${s#*/}" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::not Ready for ${SHA:0:7} after 15m"
+              kubectl get -f "$env" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+              exit 1
+            fi
+            sleep 10
+          done
+
+          ns=$(kubectl get -f "$env" -o jsonpath='{.status.namespace}')
+          [ -n "$ns" ] || { echo "::error::Ready but no status.namespace"; exit 1; }
+          echo "Preview for \`${SHA:0:7}\` ready in namespace \`$ns\`" >> "$GITHUB_STEP_SUMMARY"

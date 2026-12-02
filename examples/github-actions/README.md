@@ -1,21 +1,20 @@
 # GitHub Actions: PR previews
 
-Two workflows for an app repo:
+An app repo gets three files:
 
-- `preview-create.yml`: label a PR `preview` → an Environment `<system>-pr-<number>` running the PR's head commit for this repo's component (others run the System default). Every push redeploys.
-- `preview-delete.yml`: close the PR or remove the label → the Environment is deleted and stackyard tears everything down.
+- `environment.yaml` → `.github/preview/environment.yaml`: the preview Environment, a normal manifest with `${PR}` and `${SHA}` placeholders. Edit it like any Environment (System, namespace, dependencies, TTL).
+- `preview-create.yml` → `.github/workflows/`: label a PR `preview` and it applies the manifest, then waits until the PR's head commit is Ready. Every push redeploys.
+- `preview-delete.yml` → `.github/workflows/`: close the PR or remove the label and it deletes the same manifest; stackyard tears everything down.
 
 ## Setup (once)
 
-1. Create a `previews` namespace with a `System` in it (see `../shop/system.yaml`).
-2. Apply `ci-rbac.yaml` and bind it to your CI identity. It only grants Environment access in `previews`.
-3. Add the kubeconfig for that identity as the repo secret `STACKYARD_KUBECONFIG`, or replace the "Configure cluster access" step with your cloud's OIDC login.
-4. Copy both workflows to `.github/workflows/` and set `NAMESPACE`, `SYSTEM` and `COMPONENT`.
-5. Make sure your normal CI pushes the image tag stackyard looks up: `sha-<commit>` (or whatever the manager's `--image-tag-template` says).
+1. Create the manifest's namespace (`previews`) with the `System` it names (see `../shop/system.yaml`).
+2. Apply `ci-rbac.yaml` and bind it to your CI identity.
+3. Add that identity's kubeconfig as the repo secret `STACKYARD_KUBECONFIG`, or replace the "Configure cluster access" step with your cloud's OIDC login.
+4. Make sure your normal CI pushes the image tag stackyard looks up: `sha-<commit>` (or whatever the manager's `--image-tag-template` says).
 
 ## Notes
 
-- `ttl: 72h` deletes forgotten previews even if the delete workflow never runs.
-- Fork PRs are skipped; stackyard v0.1 refuses them too.
-- There is no URL yet: Ingress/HTTPRoute are not allowed kinds, so reach a preview with `kubectl port-forward -n <status.namespace> svc/<name> 8080:80`.
-- The fake GitHub used by `make e2e` serves every directory here as a repo; this one has no charts and is not used by the suite.
+- `ttl: 72h` counts from the last push (each push changes `stackyard.dev/extend`), so forgotten previews are deleted even if the delete workflow never runs. Annotate an Environment `stackyard.dev/pinned` to keep it past its TTL.
+- The workflows use the manifest from the PR's head commit, so a PR that edits it previews its own change.
+- There is no URL yet: Ingress and HTTPRoute are not allowed kinds. Reach a preview with `kubectl port-forward -n <status.namespace> svc/<chart's Service name> 8080:80`.

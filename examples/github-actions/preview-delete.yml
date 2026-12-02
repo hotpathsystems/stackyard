@@ -1,7 +1,6 @@
-# Deletes the pull request's stackyard Environment when the PR is closed
-# (merged or not) or the "preview" label is removed. stackyard then tears down
-# the namespace, workloads and dependencies (databases, roles, bindings).
-# Copy to .github/workflows/ next to preview-create.yml.
+# Close the PR or remove its "preview" label to delete the Environment in
+# .github/preview/environment.yaml; stackyard tears down the namespace and its
+# dependencies. Copy to .github/workflows/ next to preview-create.yml.
 name: preview-delete
 
 on:
@@ -11,31 +10,46 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: preview-${{ github.event.number }}
-
 env:
-  NAMESPACE: previews       # keep in sync with preview-create.yml
-  SYSTEM: shop
+  MANIFEST: .github/preview/environment.yaml
+  PR: ${{ github.event.number }}
+  SHA: ${{ github.event.pull_request.head.sha }}
 
 jobs:
   delete:
+    # On close only while still labelled: removing the label already deleted it.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.action == 'closed' || github.event.label.name == 'preview')
+      ((github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'preview')) ||
+       (github.event.action == 'unlabeled' && github.event.label.name == 'preview'))
     runs-on: ubuntu-latest
+    # Same group as preview-create: a delete cancels a create still waiting.
+    concurrency:
+      group: preview-${{ github.event.number }}
+      cancel-in-progress: true
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
       - name: Configure cluster access
         env:
           KUBECONFIG_DATA: ${{ secrets.STACKYARD_KUBECONFIG }}
         run: |
-          install -m 600 /dev/null "$RUNNER_TEMP/kubeconfig"
+          [ -n "$KUBECONFIG_DATA" ] || { echo "::error::secret STACKYARD_KUBECONFIG is not set"; exit 1; }
+          umask 077
           printf '%s' "$KUBECONFIG_DATA" > "$RUNNER_TEMP/kubeconfig"
           echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
 
-      # --wait=false: teardown (dependency deprovisioning, namespace deletion)
-      # runs in the cluster; the job does not need to sit through it.
+      # Teardown runs in the cluster, so don't wait for it here.
       - name: Delete Environment
-        env:
-          PR: ${{ github.event.number }}
-        run: kubectl delete -n "$NAMESPACE" "environment/${SYSTEM}-pr-${PR}" --ignore-not-found --wait=false
+        run: |
+          env=$RUNNER_TEMP/environment.yaml
+          # shellcheck disable=SC2016 # literal: envsubst's list of variables to replace
+          envsubst '$PR $SHA' < "$MANIFEST" > "$env"
+          out=$(kubectl delete -f "$env" --ignore-not-found --wait=false)
+          if [ -n "$out" ]; then
+            echo "$out"
+          else
+            echo "::warning::no Environment to delete (expired by its TTL, or the manifest's name/namespace changed)"
+          fi
