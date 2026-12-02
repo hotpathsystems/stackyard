@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -167,22 +170,62 @@ func (r *EnvironmentReconciler) SetupWithManager(ctx context.Context, mgr ctrl.M
 	deleting := predicate.NewPredicateFuncs(func(o client.Object) bool { return !o.GetDeletionTimestamp().IsZero() })
 	envMetrics.reader.Store(&r.Client)
 	// Annotations (extend, pinned) do not bump generation.
-	return ctrl.NewControllerManagedBy(mgr).
+	toEnv := handler.EnqueueRequestsFromMapFunc(r.envsForGuardrail)
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&v1.Environment{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, deleting))).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.envsForDeployment)).
 		Watches(&v1.System{}, handler.EnqueueRequestsFromMapFunc(r.envsForSystem)).
 		Watches(&v1.DependencyClass{}, handler.EnqueueRequestsFromMapFunc(r.envsForClass)).
 		Watches(&v1.ChartPolicy{}, handler.EnqueueRequestsFromMapFunc(r.envsForPolicy)).
 		Watches(&rbacv1.ClusterRole{}, handler.EnqueueRequestsFromMapFunc(r.envsForCeiling)).
-		WithOptions(controller.Options{MaxConcurrentReconciles: max(r.MaxConcurrent, 1)}).
-		Complete(r)
+		// Guardrails (cache limited to our label): delete, or a content edit. Quota
+		// status and our own no-op re-applies must not wake us.
+		Watches(&networkingv1.NetworkPolicy{}, toEnv, builder.WithPredicates(guardrailEdited(func(a, b *networkingv1.NetworkPolicy) bool { return a.Generation == b.Generation }))).
+		Watches(&rbacv1.RoleBinding{}, toEnv, builder.WithPredicates(guardrailEdited(func(a, b *rbacv1.RoleBinding) bool {
+			return equality.Semantic.DeepEqual(a.Subjects, b.Subjects) && a.RoleRef == b.RoleRef
+		}))).
+		Watches(&corev1.ResourceQuota{}, toEnv, builder.WithPredicates(guardrailEdited(func(a, b *corev1.ResourceQuota) bool {
+			return equality.Semantic.DeepEqual(a.Spec, b.Spec)
+		}))).
+		Watches(&corev1.LimitRange{}, toEnv, builder.WithPredicates(guardrailEdited(func(a, b *corev1.LimitRange) bool {
+			return equality.Semantic.DeepEqual(a.Spec, b.Spec)
+		}))).
+		Watches(&corev1.ServiceAccount{}, toEnv, builder.WithPredicates(guardrailEdited(func(a, b *corev1.ServiceAccount) bool {
+			return equality.Semantic.DeepEqual(a.AutomountServiceAccountToken, b.AutomountServiceAccountToken) &&
+				equality.Semantic.DeepEqual(a.Secrets, b.Secrets)
+		}))).
+		WithOptions(controller.Options{MaxConcurrentReconciles: max(r.MaxConcurrent, 1)})
+	return b.Complete(r)
+}
+
+// guardrailEdited enqueues on Delete, and on Update when the labels or what
+// same reports as content changed. Create events are ignored.
+func guardrailEdited[T client.Object](same func(a, b T) bool) predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			o, n := e.ObjectOld.(T), e.ObjectNew.(T)
+			return !maps.Equal(o.GetLabels(), n.GetLabels()) || !same(o, n)
+		},
+	}
 }
 
 func (r *EnvironmentReconciler) envsForDeployment(ctx context.Context, o client.Object) []reconcile.Request {
+	return r.envsInNamespace(ctx, o, "DeploymentWatchList")
+}
+
+func (r *EnvironmentReconciler) envsForGuardrail(ctx context.Context, o client.Object) []reconcile.Request {
+	return r.envsInNamespace(ctx, o, "GuardrailWatchList")
+}
+
+// envsInNamespace maps an object in a workload namespace to its Environment.
+func (r *EnvironmentReconciler) envsInNamespace(ctx context.Context, o client.Object, metric string) []reconcile.Request {
 	var list v1.EnvironmentList
 	if err := r.List(ctx, &list, client.MatchingFields{idxStatusNS: o.GetNamespace()}); err != nil {
-		failed("DeploymentWatchList")
-		r.log().Error("list environments for deployment", "namespace", o.GetNamespace(), "err", err)
+		failed(metric)
+		r.log().Error("list environments for workload namespace", "metric", metric, "namespace", o.GetNamespace(), "err", err)
 		return nil
 	}
 	return requestsFor(list.Items, func(*v1.Environment) bool { return true })

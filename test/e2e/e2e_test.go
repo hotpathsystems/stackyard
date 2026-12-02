@@ -278,6 +278,26 @@ func TestE2E(t *testing.T) {
 		}
 	})
 
+	t.Run("GuardrailRepair", func(t *testing.T) {
+		if nsA == "" {
+			t.Skip("ShopReady did not complete")
+		}
+		key := types.NamespacedName{Namespace: nsA, Name: "default-deny"}
+		var np networkingv1.NetworkPolicy
+		if err := c.Get(ctx, key, &np); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Delete(ctx, &np); err != nil {
+			t.Fatal(err)
+		}
+		// Only the guardrail watch is this fast; the resync is minutes away.
+		eventually(t, 20*time.Second, "default-deny restored", func(ctx context.Context) (bool, error) {
+			var got networkingv1.NetworkPolicy
+			err := c.Get(ctx, key, &got)
+			return err == nil && got.UID != np.UID, client.IgnoreNotFound(err)
+		})
+	})
+
 	t.Run("NetworkIsolation", func(t *testing.T) {
 		if nsA == "" {
 			t.Skip("ShopReady did not complete")

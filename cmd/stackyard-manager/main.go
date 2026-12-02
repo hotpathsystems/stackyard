@@ -16,6 +16,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
@@ -194,9 +195,15 @@ func run() error {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: scheme,
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.Namespace{}:   ownedOnly,
-			&appsv1.Deployment{}:  ownedOnly,
-			&rbacv1.ClusterRole{}: {Label: labels.NewSelector().Add(*ceiling)},
+			&corev1.Namespace{}:  ownedOnly,
+			&appsv1.Deployment{}: ownedOnly,
+			// Guardrails: only ours are cached and watched, never the rest of the cluster's objects.
+			&networkingv1.NetworkPolicy{}: ownedOnly,
+			&corev1.ResourceQuota{}:       ownedOnly,
+			&corev1.LimitRange{}:          ownedOnly,
+			&corev1.ServiceAccount{}:      ownedOnly,
+			&rbacv1.RoleBinding{}:         ownedOnly,
+			&rbacv1.ClusterRole{}:         {Label: labels.NewSelector().Add(*ceiling)},
 		}},
 		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 		Metrics: metricsserver.Options{

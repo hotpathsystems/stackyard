@@ -119,7 +119,10 @@ func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egre
 		return "", fmt.Errorf("%w: %q", ErrNamespaceConflict, ns)
 	}
 
-	meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: ns} }
+	// The env-uid label is what the manager's label-scoped cache and guardrail watches select on.
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{LabelEnvUID: string(env.UID)}}
+	}
 	quota := a.Quota
 	if quota == nil {
 		quota = DefaultQuota()

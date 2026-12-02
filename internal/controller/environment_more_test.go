@@ -354,9 +354,10 @@ func TestStatusPatchErrorIsNeverTerminal(t *testing.T) {
 	}
 }
 
-// Runs a real manager: exercises the watches, the status.namespace index and
-// the event filtering that direct Reconcile calls skip.
-func TestManagerDrivesEnvironmentToReady(t *testing.T) {
+// startManager runs a real manager: it exercises the watches, the
+// status.namespace index and the event filtering that direct Reconcile calls skip.
+func startManager(t *testing.T) (context.Context, *applyCount) {
+	t.Helper()
 	needEnv(t)
 	mgr, err := ctrl.NewManager(testRest, ctrl.Options{
 		Scheme:     scheme,
@@ -366,11 +367,12 @@ func TestManagerDrivesEnvironmentToReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	counted := &applyCount{Client: mgr.GetClient()}
 	r := &EnvironmentReconciler{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme,
 		Charts:  reconciler().Charts,
-		Applier: &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: testRest, Scheme: scheme},
-		// Long timers: only the Deployment and System watches can move the environment along.
+		Applier: &apply.Applier{Client: counted, Reader: mgr.GetAPIReader(), Config: testRest, Scheme: scheme},
+		// Long timers: only the watches can move the environment along.
 		RequeueAfter: time.Hour, ReadyRequeueAfter: time.Hour,
 	}
 	if err := r.SetupWithManager(t.Context(), mgr); err != nil {
@@ -379,7 +381,12 @@ func TestManagerDrivesEnvironmentToReady(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
-	defer func() { cancel(); <-done }()
+	t.Cleanup(func() { cancel(); <-done })
+	return ctx, counted
+}
+
+func TestManagerDrivesEnvironmentToReady(t *testing.T) {
+	ctx, _ := startManager(t)
 
 	// The System appears after the Environment: the System watch must wake it up.
 	ns := newNS(t)
