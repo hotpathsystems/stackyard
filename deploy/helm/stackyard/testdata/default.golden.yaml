@@ -13,6 +13,24 @@ metadata:
     helm.sh/chart: stackyard-0.1.0
 
 ---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stackyard-preview
+  namespace: stackyard-system
+  labels:
+    app.kubernetes.io/name: stackyard
+    app.kubernetes.io/instance: stackyard
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: stackyard-0.1.0
+data:
+  domain: ""
+  ingressClass: ""
+  ingressAnnotations: ""
+
+---
 # Source: stackyard/templates/crds/stackyard.dev_chartpolicies.yaml
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -1949,6 +1967,75 @@ spec:
 
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
+# Fences Ingresses in environment namespaces to the preview host. Hand-written.
+#
+# stackyard-preview-ingress: in any namespace labelled stackyard.dev/environment-uid
+# (an environment's workload namespace), an Ingress is admitted only if it claims
+# exactly <preview-label>.<domain>, where preview-label is the namespace label the
+# manager stamps (16 hex characters; CEL cannot hash). It must use the configured
+# class, carry only allowlisted annotations, have no default backend, route only to
+# Services, and use Prefix/Exact paths of plain characters. It applies to every
+# user, not only the apply identity: a ChartPolicy-granted workload, or a person
+# with namespace RBAC, is fenced the same way as a rendered chart.
+#
+# Settings come from the ConfigMap stackyard-preview (domain, ingressClass,
+# ingressAnnotations as a comma list), rendered by the Helm chart from
+# preview.*. An empty domain, or a missing ConfigMap, refuses every Ingress there.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-preview-ingress
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: stackyard.dev/environment-uid
+          operator: Exists
+    resourceRules:
+      - apiGroups: [networking.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE]
+        resources: [ingresses]
+  variables:
+    - name: setting
+      expression: "has(params.data) ? params.data : {}"
+    - name: domain
+      expression: "'domain' in variables.setting ? variables.setting['domain'] : ''"
+    - name: label
+      expression: >-
+        has(namespaceObject.metadata.labels) && 'stackyard.dev/preview-label' in namespaceObject.metadata.labels
+        ? namespaceObject.metadata.labels['stackyard.dev/preview-label'] : ''
+    - name: host
+      expression: "variables.label + '.' + variables.domain"
+    - name: allowed
+      expression: "'ingressAnnotations' in variables.setting ? variables.setting['ingressAnnotations'].split(',') : []"
+  validations:
+    - expression: "variables.domain != ''"
+      message: "preview Ingress is not enabled on this cluster (no preview domain set)"
+    - expression: "variables.label.matches('^[0-9a-f]{16}$')"
+      message: "the environment namespace has no stackyard.dev/preview-label; only the manager sets it"
+    - expression: "has(object.spec.ingressClassName) && 'ingressClass' in variables.setting && object.spec.ingressClassName == variables.setting['ingressClass']"
+      message: "spec.ingressClassName must be the cluster's preview ingress class"
+    - expression: "!has(object.spec.defaultBackend)"
+      message: "spec.defaultBackend is not allowed"
+    - expression: "has(object.spec.rules) && size(object.spec.rules) > 0 && object.spec.rules.all(r, has(r.host) && r.host == variables.host)"
+      message: "every rule must set host to the environment's preview host (status.host)"
+    - expression: >-
+        !has(object.spec.rules) || object.spec.rules.all(r, !has(r.http) || r.http.paths.all(p,
+        has(p.backend.service) && !has(p.backend.resource) && p.pathType in ['Prefix', 'Exact'] &&
+        has(p.path) && p.path.matches('^/[A-Za-z0-9._~/%-]*$')))
+      message: "paths must route to a Service with pathType Prefix or Exact and a path of letters, digits and ._~/%-"
+    - expression: "!has(object.spec.tls) || object.spec.tls.all(t, !has(t.hosts) || t.hosts.all(h, h == variables.host))"
+      message: "spec.tls hosts must be the environment's preview host"
+    - expression: "!has(object.metadata.annotations) || object.metadata.annotations.all(k, k in variables.allowed)"
+      message: "Ingress annotations must be on the cluster's preview annotation allowlist"
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
@@ -1985,4 +2072,18 @@ metadata:
   name: stackyard-apply-scope
 spec:
   policyName: stackyard-apply-scope
+  validationActions: [Deny]
+
+---
+# Source: stackyard/templates/policy/manager-vaps.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-preview-ingress
+spec:
+  policyName: stackyard-preview-ingress
+  paramRef:
+    name: stackyard-preview
+    namespace: stackyard-system
+    parameterNotFoundAction: Deny
   validationActions: [Deny]
