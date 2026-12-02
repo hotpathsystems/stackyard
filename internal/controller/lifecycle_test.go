@@ -100,6 +100,13 @@ func newLC(t *testing.T, objs ...client.Object) *lc {
 				}
 			}
 			return c.Update(ctx, obj, opts...)
+		}, Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+			if l.updateErr != nil { // the finalizer is written with a metadata patch
+				if err := l.updateErr(obj); err != nil {
+					return err
+				}
+			}
+			return c.Patch(ctx, obj, p, opts...)
 		}, SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
 			if l.patchErr != nil {
 				return l.patchErr
