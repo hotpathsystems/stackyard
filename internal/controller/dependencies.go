@@ -49,6 +49,8 @@ const (
 // elsewhere is a different provisioned dependency.
 func target(s v1.DependencyClassSpec) string {
 	switch {
+	case s.Postgres != nil && s.Postgres.Connection != nil:
+		return "postgres-direct/" + s.Postgres.Connection.SecretNamespace + "/" + s.Postgres.Connection.SecretName
 	case s.Postgres != nil:
 		return "postgres/" + s.Postgres.ClusterNamespace + "/" + s.Postgres.ClusterName
 	case s.External != nil:
@@ -96,6 +98,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		data    = map[string]map[string][]byte{}
 		egress  []networkingv1.NetworkPolicyEgressRule
 		waiting []string
+		notices []string
 	)
 	for _, d := range rdeps {
 		class := classes[d.ClassName]
@@ -120,6 +123,11 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 			return fail(err)
 		default:
 			data[d.BindingSecretName] = b
+			if n, ok := p.(deps.Noter); ok {
+				if msg := n.Notice(deps.Request{Env: env, Dep: d, Class: class}); msg != "" && !slices.Contains(notices, msg) {
+					notices = append(notices, msg)
+				}
+			}
 		}
 	}
 	if len(waiting) > 0 {
@@ -127,7 +135,11 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		failed(v1.ReasonDependencyProvisioning)
 		return nil, nil, &ctrl.Result{RequeueAfter: provisionPoll}, nil
 	}
-	setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonProvisioned, "all dependencies are provisioned and bound")
+	msg := "all dependencies are provisioned and bound"
+	if len(notices) > 0 {
+		msg += ". Note: " + strings.Join(notices, ". ")
+	}
+	setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonProvisioned, msg)
 	return data, egress, nil, nil
 }
 

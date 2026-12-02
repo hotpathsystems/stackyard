@@ -2,7 +2,7 @@
 
 stackyard is a Kubernetes controller that provisions isolated environments for multi-repo software systems. A **System** declares the components (Helm charts that live in git repos, plus an image each) and the dependencies they need. An **Environment** picks a git commit per component and a dependency class per dependency, and the controller turns that into a running, namespaced copy of the whole system.
 
-For each Environment the controller resolves refs, pull requests and image tags to exact commits and image digests, provisions dependencies (a logical database on a shared CloudNativePG cluster, or a pointer to an existing external service), renders the charts client-side, validates the output against an allowlist, and applies it into a dedicated, locked-down namespace. Environments expire on a TTL and are torn down completely, dependencies included. It is driven with plain `kubectl`.
+For each Environment the controller resolves refs, pull requests and image tags to exact commits and image digests, provisions dependencies (a logical database on a shared CloudNativePG cluster or on a managed PostgreSQL such as Cloud SQL, or a pointer to an existing external service), renders the charts client-side, validates the output against an allowlist, and applies it into a dedicated, locked-down namespace. Environments expire on a TTL and are torn down completely, dependencies included. It is driven with plain `kubectl`.
 
 ## Status
 
@@ -12,7 +12,7 @@ For each Environment the controller resolves refs, pull requests and image tags 
 
 | Kind | Scope | Owned by | What it is |
 |---|---|---|---|
-| `DependencyClass` | cluster | platform admin | A way to satisfy a dependency: `postgres` (a database on a shared CloudNativePG cluster) or `external` (a Secret, plus the egress to allow). |
+| `DependencyClass` | cluster | platform admin | A way to satisfy a dependency: `postgres` (a database on a shared CloudNativePG cluster or, in direct mode, on any PostgreSQL) or `external` (a Secret, plus the egress to allow). |
 | `System` | namespace (a team's) | the team | The components (repo, chart path, image) and dependencies (allowed classes) of one product. |
 | `Environment` | same namespace as its System | the team | One instance of the System: a commit per component, a class per dependency, an optional `ttl`. |
 | `EnvironmentRevision` | same namespace as its Environment | the controller | The immutable resolved result: commits and image digests only, never tags or branches. |
@@ -102,8 +102,45 @@ Narrowing or deleting a policy takes effect at the next reconcile: the environme
 - Kubernetes **1.32 or newer**. stackyard relies on ValidatingAdmissionPolicy (GA in 1.30), CRD CEL validation including the `isCIDR`/`cidr()` library (on by default since 1.31, GA in 1.33) and CRD `selectableFields` (GA in 1.32). Minimum 1.32 (untested); CI tests 1.34 (kind) and 1.37 (envtest).
 - A CNI that enforces `NetworkPolicy` (environment isolation depends on it).
 - Helm 3.8 or newer to install the chart (OCI support).
-- For `postgres` classes: a [CloudNativePG](https://cloudnative-pg.io) cluster with `enableSuperuserAccess: true` (tested with v1.30).
+- For `postgres` classes: a [CloudNativePG](https://cloudnative-pg.io) cluster with `enableSuperuserAccess: true` (tested with v1.30), or any PostgreSQL you can reach with an admin role that is a superuser or has `CREATEROLE` and `CREATEDB` (direct mode, below; tested with 17).
 - Charts must be in GitHub repos reachable from the manager, and their images pinned by digest after resolution (the registry must be in the allowlist).
+
+## Managed PostgreSQL (Cloud SQL, AlloyDB, RDS, ...)
+
+A `postgres` class can use any PostgreSQL instead of an in-cluster CloudNativePG: set `connection` (an admin connection Secret) and `egress` (where pods reach the instance) instead of `clusterName` and `clusterNamespace`. Each Environment still gets its own database and role. The admin role needs `CREATEROLE` and `CREATEDB` (Cloud SQL's default `postgres` user has both) or superuser.
+
+```sh
+# Admin connection Secret, in a namespace of its own (see config/rbac/examples/direct-connection.yaml).
+kubectl create ns cloudsql
+kubectl -n cloudsql create secret generic cloudsql-admin \
+  --from-literal=host=10.20.0.5 --from-literal=username=postgres --from-literal=password='...' \
+  --from-literal=sslmode=verify-ca \
+  --from-literal=ca.crt="$(gcloud sql instances describe my-instance --format='value(serverCaCert.cert)')"
+kubectl apply -f config/rbac/examples/direct-connection.yaml   # edit namespace and Secret name first
+```
+
+```yaml
+apiVersion: stackyard.dev/v1alpha1
+kind: DependencyClass
+metadata:
+  name: cloudsql
+spec:
+  type: postgres
+  postgres:
+    connection: {secretName: cloudsql-admin, secretNamespace: cloudsql}
+    egress:
+      - {cidr: 10.20.0.5/32, ports: [5432]}
+    connectionLimit: 10
+    reserveConnections: 20
+```
+
+Admin Secret keys: `host`, `username`, `password`, `ca.crt` (required); `port` (default 5432), `database` (default `postgres`), `tlsServerName`, `sslmode` (`verify-full`, the default, or `verify-ca`).
+
+- **Private IP with Cloud SQL's default per-instance CA:** `sslmode: verify-ca`. That certificate carries no name for the IP, so the chain is checked and the name is not.
+- **A DNS name with a shared or customer-managed CA:** leave `sslmode` unset (`verify-full`) and use the DNS name as `host`; set `tlsServerName` if the manager must check another name than `host`.
+- Pods connect with the same `host`, `port` and `ca.crt` (in the binding Secret) and the Secret's `sslmode`.
+- A non-superuser admin cannot close `postgres` and `template1` to PUBLIC; `DependenciesReady` then says so. Revoke it as the instance owner (`REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC`). Environments stay isolated from each other either way.
+- A `template` must be `IS_TEMPLATE true` or owned by the admin role. See [docs/security.md](docs/security.md) for the other limits.
 
 ## Install
 
@@ -117,7 +154,7 @@ Create and label the namespace first so the manager never runs unrestricted. The
 
 Verify the signatures first (see [docs/security.md](docs/security.md#verifying-releases)). Two things the chart deliberately does not do:
 
-- **Grant dependency access.** For each `postgres` or `external` class a cluster admin applies a Role next to the dependency; copy and edit the examples in [`config/rbac/examples/`](config/rbac/examples).
+- **Grant dependency access.** For each `postgres` (CNPG or direct) or `external` class a cluster admin applies a Role next to the dependency; copy and edit the examples in [`config/rbac/examples/`](config/rbac/examples).
 - **Create a GitHub token.** Without `github.tokenSecret` GitHub is called unauthenticated (60 requests/hour). Create a Secret with key `token` and set the value.
 
 CRDs are copied from `config/crd` by `make generate`. With `crds.install=false` you manage them yourself.

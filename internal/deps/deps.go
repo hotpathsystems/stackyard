@@ -10,7 +10,10 @@ import (
 	"errors"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 )
@@ -74,5 +77,26 @@ type Provider interface {
 	Egress(class v1.DependencyClass) []networkingv1.NetworkPolicyEgressRule
 }
 
+// Noter is implemented by providers that can attach a warning to a dependency
+// that is ready (something the admin should know, but that does not stop the
+// environment). Notice does no I/O.
+type Noter interface {
+	Notice(req Request) string
+}
+
 // Registry maps a class type to its provider.
 type Registry map[v1.DependencyType]Provider
+
+// EgressRules turns declared egress destinations into NetworkPolicy rules:
+// TCP to each CIDR on its ports.
+func EgressRules(egress []v1.ExternalEgress) []networkingv1.NetworkPolicyEgressRule {
+	var rules []networkingv1.NetworkPolicyEgressRule
+	for _, e := range egress {
+		r := networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: e.CIDR}}}}
+		for _, port := range e.Ports {
+			r.Ports = append(r.Ports, networkingv1.NetworkPolicyPort{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(port))})
+		}
+		rules = append(rules, r)
+	}
+	return rules
+}

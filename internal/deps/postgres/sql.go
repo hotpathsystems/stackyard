@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -22,6 +23,12 @@ import (
 // so databases hardened by an older stackyard are hardened again.
 const hardenVersion = "2"
 
+// sslmode values a direct connection may use.
+const (
+	sslVerifyFull = "verify-full"
+	sslVerifyCA   = "verify-ca"
+)
+
 // conn is the part of *pgx.Conn the provider uses.
 type conn interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -30,8 +37,9 @@ type conn interface {
 }
 
 // dial connects with dsn. With caPEM the server certificate is verified
-// against it and against the DSN's host name (verify-full).
-func dial(ctx context.Context, dsn string, caPEM []byte) (conn, error) {
+// against it: for the DSN's sslmode=verify-ca the chain only, otherwise the
+// chain and the name serverName (the DSN host when empty), as verify-full.
+func dial(ctx context.Context, dsn string, caPEM []byte, serverName string) (conn, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
@@ -41,13 +49,46 @@ func dial(ctx context.Context, dsn string, caPEM []byte) (conn, error) {
 		if !pool.AppendCertsFromPEM(caPEM) {
 			return nil, errors.New("the CA certificate is not valid PEM")
 		}
-		cfg.TLSConfig = &tls.Config{RootCAs: pool, ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
+		if serverName == "" {
+			serverName = cfg.Host
+		}
+		cfg.TLSConfig = &tls.Config{RootCAs: pool, ServerName: serverName, MinVersion: tls.VersionTLS12}
+		if u, err := url.Parse(dsn); err == nil && u.Query().Get("sslmode") == sslVerifyCA {
+			// The chain is checked, the name is not (a Cloud SQL server
+			// certificate carries no usable name or IP).
+			cfg.TLSConfig.InsecureSkipVerify = true
+			cfg.TLSConfig.VerifyPeerCertificate = verifyChain(pool)
+		}
 	}
 	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// verifyChain checks the server's certificate chain against roots and nothing else.
+func verifyChain(roots *x509.CertPool) func([][]byte, [][]*x509.Certificate) error {
+	return func(raw [][]byte, _ [][]*x509.Certificate) error {
+		if len(raw) == 0 {
+			return errors.New("the server sent no certificate")
+		}
+		opts := x509.VerifyOptions{Roots: roots, Intermediates: x509.NewCertPool(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		var leaf *x509.Certificate
+		for i, r := range raw {
+			c, err := x509.ParseCertificate(r)
+			if err != nil {
+				return err
+			}
+			if i == 0 {
+				leaf = c
+			} else {
+				opts.Intermediates.AddCert(c)
+			}
+		}
+		_, err := leaf.Verify(opts)
+		return err
+	}
 }
 
 // closeConn closes c on a fresh context, so a cancelled reconcile still
@@ -198,13 +239,23 @@ func dropDatabase(ctx context.Context, c conn, db string) error {
 
 // session opens superuser connections to one cluster.
 type session struct {
-	dial func(ctx context.Context, dsn string, ca []byte) (conn, error)
-	dsn  func(db string) string
-	ca   []byte
+	dial       func(ctx context.Context, dsn string, ca []byte, serverName string) (conn, error)
+	dsn        func(db string) string
+	ca         []byte
+	serverName string   // certificate name to verify; the DSN host when empty
+	maint      string   // maintenance database; postgres when empty
+	shared     []string // databases the role may hold privileges in; postgres and template1 when empty
+}
+
+func (s *session) maintDB() string {
+	if s.maint != "" {
+		return s.maint
+	}
+	return "postgres"
 }
 
 func (s *session) open(ctx context.Context, db string) (conn, error) {
-	c, err := s.dial(ctx, s.dsn(db), s.ca)
+	c, err := s.dial(ctx, s.dsn(db), s.ca, s.serverName)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to database %s: %w", db, err)
 	}
@@ -214,7 +265,11 @@ func (s *session) open(ctx context.Context, db string) (conn, error) {
 // dropOwned removes the role's privileges in the shared databases, which
 // DROP ROLE would otherwise refuse over. The role's own database is already gone.
 func (s *session) dropOwned(ctx context.Context, role string) error {
-	for _, db := range []string{"postgres", "template1"} {
+	dbs := s.shared
+	if len(dbs) == 0 {
+		dbs = []string{"postgres", "template1"}
+	}
+	for _, db := range dbs {
 		if err := func() error {
 			c, err := s.open(ctx, db)
 			if err != nil {
@@ -234,7 +289,7 @@ func (s *session) dropOwned(ctx context.Context, role string) error {
 }
 
 func (s *session) dropRole(ctx context.Context, role string) error {
-	c, err := s.open(ctx, "postgres")
+	c, err := s.open(ctx, s.maintDB())
 	if err != nil {
 		return err
 	}
@@ -243,7 +298,7 @@ func (s *session) dropRole(ctx context.Context, role string) error {
 }
 
 func (s *session) dropDatabase(ctx context.Context, db string) error {
-	c, err := s.open(ctx, "postgres")
+	c, err := s.open(ctx, s.maintDB())
 	if err != nil {
 		return err
 	}
@@ -258,7 +313,7 @@ func (s *session) harden(ctx context.Context, db, role string, spec *v1.Postgres
 	if err != nil {
 		return err
 	}
-	c, err := s.open(ctx, "postgres")
+	c, err := s.open(ctx, s.maintDB())
 	if err != nil {
 		return err
 	}

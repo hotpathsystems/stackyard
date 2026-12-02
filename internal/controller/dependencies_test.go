@@ -468,3 +468,32 @@ func TestRBACPropagating(t *testing.T) {
 		})
 	}
 }
+
+type noticeProvider struct {
+	*fakeProvider
+	note string
+}
+
+func (n noticeProvider) Notice(deps.Request) string { return n.note }
+
+// A provider's notice rides along with the ready message, once however many
+// dependencies repeat it; a provider without notices changes nothing.
+func TestProviderNoticeIsShownOnceWithTheReadyMessage(t *testing.T) {
+	f := newFake()
+	r, env := fixture(t, commitGood, func(s *v1.System, _ *v1.Environment) {
+		ensureClass(t, "pg-notice", v1.DependencyTypePostgres)
+		dep := func(name string) v1.SystemDependency {
+			return v1.SystemDependency{Name: name, Type: v1.DependencyTypePostgres, DefaultClass: "pg-notice", AllowedClasses: []string{"pg-notice"}}
+		}
+		s.Spec.Dependencies = []v1.SystemDependency{dep("db1"), dep("db2")}
+	})
+	r.Providers = deps.Registry{v1.DependencyTypePostgres: noticeProvider{f, "PUBLIC can still CONNECT"}}
+	got, _, err := reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := wantCond(t, got, CondDependenciesReady, metav1.ConditionTrue, "Provisioned")
+	if n := strings.Count(c.Message, "PUBLIC can still CONNECT"); n != 1 || !strings.HasPrefix(c.Message, "all dependencies are provisioned and bound") {
+		t.Errorf("message = %q, want the notice exactly once after the usual text", c.Message)
+	}
+}

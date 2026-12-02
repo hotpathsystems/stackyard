@@ -263,15 +263,36 @@ spec:
                 minimum: 1
                 type: integer
               postgres:
-                description: PostgresClassSpec provisions a logical database on a
-                  shared CloudNativePG cluster.
+                description: |-
+                  PostgresClassSpec provisions a logical database per Environment, either on a
+                  shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
+                  Postgres reachable with an admin connection Secret (connection and egress:
+                  Cloud SQL, AlloyDB, RDS, a plain server).
                 properties:
                   clusterName:
+                    description: ClusterName and ClusterNamespace name the CloudNativePG
+                      Cluster. Both or neither.
                     minLength: 1
                     type: string
                   clusterNamespace:
                     minLength: 1
                     type: string
+                  connection:
+                    description: |-
+                      Connection selects direct mode: the Secret holds an admin connection
+                      (keys host, port, username, password, ca.crt; optional database,
+                      tlsServerName, sslmode).
+                    properties:
+                      secretName:
+                        minLength: 1
+                        type: string
+                      secretNamespace:
+                        minLength: 1
+                        type: string
+                    required:
+                    - secretName
+                    - secretNamespace
+                    type: object
                   connectionLimit:
                     default: 10
                     description: |-
@@ -280,6 +301,48 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  egress:
+                    description: |-
+                      Egress lists the destinations Environment pods may reach (direct mode):
+                      the managed instance is outside the cluster, and every environment
+                      namespace is default-deny.
+                    items:
+                      description: ExternalEgress allows TCP egress to one CIDR on
+                        the listed ports.
+                      properties:
+                        cidr:
+                          maxLength: 64
+                          type: string
+                          x-kubernetes-validations:
+                          - message: must be a CIDR
+                            rule: isCIDR(self)
+                          - message: must not be a /0 (everything)
+                            rule: '!isCIDR(self) || cidr(self).prefixLength() > 0'
+                          - message: must not overlap link-local 169.254.0.0/16 (cloud
+                              metadata)
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 4
+                              || !(cidr(self).containsCIDR(''169.254.0.0/16'') ||
+                              cidr(''169.254.0.0/16'').containsCIDR(self))'
+                          - message: must not overlap link-local fe80::/10
+                            rule: '!isCIDR(self) || cidr(self).ip().family() != 6
+                              || !(cidr(self).containsCIDR(''fe80::/10'') || cidr(''fe80::/10'').containsCIDR(self))'
+                        ports:
+                          items:
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          maxItems: 16
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                      required:
+                      - cidr
+                      - ports
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
                   idleInTransactionSessionTimeout:
                     type: string
                     x-kubernetes-validations:
@@ -311,10 +374,18 @@ spec:
                     description: Template is an admin-provided template database to
                       copy.
                     type: string
-                required:
-                - clusterName
-                - clusterNamespace
                 type: object
+                x-kubernetes-validations:
+                - message: exactly one of connection or clusterName+clusterNamespace
+                    must be set
+                  rule: has(self.connection) != (has(self.clusterName) || has(self.clusterNamespace))
+                - message: clusterName and clusterNamespace must be set together
+                  rule: has(self.connection) || (has(self.clusterName) && has(self.clusterNamespace))
+                - message: connection requires a non-empty egress
+                  rule: '!has(self.connection) || (has(self.egress) && size(self.egress)
+                    > 0)'
+                - message: connection does not support poolerServiceName
+                  rule: '!has(self.connection) || !has(self.poolerServiceName)'
               type:
                 description: DependencyType is the kind of a dependency or the class
                   that satisfies it.
@@ -825,15 +896,36 @@ spec:
                           minimum: 1
                           type: integer
                         postgres:
-                          description: PostgresClassSpec provisions a logical database
-                            on a shared CloudNativePG cluster.
+                          description: |-
+                            PostgresClassSpec provisions a logical database per Environment, either on a
+                            shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
+                            Postgres reachable with an admin connection Secret (connection and egress:
+                            Cloud SQL, AlloyDB, RDS, a plain server).
                           properties:
                             clusterName:
+                              description: ClusterName and ClusterNamespace name the
+                                CloudNativePG Cluster. Both or neither.
                               minLength: 1
                               type: string
                             clusterNamespace:
                               minLength: 1
                               type: string
+                            connection:
+                              description: |-
+                                Connection selects direct mode: the Secret holds an admin connection
+                                (keys host, port, username, password, ca.crt; optional database,
+                                tlsServerName, sslmode).
+                              properties:
+                                secretName:
+                                  minLength: 1
+                                  type: string
+                                secretNamespace:
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - secretName
+                              - secretNamespace
+                              type: object
                             connectionLimit:
                               default: 10
                               description: |-
@@ -842,6 +934,50 @@ spec:
                               format: int32
                               minimum: 1
                               type: integer
+                            egress:
+                              description: |-
+                                Egress lists the destinations Environment pods may reach (direct mode):
+                                the managed instance is outside the cluster, and every environment
+                                namespace is default-deny.
+                              items:
+                                description: ExternalEgress allows TCP egress to one
+                                  CIDR on the listed ports.
+                                properties:
+                                  cidr:
+                                    maxLength: 64
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: must be a CIDR
+                                      rule: isCIDR(self)
+                                    - message: must not be a /0 (everything)
+                                      rule: '!isCIDR(self) || cidr(self).prefixLength()
+                                        > 0'
+                                    - message: must not overlap link-local 169.254.0.0/16
+                                        (cloud metadata)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''169.254.0.0/16'')
+                                        || cidr(''169.254.0.0/16'').containsCIDR(self))'
+                                    - message: must not overlap link-local fe80::/10
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''fe80::/10'')
+                                        || cidr(''fe80::/10'').containsCIDR(self))'
+                                  ports:
+                                    items:
+                                      format: int32
+                                      maximum: 65535
+                                      minimum: 1
+                                      type: integer
+                                    maxItems: 16
+                                    minItems: 1
+                                    type: array
+                                    x-kubernetes-list-type: set
+                                required:
+                                - cidr
+                                - ports
+                                type: object
+                              maxItems: 16
+                              type: array
+                              x-kubernetes-list-type: atomic
                             idleInTransactionSessionTimeout:
                               type: string
                               x-kubernetes-validations:
@@ -874,10 +1010,21 @@ spec:
                               description: Template is an admin-provided template
                                 database to copy.
                               type: string
-                          required:
-                          - clusterName
-                          - clusterNamespace
                           type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of connection or clusterName+clusterNamespace
+                              must be set
+                            rule: has(self.connection) != (has(self.clusterName) ||
+                              has(self.clusterNamespace))
+                          - message: clusterName and clusterNamespace must be set
+                              together
+                            rule: has(self.connection) || (has(self.clusterName) &&
+                              has(self.clusterNamespace))
+                          - message: connection requires a non-empty egress
+                            rule: '!has(self.connection) || (has(self.egress) && size(self.egress)
+                              > 0)'
+                          - message: connection does not support poolerServiceName
+                            rule: '!has(self.connection) || !has(self.poolerServiceName)'
                         type:
                           description: DependencyType is the kind of a dependency
                             or the class that satisfies it.
@@ -1622,8 +1769,8 @@ spec:
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml
 # The manager has no Secret permissions of its own; an admin Role in a CNPG
-# cluster's namespace (config/rbac/examples) lets it manage the generated role
-# password Secrets there. That Role cannot name them in advance, so this policy
+# cluster's namespace, or in the namespace of a direct-mode admin Secret
+# (config/rbac/examples), lets it manage the generated role password Secrets there. That Role cannot name them in advance, so this policy
 # does: the manager may only create, update or delete Secrets called
 # sy-<12 hex>-password, whatever namespaces it was granted.
 apiVersion: admissionregistration.k8s.io/v1

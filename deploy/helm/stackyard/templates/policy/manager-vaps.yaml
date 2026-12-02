@@ -58,8 +58,8 @@ spec:
   validationActions: [Deny]
 ---
 # The manager has no Secret permissions of its own; an admin Role in a CNPG
-# cluster's namespace (config/rbac/examples) lets it manage the generated role
-# password Secrets there. That Role cannot name them in advance, so this policy
+# cluster's namespace, or in the namespace of a direct-mode admin Secret
+# (config/rbac/examples), lets it manage the generated role password Secrets there. That Role cannot name them in advance, so this policy
 # does: the manager may only create, update or delete Secrets called
 # sy-<12 hex>-password, whatever namespaces it was granted.
 apiVersion: admissionregistration.k8s.io/v1

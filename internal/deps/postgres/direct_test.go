@@ -1,0 +1,744 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	"github.com/Jacobbrewer1/stackyard/internal/deps"
+)
+
+// server is a scripted PostgreSQL instance: just the state the direct provider
+// reads, updated by the statements it executes.
+type server struct {
+	mu sync.Mutex
+
+	// what the admin role is, and the server's version
+	version                     int
+	super, createRole, createDB bool
+	maxConns, superReserved     int64
+	used                        int64 // connection limits of other stackyard roles
+	publicConnect               bool  // PUBLIC can still CONNECT to postgres after hardening
+
+	roleExists  bool
+	roleComment string
+	roleLimit   int64
+	dbExists    bool
+	dbOwner     string
+	dbComment   string
+
+	execs    []string
+	queries  []string
+	qargs    [][]any
+	failExec func(sql string) error
+
+	dsns        []string
+	cas         [][]byte
+	serverNames []string
+	secretSeen  func() bool // evaluated at the first dial
+}
+
+func newServer() *server {
+	return &server{version: 170000, createRole: true, createDB: true, maxConns: 100, superReserved: 3}
+}
+
+var commentRE = regexp.MustCompile(`IS '([^']*)'`)
+
+func (s *server) dial(_ context.Context, dsn string, ca []byte, serverName string) (conn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.dsns) == 0 && s.secretSeen != nil && !s.secretSeen() {
+		return nil, errors.New("dialled before the password Secret existed")
+	}
+	s.dsns, s.cas, s.serverNames = append(s.dsns, dsn), append(s.cas, ca), append(s.serverNames, serverName)
+	return (*sconn)(s), nil
+}
+
+type sconn server
+
+func (c *sconn) Close(context.Context) error { return nil }
+
+func (c *sconn) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	s := (*server)(c)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failExec != nil {
+		if err := s.failExec(sql); err != nil {
+			return pgconn.CommandTag{}, err
+		}
+	}
+	s.execs = append(s.execs, sql)
+	comment := ""
+	if m := commentRE.FindStringSubmatch(sql); m != nil {
+		comment = m[1]
+	}
+	switch {
+	case strings.HasPrefix(sql, "CREATE ROLE"):
+		s.roleExists, s.roleComment = true, comment
+		if m := regexp.MustCompile(`CONNECTION LIMIT (\d+)`).FindStringSubmatch(sql); m != nil {
+			fmt.Sscan(m[1], &s.roleLimit)
+		}
+	case strings.HasPrefix(sql, "ALTER ROLE") && strings.Contains(sql, "CONNECTION LIMIT"):
+		if m := regexp.MustCompile(`CONNECTION LIMIT (\d+)`).FindStringSubmatch(sql); m != nil {
+			fmt.Sscan(m[1], &s.roleLimit)
+		}
+	case strings.HasPrefix(sql, "CREATE DATABASE"):
+		s.dbExists, s.dbOwner = true, strings.Split(sql, `"`)[3]
+	case strings.HasPrefix(sql, "COMMENT ON DATABASE"):
+		s.dbComment = comment
+	case strings.HasPrefix(sql, "DROP DATABASE"):
+		s.dbExists = false
+	case strings.HasPrefix(sql, "DROP ROLE"):
+		s.roleExists = false
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func assign(dest []any, vals ...any) error {
+	for i, v := range vals {
+		switch d := dest[i].(type) {
+		case *string:
+			*d = v.(string)
+		case *bool:
+			*d = v.(bool)
+		case *int:
+			*d = int(v.(int64))
+		case *int64:
+			*d = v.(int64)
+		case *int32:
+			*d = int32(v.(int64))
+		default:
+			return fmt.Errorf("unsupported scan target %T", d)
+		}
+	}
+	return nil
+}
+
+func (c *sconn) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	s := (*server)(c)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.queries, s.qargs = append(s.queries, sql), append(s.qargs, args)
+	return row(func(dest ...any) error {
+		switch {
+		case strings.Contains(sql, "server_version_num"):
+			return assign(dest, "postgres", s.super, s.createRole, s.createDB, int64(s.version))
+		case strings.Contains(sql, "max_connections"):
+			return assign(dest, s.maxConns, s.superReserved, s.used)
+		case strings.Contains(sql, "rolconnlimit") && strings.Contains(sql, "shobj_description"):
+			if !s.roleExists {
+				return pgx.ErrNoRows
+			}
+			return assign(dest, s.roleComment, s.roleLimit)
+		case strings.Contains(sql, "shobj_description(d.oid"):
+			if !s.dbExists {
+				return pgx.ErrNoRows
+			}
+			return assign(dest, s.dbOwner, s.dbComment)
+		case strings.Contains(sql, "has_database_privilege"):
+			return assign(dest, s.publicConnect)
+		case strings.Contains(sql, "rolsuper"): // owner of the template database
+			return assign(dest, "seed_owner", false)
+		case strings.Contains(sql, "FROM pg_roles") && !s.roleExists:
+			return pgx.ErrNoRows
+		default:
+			return assign(dest, int64(1))
+		}
+	})
+}
+
+const (
+	adminNS     = "cloud"
+	adminSecret = "sql-admin"
+)
+
+func adminData(mut func(map[string][]byte)) *corev1.Secret {
+	d := map[string][]byte{
+		"host": []byte("10.1.2.3"), "port": []byte("5433"), "username": []byte("postgres"), "password": []byte("adminpw"),
+		"ca.crt": []byte("-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n"),
+	}
+	if mut != nil {
+		mut(d)
+	}
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: adminSecret, Namespace: adminNS}, Data: d}
+}
+
+type drig struct {
+	p *Provider
+	c client.Client
+	s *server
+}
+
+func newDirect(t *testing.T, mut func(map[string][]byte)) *drig {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	r := &drig{s: newServer()}
+	r.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(adminData(mut)).Build()
+	r.p = &Provider{Client: r.c, Reader: r.c, Dial: r.s.dial}
+	return r
+}
+
+func dreq(uid string, mut func(*v1.PostgresClassSpec)) deps.Request {
+	s := spec()
+	s.ClusterName, s.ClusterNamespace = "", ""
+	s.Connection = &v1.PostgresConnection{SecretName: adminSecret, SecretNamespace: adminNS}
+	s.Egress = []v1.ExternalEgress{{CIDR: "10.1.2.0/24", Ports: []int32{5433}}}
+	if mut != nil {
+		mut(s)
+	}
+	return deps.Request{
+		Env:   env(uid),
+		Dep:   v1.RevisionDependency{Name: "postgres", ClassName: "cloudsql", BindingSecretName: "postgres-binding"},
+		Class: v1.DependencyClass{Spec: v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: s}},
+	}
+}
+
+func (r *drig) password(t *testing.T, uid string) (string, bool) {
+	t.Helper()
+	var sec corev1.Secret
+	err := r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: passwordSecretName(Name(types.UID(uid)))}, &sec)
+	if apierrors.IsNotFound(err) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(sec.Data["password"]), true
+}
+
+func (r *drig) provision(t *testing.T, uid string, mut func(*v1.PostgresClassSpec)) (map[string][]byte, error) {
+	t.Helper()
+	return r.p.Provision(t.Context(), dreq(uid, mut))
+}
+
+// ran reports the executed statements that start with prefix, in order.
+func (s *server) ran(prefix string) []string {
+	var out []string
+	for _, e := range s.execs {
+		if strings.HasPrefix(e, prefix) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// order checks that the statements with the given prefixes ran in that order.
+func (s *server) order(t *testing.T, prefixes ...string) {
+	t.Helper()
+	i := 0
+	for _, e := range s.execs {
+		if i < len(prefixes) && strings.HasPrefix(e, prefixes[i]) {
+			i++
+		}
+	}
+	if i != len(prefixes) {
+		t.Errorf("statements %q not found in that order in:\n%s", prefixes, strings.Join(s.execs, "\n"))
+	}
+}
+
+func reason(err error) string {
+	var de *deps.Error
+	if errors.As(err, &de) {
+		return de.Reason
+	}
+	return ""
+}
+
+func TestDirectProvisionOrderAndBinding(t *testing.T) {
+	r := newDirect(t, nil)
+	r.s.secretSeen = func() bool { _, ok := r.password(t, "uid-1"); return ok }
+	b, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.Template = "seed" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := Name("uid-1")
+	r.s.order(t, "CREATE ROLE", "GRANT", "CREATE DATABASE", "REVOKE ALL ON DATABASE", "ALTER ROLE", "REVOKE ALL ON SCHEMA", "DO $stackyard$", "COMMENT ON DATABASE")
+	create := r.s.ran("CREATE ROLE")[0]
+	for _, want := range []string{`CREATE ROLE "` + name + `" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 10 PASSWORD '`,
+		`COMMENT ON ROLE "` + name + `" IS 'stackyard:uid-1'`} {
+		if !strings.Contains(create, want) {
+			t.Errorf("role statement lacks %q:\n%s", want, create)
+		}
+	}
+	if !strings.Contains(create, ";") {
+		t.Error("CREATE ROLE and COMMENT must be one multi-statement (atomic) query")
+	}
+	if got := r.s.ran(`GRANT "`); len(got) != 1 || got[0] != `GRANT "`+name+`" TO "postgres" WITH INHERIT TRUE, SET TRUE` {
+		t.Errorf("PG17 grant = %q", got)
+	}
+	if got := r.s.ran("CREATE DATABASE"); len(got) != 1 || got[0] != `CREATE DATABASE "`+name+`" OWNER "`+name+`" TEMPLATE "seed"` {
+		t.Errorf("create database = %q", got)
+	}
+	if !strings.HasPrefix(r.s.dbComment, "stackyard:cfg:") {
+		t.Errorf("configured marker = %q", r.s.dbComment)
+	}
+
+	pw, _ := r.password(t, "uid-1")
+	for _, e := range r.s.execs {
+		if strings.Contains(e, pw) {
+			t.Errorf("a statement carries the plaintext password: %s", e)
+		}
+	}
+	if !regexp.MustCompile(`PASSWORD 'SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+'`).MatchString(create) {
+		t.Errorf("the role is not created with a SCRAM verifier: %s", create)
+	}
+	want := map[string]string{
+		"host": "10.1.2.3", "port": "5433", "dbname": name, "username": name, "password": pw,
+		"uri":    "postgres://" + name + ":" + pw + "@10.1.2.3:5433/" + name + "?sslmode=verify-full",
+		"ca.crt": string(adminData(nil).Data["ca.crt"]),
+	}
+	for k, v := range want {
+		if string(b[k]) != v {
+			t.Errorf("binding %s = %q, want %q", k, b[k], v)
+		}
+	}
+	if len(b) != len(want) {
+		t.Errorf("binding keys = %v", keys(b))
+	}
+	for _, dsn := range r.s.dsns {
+		if !strings.Contains(dsn, "10.1.2.3:5433") || !strings.Contains(dsn, "sslmode=verify-full") || !strings.Contains(dsn, "adminpw") {
+			t.Errorf("admin dsn = %s", dsn)
+		}
+	}
+}
+
+func TestDirectGrantDependsOnVersionAndPrivilege(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int
+		super   bool
+		want    []string
+	}{
+		{"PG15", 150000, false, []string{`GRANT "SY" TO "postgres"`}},
+		{"PG16", 160000, false, []string{`GRANT "SY" TO "postgres" WITH INHERIT TRUE, SET TRUE`}},
+		{"PG17", 170005, false, []string{`GRANT "SY" TO "postgres" WITH INHERIT TRUE, SET TRUE`}},
+		{"superuser", 170000, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDirect(t, nil)
+			r.s.version, r.s.super = tc.version, tc.super
+			if _, err := r.provision(t, "uid-1", nil); err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			for _, w := range tc.want {
+				want = append(want, strings.ReplaceAll(w, "SY", Name("uid-1")))
+			}
+			if got := r.s.ran(`GRANT "`); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("GRANT = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestDirectReprovisionAltersRoleAndSkipsConfiguredWork(t *testing.T) {
+	r := newDirect(t, nil)
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	r.s.execs = nil
+	if _, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.ConnectionLimit = 5 }); err != nil {
+		t.Fatal(err)
+	}
+	alter := r.s.ran("ALTER ROLE")
+	if len(alter) == 0 || !strings.Contains(alter[0], "CONNECTION LIMIT 5 PASSWORD '") {
+		t.Errorf("ALTER ROLE = %q, want connection limit and password", alter)
+	}
+	if got := append(r.s.ran("CREATE ROLE"), r.s.ran("CREATE DATABASE")...); len(got) != 0 {
+		t.Errorf("re-provision created again: %q", got)
+	}
+	if len(r.s.ran(`GRANT "`)) != 1 {
+		t.Errorf("the grant must be re-asserted: %q", r.s.ran(`GRANT "`))
+	}
+
+	// Unchanged class: the hardening marker matches, so no hardening SQL.
+	r.s.execs = nil
+	if _, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.ConnectionLimit = 5 }); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range r.s.execs {
+		if strings.HasPrefix(e, "REVOKE") || strings.HasPrefix(e, "COMMENT ON DATABASE") {
+			t.Errorf("configured database hardened again: %s", e)
+		}
+	}
+}
+
+func TestDirectRefusesForeignRoleAndDatabase(t *testing.T) {
+	name := Name("uid-1")
+	for _, tc := range []struct {
+		name  string
+		setup func(*server)
+	}{
+		{"role with another environment's comment", func(s *server) { s.roleExists, s.roleComment = true, "stackyard:other" }},
+		{"role with no comment", func(s *server) { s.roleExists, s.roleComment = true, "" }},
+		{"role owned by someone else's tool", func(s *server) { s.roleExists, s.roleComment = true, "managed by terraform" }},
+		{"database owned by another role", func(s *server) {
+			s.roleExists, s.roleComment, s.dbExists, s.dbOwner = true, "stackyard:uid-1", true, "someone"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDirect(t, nil)
+			tc.setup(r.s)
+			_, err := r.provision(t, "uid-1", nil)
+			if reason(err) != v1.ReasonDependencyFailed || !strings.Contains(err.Error(), name) {
+				t.Fatalf("err = %v, want DependencyFailed naming %s", err, name)
+			}
+			if len(r.s.execs) != 0 {
+				t.Errorf("a refused provision changed things: %q", r.s.execs)
+			}
+		})
+	}
+}
+
+func TestDirectAdminSecretValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mut  func(map[string][]byte)
+		want string
+	}{
+		{"sslmode require", func(d map[string][]byte) { d["sslmode"] = []byte("require") }, "sslmode"},
+		{"sslmode disable", func(d map[string][]byte) { d["sslmode"] = []byte("disable") }, "sslmode"},
+		{"no host", func(d map[string][]byte) { delete(d, "host") }, "host"},
+		{"no username", func(d map[string][]byte) { delete(d, "username") }, "username"},
+		{"no password", func(d map[string][]byte) { delete(d, "password") }, "password"},
+		{"no ca", func(d map[string][]byte) { delete(d, "ca.crt") }, "ca.crt"},
+		{"bad port", func(d map[string][]byte) { d["port"] = []byte("http") }, "port"},
+		{"port out of range", func(d map[string][]byte) { d["port"] = []byte("70000") }, "port"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDirect(t, tc.mut)
+			rq := dreq("uid-1", nil)
+			if err := r.p.Preflight(t.Context(), rq.Class); reason(err) != v1.ReasonDependencyFailed || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Preflight = %v, want DependencyFailed about %s", err, tc.want)
+			}
+			_, err := r.p.Provision(t.Context(), rq)
+			if reason(err) != v1.ReasonDependencyFailed || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Provision = %v, want DependencyFailed about %s", err, tc.want)
+			}
+			if len(r.s.dsns) != 0 {
+				t.Error("a bad admin Secret must not be dialled")
+			}
+		})
+	}
+}
+
+func TestDirectAdminSecretDefaultsAndModes(t *testing.T) {
+	r := newDirect(t, func(d map[string][]byte) {
+		delete(d, "port")
+		d["sslmode"] = []byte("verify-ca\n")
+		d["tlsServerName"] = []byte("db.internal")
+		d["database"] = []byte("app")
+	})
+	b, err := r.provision(t, "uid-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b["port"]) != "5432" || !strings.Contains(string(b["uri"]), ":5432/") || !strings.HasSuffix(string(b["uri"]), "sslmode=verify-ca") {
+		t.Errorf("binding port/uri = %s %s", b["port"], b["uri"])
+	}
+	for i, dsn := range r.s.dsns {
+		if !strings.Contains(dsn, "sslmode=verify-ca") {
+			t.Errorf("dsn = %s", dsn)
+		}
+		if r.s.serverNames[i] != "db.internal" {
+			t.Errorf("serverName = %q, want db.internal", r.s.serverNames[i])
+		}
+	}
+	// The maintenance connection goes to the admin Secret's database; the binding's host is not the TLS name.
+	if !strings.Contains(r.s.dsns[0], "/app?") || string(b["host"]) != "10.1.2.3" {
+		t.Errorf("first dsn %s, host %s", r.s.dsns[0], b["host"])
+	}
+}
+
+func TestDirectRefusesUnprivilegedAdmin(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		createRole, createDB bool
+	}{
+		{"neither", false, false}, {"createrole only", true, false}, {"createdb only", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDirect(t, nil)
+			r.s.createRole, r.s.createDB = tc.createRole, tc.createDB
+			_, err := r.provision(t, "uid-1", nil)
+			if reason(err) != v1.ReasonDependencyFailed || !strings.Contains(err.Error(), "CREATEROLE") || !strings.Contains(err.Error(), "postgres") {
+				t.Fatalf("err = %v, want DependencyFailed naming the admin role and CREATEROLE/CREATEDB", err)
+			}
+			if len(r.s.execs) != 0 {
+				t.Errorf("statements ran: %q", r.s.execs)
+			}
+		})
+	}
+	r := newDirect(t, nil)
+	r.s.super, r.s.createRole, r.s.createDB = true, false, false
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Errorf("a superuser admin must be accepted: %v", err)
+	}
+}
+
+func TestDirectAdmission(t *testing.T) {
+	// budget = max_connections 100 - (superuser_reserved 3 + reserveConnections 20) = 77
+	for _, tc := range []struct {
+		used int64
+		ok   bool
+	}{{67, true}, {68, false}, {0, true}} {
+		r := newDirect(t, nil)
+		r.s.used = tc.used
+		_, err := r.provision(t, "uid-1", nil)
+		if tc.ok != (err == nil) || (err != nil && reason(err) != v1.ReasonCapacityExceeded) {
+			t.Errorf("used %d: err = %v, want ok=%t (CapacityExceeded otherwise)", tc.used, err, tc.ok)
+		}
+		if !tc.ok && (len(r.s.execs) != 0 || r.s.roleExists) {
+			t.Errorf("used %d: refused admission must not create the role: %q", tc.used, r.s.execs)
+		}
+	}
+
+	// Only stackyard's roles count, and never the role itself.
+	r := newDirect(t, nil)
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	var q string
+	for i, s := range r.s.queries {
+		if strings.Contains(s, "max_connections") {
+			q = s
+			if r.s.qargs[i][0] != Name("uid-1") {
+				t.Errorf("admission excludes %v, want the role itself", r.s.qargs[i])
+			}
+		}
+	}
+	for _, want := range []string{"superuser_reserved_connections", "sum(", "rolconnlimit", "'stackyard:%'"} {
+		if !strings.Contains(q, want) {
+			t.Errorf("admission query lacks %q:\n%s", want, q)
+		}
+	}
+
+	// A healing re-provision of a role whose limit is unchanged is not re-admitted.
+	r.s.used = 1000
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Errorf("unchanged role re-admitted against a full budget: %v", err)
+	}
+	if _, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.ConnectionLimit = 11 }); reason(err) != v1.ReasonCapacityExceeded {
+		t.Errorf("raising the limit past the budget: err = %v, want CapacityExceeded", err)
+	}
+}
+
+func TestDirectErrorsNeverContainThePassword(t *testing.T) {
+	r := newDirect(t, nil)
+	r.s.failExec = func(sql string) error {
+		if strings.HasPrefix(sql, "CREATE ROLE") {
+			return errors.New("syntax error in: " + sql) // the worst case: the driver echoes the statement
+		}
+		return nil
+	}
+	_, err := r.provision(t, "uid-1", nil)
+	pw, ok := r.password(t, "uid-1")
+	if err == nil || !ok || pw == "" {
+		t.Fatalf("err = %v, password present = %t", err, ok)
+	}
+	if strings.Contains(err.Error(), pw) || strings.Contains(err.Error(), "adminpw") {
+		t.Errorf("error leaks a password: %v", err)
+	}
+	if reason(err) != v1.ReasonDependencyFailed {
+		t.Errorf("reason = %s", reason(err))
+	}
+}
+
+func TestDirectTemplateBusyIsPending(t *testing.T) {
+	r := newDirect(t, nil)
+	r.s.failExec = func(sql string) error {
+		if strings.HasPrefix(sql, "CREATE DATABASE") {
+			return &pgconn.PgError{Code: "55006", Message: "source database \"seed\" is being accessed by other users"}
+		}
+		return nil
+	}
+	_, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.Template = "seed" })
+	if !isPending(err) || !strings.Contains(firstMsg(err), "seed") {
+		t.Fatalf("err = %v, want pending naming the template", err)
+	}
+}
+
+func TestDirectNoticeWhenPublicCanStillConnect(t *testing.T) {
+	r := newDirect(t, nil)
+	r.s.publicConnect = true
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.p.Notice(dreq("uid-1", nil)); !strings.Contains(n, "PUBLIC") || !strings.Contains(n, "instance owner") {
+		t.Errorf("notice = %q", n)
+	}
+	// Fixed later: the notice goes away.
+	r.s.publicConnect = false
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.p.Notice(dreq("uid-1", nil)); n != "" {
+		t.Errorf("notice = %q, want none", n)
+	}
+	var _ deps.Noter = r.p
+}
+
+func provisionedDirect(t *testing.T) (*drig, deps.Request) {
+	t.Helper()
+	r := newDirect(t, nil)
+	rq := dreq("uid-1", nil)
+	if _, err := r.p.Provision(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	r.s.execs = nil
+	return r, rq
+}
+
+func TestDirectDeprovisionOrder(t *testing.T) {
+	r, rq := provisionedDirect(t)
+	if err := r.p.Deprovision(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	r.s.order(t, "GRANT", "ALTER DATABASE", "REVOKE CONNECT", "SELECT pg_terminate_backend", "DROP DATABASE", "DROP OWNED", "DROP ROLE")
+	if got := r.s.ran("DROP OWNED"); len(got) != 1 {
+		t.Errorf("DROP OWNED ran %d times, want once (the admin database only): %q", len(got), got)
+	}
+	if !strings.HasSuffix(r.s.ran("DROP DATABASE")[0], "WITH (FORCE)") {
+		t.Error("the drop must be forced")
+	}
+	for _, dsn := range r.s.dsns {
+		if strings.Contains(dsn, "/template1?") {
+			t.Errorf("template1 must not be connected to: %s", dsn)
+		}
+	}
+	if _, ok := r.password(t, "uid-1"); ok {
+		t.Error("password Secret not deleted")
+	}
+	if r.s.roleExists || r.s.dbExists {
+		t.Errorf("role %t database %t still exist", r.s.roleExists, r.s.dbExists)
+	}
+	// Idempotent: a second teardown has nothing left to do.
+	r.s.execs = nil
+	if err := r.p.Deprovision(t.Context(), rq); err != nil || len(r.s.execs) != 0 {
+		t.Errorf("second Deprovision = %v, statements %q", err, r.s.execs)
+	}
+}
+
+func TestDirectDeprovisionNeverTouchesForeignObjects(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		setup     func(*server)
+		forbidden []string
+		roleLives bool
+		dbLives   bool
+	}{
+		{"role of another environment", func(s *server) { s.roleComment = "stackyard:other" }, []string{"DROP", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate", "GRANT"}, true, true},
+		{"role without comment", func(s *server) { s.roleComment = "" }, []string{"DROP", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate", "GRANT"}, true, true},
+		{"database owned by someone else", func(s *server) { s.dbOwner = "someone" }, []string{"DROP DATABASE", "ALTER DATABASE", "REVOKE", "SELECT pg_terminate"}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, rq := provisionedDirect(t)
+			tc.setup(r.s)
+			_ = r.p.Deprovision(t.Context(), rq)
+			for _, e := range r.s.execs {
+				for _, f := range tc.forbidden {
+					if strings.HasPrefix(e, f) {
+						t.Errorf("statement against a foreign object: %s", e)
+					}
+				}
+			}
+			if r.s.roleExists != tc.roleLives && tc.roleLives || r.s.dbExists != tc.dbLives {
+				t.Errorf("role exists %t, database exists %t", r.s.roleExists, r.s.dbExists)
+			}
+			if _, ok := r.password(t, "uid-1"); ok {
+				t.Error("the password Secret is ours and must go")
+			}
+		})
+	}
+}
+
+func TestDirectDeprovisionFailsWithoutAdminSecret(t *testing.T) {
+	r, rq := provisionedDirect(t)
+	if err := r.c.Delete(t.Context(), adminData(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.p.Deprovision(t.Context(), rq); reason(err) != v1.ReasonDependencyFailed {
+		t.Errorf("err = %v, want DependencyFailed (the database cannot be dropped without the admin Secret)", err)
+	}
+	if _, ok := r.password(t, "uid-1"); !ok {
+		t.Error("the password Secret must stay until the role is gone")
+	}
+}
+
+func TestDirectDeprovisionSQLFailureIsRetryable(t *testing.T) {
+	r, rq := provisionedDirect(t)
+	r.s.failExec = func(sql string) error {
+		if strings.HasPrefix(sql, "DROP DATABASE") {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	err := r.p.Deprovision(t.Context(), rq)
+	if reason(err) != v1.ReasonDependencyFailed || errors.Is(err, deps.ErrPending) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, ok := r.password(t, "uid-1"); !ok {
+		t.Error("password Secret deleted before the role was dropped")
+	}
+	r.s.failExec = nil
+	if err := r.p.Deprovision(t.Context(), rq); err != nil || r.s.roleExists {
+		t.Errorf("retry = %v, role exists %t", err, r.s.roleExists)
+	}
+}
+
+func TestDirectExisting(t *testing.T) {
+	r, rq := provisionedDirect(t)
+	got, err := r.p.Existing(t.Context(), rq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := Name("uid-1")
+	for _, want := range []string{"Role " + name, "Database " + name, "Secret " + adminNS + "/" + passwordSecretName(name)} {
+		if !strings.Contains(strings.Join(got, "\n"), want) {
+			t.Errorf("Existing = %q, missing %q", got, want)
+		}
+	}
+	r.s.roleComment = "stackyard:other"
+	r.s.dbOwner = "someone"
+	got, _ = r.p.Existing(t.Context(), rq)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "Secret") {
+		t.Errorf("Existing lists foreign objects: %q", got)
+	}
+}
+
+func TestDirectEgressAndPreflight(t *testing.T) {
+	r := newDirect(t, nil)
+	rq := dreq("uid-1", nil)
+	rules := r.p.Egress(rq.Class)
+	if len(rules) != 1 || rules[0].To[0].IPBlock.CIDR != "10.1.2.0/24" || rules[0].Ports[0].Port.IntValue() != 5433 {
+		t.Errorf("Egress = %+v", rules)
+	}
+	if err := r.p.Preflight(t.Context(), rq.Class); err != nil {
+		t.Errorf("Preflight = %v", err)
+	}
+	if err := r.c.Delete(t.Context(), adminData(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.p.Preflight(t.Context(), rq.Class); reason(err) != v1.ReasonDependencyFailed {
+		t.Errorf("Preflight without the Secret = %v", err)
+	}
+}

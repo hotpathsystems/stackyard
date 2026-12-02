@@ -1,0 +1,46 @@
+# Example: what a cluster admin grants the stackyard manager so a postgres
+# DependencyClass in direct mode (class.spec.postgres.connection) can provision
+# databases on a managed or plain PostgreSQL (Cloud SQL, AlloyDB, RDS, ...).
+# Hand-written; edit the namespace and Secret name and apply it yourself. It is
+# NOT part of the Helm chart: the manager has no Secret access of its own.
+#
+# - The admin connection Secret (class.spec.postgres.connection.secretName):
+#   keys host, port, username, password, ca.crt and optionally database,
+#   tlsServerName, sslmode. The admin role must be a superuser, or have
+#   CREATEROLE and CREATEDB (the usual Cloud SQL "postgres" user does).
+# - The generated role password Secrets (sy-<12 hex>-password) are created in
+#   the same namespace as the admin Secret. Their names depend on the
+#   Environment, so they cannot be listed in resourceNames: the manager needs
+#   get, create and delete on every Secret in the namespace (writes are narrowed
+#   to that name pattern by the ValidatingAdmissionPolicy in config/policy).
+#   Keep the admin Secret in a namespace of its own, with nothing else in it.
+#
+# The class must also list the instance's address in spec.postgres.egress, or
+# environment pods cannot reach it (every environment namespace is default-deny).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stackyard-postgres-direct
+  namespace: cloudsql
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [cloudsql-admin]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stackyard-postgres-direct
+  namespace: cloudsql
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stackyard-postgres-direct
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system

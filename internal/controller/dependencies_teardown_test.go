@@ -211,12 +211,12 @@ func TestRemovedDependencyIsDeprovisionedAndPruned(t *testing.T) {
 
 // Two dependencies of one System on the same cluster share the environment's
 // single database and role: removing one must not drop what the other uses.
-func TestRemovedDependencySharingATargetIsNotDeprovisioned(t *testing.T) {
+func testSharedTargetIsNotDeprovisioned(t *testing.T, class string) {
 	f := newFake()
 	r, env := fixture(t, commitGood, func(s *v1.System, _ *v1.Environment) {
-		ensureClass(t, "pg-shared", v1.DependencyTypePostgres)
+		ensureClass(t, class, v1.DependencyTypePostgres)
 		dep := func(name string) v1.SystemDependency {
-			return v1.SystemDependency{Name: name, Type: v1.DependencyTypePostgres, DefaultClass: "pg-shared", AllowedClasses: []string{"pg-shared"}}
+			return v1.SystemDependency{Name: name, Type: v1.DependencyTypePostgres, DefaultClass: class, AllowedClasses: []string{class}}
 		}
 		s.Spec.Dependencies = []v1.SystemDependency{dep("db1"), dep("db2")}
 	})
@@ -261,6 +261,36 @@ func TestRemovedDependencySharingATargetIsNotDeprovisioned(t *testing.T) {
 	}
 	if c := f.calls(); len(c) != 1 || c[0] != "db1" {
 		t.Errorf("Deprovision calls = %v, want db1 torn down once it is the last user", c)
+	}
+}
+
+func TestRemovedDependencySharingATargetIsNotDeprovisioned(t *testing.T) {
+	testSharedTargetIsNotDeprovisioned(t, "pg-shared")
+}
+
+// Direct mode shares by admin Secret, not by cluster.
+func TestRemovedDependencySharingADirectTargetIsNotDeprovisioned(t *testing.T) {
+	c := &v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: "pg-direct-shared"}, Spec: v1.DependencyClassSpec{Type: v1.DependencyTypePostgres,
+		Postgres: &v1.PostgresClassSpec{Connection: &v1.PostgresConnection{SecretName: "admin", SecretNamespace: "n"}, Egress: []v1.ExternalEgress{{CIDR: "10.0.0.0/8", Ports: []int32{5432}}}}}}
+	if err := k8s.Create(t.Context(), c); client.IgnoreAlreadyExists(err) != nil {
+		t.Fatal(err)
+	}
+	testSharedTargetIsNotDeprovisioned(t, "pg-direct-shared")
+}
+
+func TestTargetOfDirectClassesIsPerAdminSecret(t *testing.T) {
+	direct := func(ns, name string) v1.DependencyClassSpec {
+		return v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{Connection: &v1.PostgresConnection{SecretName: name, SecretNamespace: ns}}}
+	}
+	cnpg := v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "a", ClusterNamespace: "n"}}
+	if target(direct("n", "a")) == target(direct("n", "b")) || target(direct("n", "a")) == target(direct("m", "a")) {
+		t.Error("direct classes with different admin Secrets must have different targets")
+	}
+	if target(direct("n", "a")) != target(direct("n", "a")) {
+		t.Error("the same admin Secret must be the same target")
+	}
+	if target(direct("n", "a")) == target(cnpg) {
+		t.Error("direct and CNPG targets must differ")
 	}
 }
 

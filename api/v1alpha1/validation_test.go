@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,45 @@ func TestDependencyClass(t *testing.T) {
 		{"1ms lockTimeout ok", v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: &v1.PostgresClassSpec{ClusterName: "c", ClusterNamespace: "n", LockTimeout: &metav1.Duration{Duration: time.Millisecond}}}, ""},
 		{"external egress without ports", v1.DependencyClassSpec{Type: v1.DependencyTypeExternal, External: &v1.ExternalClassSpec{SecretName: "s", SecretNamespace: "n",
 			Egress: []v1.ExternalEgress{{CIDR: "10.0.0.0/8"}}}}, "ports"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			check(t, &v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{GenerateName: "dc-"}, Spec: tc.spec}, tc.wantErr)
+		})
+	}
+}
+
+func TestPostgresDirectClass(t *testing.T) {
+	needEnv(t)
+	conn := &v1.PostgresConnection{SecretName: "admin", SecretNamespace: "n"}
+	eg := []v1.ExternalEgress{{CIDR: "10.0.0.0/8", Ports: []int32{5432}}}
+	pg := func(f func(*v1.PostgresClassSpec)) v1.DependencyClassSpec {
+		s := &v1.PostgresClassSpec{}
+		f(s)
+		return v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: s}
+	}
+	tests := []struct {
+		name    string
+		spec    v1.DependencyClassSpec
+		wantErr string
+	}{
+		{"direct ok", pg(func(s *v1.PostgresClassSpec) { s.Connection, s.Egress = conn, eg }), ""},
+		{"cnpg ok", pg(func(s *v1.PostgresClassSpec) { s.ClusterName, s.ClusterNamespace = "c", "n" }), ""},
+		{"both set", pg(func(s *v1.PostgresClassSpec) {
+			s.Connection, s.Egress, s.ClusterName, s.ClusterNamespace = conn, eg, "c", "n"
+		}), "exactly one of connection"},
+		{"neither set", pg(func(*v1.PostgresClassSpec) {}), "exactly one of connection"},
+		{"only clusterName", pg(func(s *v1.PostgresClassSpec) { s.ClusterName = "c" }), "set together"},
+		{"only clusterNamespace", pg(func(s *v1.PostgresClassSpec) { s.ClusterNamespace = "n" }), "set together"},
+		{"direct without egress", pg(func(s *v1.PostgresClassSpec) { s.Connection = conn }), "egress"},
+		{"direct with pooler", pg(func(s *v1.PostgresClassSpec) { s.Connection, s.Egress, s.PoolerServiceName = conn, eg, "p" }), "poolerServiceName"},
+		{"direct empty secretName", pg(func(s *v1.PostgresClassSpec) {
+			s.Connection, s.Egress = &v1.PostgresConnection{SecretNamespace: "n"}, eg
+		}), "secretName"},
+		{"direct bad egress", pg(func(s *v1.PostgresClassSpec) {
+			s.Connection, s.Egress = conn, []v1.ExternalEgress{{CIDR: "0.0.0.0/0", Ports: []int32{5432}}}
+		}), "/0"},
+		{"direct 17 egress", pg(func(s *v1.PostgresClassSpec) { s.Connection, s.Egress = conn, slices.Repeat(eg, 17) }), "17"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

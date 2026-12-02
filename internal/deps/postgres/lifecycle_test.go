@@ -291,7 +291,7 @@ func TestTemplateGateNamesTheBlockerAndIgnoresStuckOnes(t *testing.T) {
 func TestDeprovisionSQLFailureKeepsGoing(t *testing.T) {
 	r := newRig(t, cluster("", true, true), superuserSecret())
 	rq := r.provisioned(t, "uid-1", nil)
-	r.p.Dial = func(context.Context, string, []byte) (conn, error) { return nil, errors.New("boom") }
+	r.p.Dial = func(context.Context, string, []byte, string) (conn, error) { return nil, errors.New("boom") }
 	_ = r.p.Deprovision(t.Context(), rq) // retain
 	var de *deps.Error
 	if err := r.p.Deprovision(t.Context(), rq); !errors.As(err, &de) {

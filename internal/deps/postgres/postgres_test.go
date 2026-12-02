@@ -244,7 +244,7 @@ func newRig(t *testing.T, objs ...client.Object) *rig {
 	r.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 	r.p = &Provider{
 		Client: r.c, Reader: r.c, Now: func() time.Time { return r.now },
-		Dial: func(_ context.Context, dsn string, ca []byte) (conn, error) {
+		Dial: func(_ context.Context, dsn string, ca []byte, _ string) (conn, error) {
 			r.mu.Lock()
 			r.dbs++
 			r.dsns, r.cas = append(r.dsns, dsn), append(r.cas, ca)
@@ -641,7 +641,9 @@ func TestDeprovisionLeavesForeignObjects(t *testing.T) {
 
 func TestDeprovisionSQLFailureIsRetryable(t *testing.T) {
 	r := newRig(t, cluster("", true, true), superuserSecret())
-	r.p.Dial = func(context.Context, string, []byte) (conn, error) { return nil, errors.New("connection refused") }
+	r.p.Dial = func(context.Context, string, []byte, string) (conn, error) {
+		return nil, errors.New("connection refused")
+	}
 	var de *deps.Error
 	err := r.p.Deprovision(t.Context(), req("uid-1", nil))
 	if !errors.As(err, &de) || de.Reason != v1.ReasonDependencyFailed || errors.Is(err, deps.ErrPending) {

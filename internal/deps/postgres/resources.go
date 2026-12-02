@@ -276,6 +276,9 @@ func (p *Provider) remove(ctx context.Context, u *unstructured.Unstructured) err
 // restores from what was provisioned, not from the current class.
 func (p *Provider) Deprovision(ctx context.Context, req deps.Request) error {
 	s := req.Class.Spec.Postgres
+	if s.Connection != nil {
+		return p.deprovisionDirect(ctx, req)
+	}
 	name := Name(req.Env.UID)
 	key := types.NamespacedName{Namespace: s.ClusterNamespace, Name: objName(name)}
 
@@ -325,17 +328,30 @@ func (p *Provider) Deprovision(ctx context.Context, req deps.Request) error {
 		return err
 	}
 
-	pw := types.NamespacedName{Namespace: s.ClusterNamespace, Name: passwordSecretName(name)}
+	return p.deletePassword(ctx, s.ClusterNamespace, name, req.Env)
+}
+
+// ownedPassword returns the environment's role password Secret, or nil when
+// there is none or it is not this environment's.
+func (p *Provider) ownedPassword(ctx context.Context, ns, name string, env *v1.Environment) (*corev1.Secret, error) {
 	var sec corev1.Secret
-	switch err := p.Reader.Get(ctx, pw, &sec); {
+	switch err := p.Reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: passwordSecretName(name)}, &sec); {
 	case apierrors.IsNotFound(err):
-		return nil
+		return nil, nil
 	case err != nil:
-		return deps.Errorf(v1.ReasonDependencyFailed, "reading password Secret: %v", err)
-	case sec.Labels[labelEnvUID] != string(req.Env.UID):
-		return nil
+		return nil, deps.Errorf(v1.ReasonDependencyFailed, "reading password Secret: %v", err)
+	case sec.Labels[labelEnvUID] != string(env.UID):
+		return nil, nil
 	}
-	if err := p.Client.Delete(ctx, &sec); client.IgnoreNotFound(err) != nil {
+	return &sec, nil
+}
+
+func (p *Provider) deletePassword(ctx context.Context, ns, name string, env *v1.Environment) error {
+	sec, err := p.ownedPassword(ctx, ns, name, env)
+	if err != nil || sec == nil {
+		return err
+	}
+	if err := p.Client.Delete(ctx, sec); client.IgnoreNotFound(err) != nil {
 		return deps.Errorf(v1.ReasonDependencyFailed, "deleting password Secret: %v", err)
 	}
 	return nil
@@ -344,6 +360,9 @@ func (p *Provider) Deprovision(ctx context.Context, req deps.Request) error {
 // Existing lists the CRs and Secret that exist for the environment.
 func (p *Provider) Existing(ctx context.Context, req deps.Request) ([]string, error) {
 	s := req.Class.Spec.Postgres
+	if s.Connection != nil {
+		return p.existingDirect(ctx, req)
+	}
 	name := Name(req.Env.UID)
 	var out []string
 	for _, gvk := range []schema.GroupVersionKind{gvkDatabase, gvkRole} {

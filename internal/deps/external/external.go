@@ -8,8 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
@@ -63,13 +61,5 @@ func (p *Provider) Existing(context.Context, deps.Request) ([]string, error) { r
 
 // Egress allows TCP to each CIDR and port list on the class.
 func (p *Provider) Egress(class v1.DependencyClass) []networkingv1.NetworkPolicyEgressRule {
-	var rules []networkingv1.NetworkPolicyEgressRule
-	for _, e := range class.Spec.External.Egress {
-		r := networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: e.CIDR}}}}
-		for _, port := range e.Ports {
-			r.Ports = append(r.Ports, networkingv1.NetworkPolicyPort{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(port))})
-		}
-		rules = append(rules, r)
-	}
-	return rules
+	return deps.EgressRules(class.Spec.External.Egress)
 }

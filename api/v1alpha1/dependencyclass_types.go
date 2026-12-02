@@ -18,12 +18,34 @@ type DependencyClassSpec struct {
 	External *ExternalClassSpec `json:"external,omitempty"`
 }
 
-// PostgresClassSpec provisions a logical database on a shared CloudNativePG cluster.
+// +kubebuilder:validation:XValidation:rule="has(self.connection) != (has(self.clusterName) || has(self.clusterNamespace))",message="exactly one of connection or clusterName+clusterNamespace must be set"
+// +kubebuilder:validation:XValidation:rule="has(self.connection) || (has(self.clusterName) && has(self.clusterNamespace))",message="clusterName and clusterNamespace must be set together"
+// +kubebuilder:validation:XValidation:rule="!has(self.connection) || (has(self.egress) && size(self.egress) > 0)",message="connection requires a non-empty egress"
+// +kubebuilder:validation:XValidation:rule="!has(self.connection) || !has(self.poolerServiceName)",message="connection does not support poolerServiceName"
+// PostgresClassSpec provisions a logical database per Environment, either on a
+// shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
+// Postgres reachable with an admin connection Secret (connection and egress:
+// Cloud SQL, AlloyDB, RDS, a plain server).
 type PostgresClassSpec struct {
+	// ClusterName and ClusterNamespace name the CloudNativePG Cluster. Both or neither.
 	// +kubebuilder:validation:MinLength=1
-	ClusterName string `json:"clusterName"`
+	// +optional
+	ClusterName string `json:"clusterName,omitempty"`
 	// +kubebuilder:validation:MinLength=1
-	ClusterNamespace string `json:"clusterNamespace"`
+	// +optional
+	ClusterNamespace string `json:"clusterNamespace,omitempty"`
+	// Connection selects direct mode: the Secret holds an admin connection
+	// (keys host, port, username, password, ca.crt; optional database,
+	// tlsServerName, sslmode).
+	// +optional
+	Connection *PostgresConnection `json:"connection,omitempty"`
+	// Egress lists the destinations Environment pods may reach (direct mode):
+	// the managed instance is outside the cluster, and every environment
+	// namespace is default-deny.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	Egress []ExternalEgress `json:"egress,omitempty"`
 	// Template is an admin-provided template database to copy.
 	// +optional
 	Template string `json:"template,omitempty"`
@@ -52,6 +74,14 @@ type PostgresClassSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	ReserveConnections *int32 `json:"reserveConnections,omitempty"`
+}
+
+// PostgresConnection names the admin connection Secret of a direct-mode class.
+type PostgresConnection struct {
+	// +kubebuilder:validation:MinLength=1
+	SecretName string `json:"secretName"`
+	// +kubebuilder:validation:MinLength=1
+	SecretNamespace string `json:"secretNamespace"`
 }
 
 // ExternalClassSpec points at a pre-existing Secret holding the connection details.

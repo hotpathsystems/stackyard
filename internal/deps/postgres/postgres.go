@@ -72,10 +72,12 @@ type Provider struct {
 	// Timeout bounds the wait for the CNPG CRs; DefaultTimeout when zero.
 	Timeout time.Duration
 	Now     func() time.Time // time.Now when nil
-	// Dial opens a superuser connection; pgx when nil.
-	Dial func(ctx context.Context, dsn string, caPEM []byte) (conn, error)
+	// Dial opens an admin connection; pgx when nil. serverName, when set,
+	// replaces the DSN host in the certificate check.
+	Dial func(ctx context.Context, dsn string, caPEM []byte, serverName string) (conn, error)
 
-	locks sync.Map // string -> *sync.Mutex
+	locks   sync.Map // string -> *sync.Mutex
+	notices sync.Map // types.UID -> string: a direct-mode warning to show with the ready dependency
 }
 
 var _ deps.Provider = (*Provider)(nil)
@@ -87,7 +89,7 @@ func (p *Provider) now() time.Time {
 	return time.Now()
 }
 
-func (p *Provider) dial() func(context.Context, string, []byte) (conn, error) {
+func (p *Provider) dial() func(context.Context, string, []byte, string) (conn, error) {
 	if p.Dial != nil {
 		return p.Dial
 	}
@@ -165,8 +167,8 @@ func Admit(maxConns, reserve, used, want int64) error {
 // Endpoint names. The CNPG read-write Service is <cluster>-rw.
 func host(cluster, ns string) string { return fmt.Sprintf("%s-rw.%s.svc", cluster, ns) }
 
-func uri(user, pw, host, db string) string {
-	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pw), Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: "/" + db, RawQuery: "sslmode=verify-full"}
+func uri(user, pw, host, port, db, sslmode string) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, pw), Host: net.JoinHostPort(host, port), Path: "/" + db, RawQuery: "sslmode=" + sslmode}
 	return u.String()
 }
 
@@ -181,11 +183,11 @@ func BindingData(s *v1.PostgresClassSpec, name, password string, ca []byte) map[
 		"dbname":   []byte(name),
 		"username": []byte(name),
 		"password": []byte(password),
-		"uri":      []byte(uri(name, password, h, name)),
+		"uri":      []byte(uri(name, password, h, strconv.Itoa(port), name, sslVerifyFull)),
 		"ca.crt":   ca,
 	}
 	if s.PoolerServiceName != "" {
-		d["pooler-uri"] = []byte(uri(name, password, s.PoolerServiceName+"."+s.ClusterNamespace+".svc", name))
+		d["pooler-uri"] = []byte(uri(name, password, s.PoolerServiceName+"."+s.ClusterNamespace+".svc", strconv.Itoa(port), name, sslVerifyFull))
 	}
 	return d
 }
@@ -193,6 +195,9 @@ func BindingData(s *v1.PostgresClassSpec, name, password string, ca []byte) map[
 // Egress allows the environment's pods to reach the cluster (and pooler) pods.
 func (p *Provider) Egress(class v1.DependencyClass) []networkingv1.NetworkPolicyEgressRule {
 	s := class.Spec.Postgres
+	if s.Connection != nil {
+		return egressDirect(class)
+	}
 	ns := &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": s.ClusterNamespace}}
 	peers := []networkingv1.NetworkPolicyPeer{{
 		NamespaceSelector: ns,
@@ -219,6 +224,9 @@ func get(ctx context.Context, c client.Reader, gvk schema.GroupVersionKind, key 
 // Preflight checks the CNPG CRDs are installed and established, and the
 // Cluster exists, is ready and allows superuser access (the SQL steps need it).
 func (p *Provider) Preflight(ctx context.Context, class v1.DependencyClass) error {
+	if class.Spec.Postgres.Connection != nil {
+		return p.preflightDirect(ctx, class)
+	}
 	for _, name := range crds {
 		crd, err := get(ctx, p.Client, schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}, types.NamespacedName{Name: name})
 		switch {
@@ -286,6 +294,9 @@ func labels(env *v1.Environment) map[string]string {
 // the binding once everything is applied.
 func (p *Provider) Provision(ctx context.Context, req deps.Request) (map[string][]byte, error) {
 	s := req.Class.Spec.Postgres
+	if s.Connection != nil {
+		return p.provisionDirect(ctx, req)
+	}
 	name := Name(req.Env.UID)
 
 	pw, err := p.password(ctx, s.ClusterNamespace, name, req.Env)
