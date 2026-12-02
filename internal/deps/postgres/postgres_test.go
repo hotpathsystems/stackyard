@@ -118,7 +118,7 @@ func TestMaxConnectionsAndAdmit(t *testing.T) {
 	for _, tc := range tests {
 		err := Admit(tc.max, tc.reserve, tc.used, tc.n)
 		var de *deps.Error
-		if tc.ok != (err == nil) || (err != nil && (!errors.As(err, &de) || de.Reason != deps.ReasonCapacityExceeded)) {
+		if tc.ok != (err == nil) || (err != nil && (!errors.As(err, &de) || de.Reason != v1.ReasonCapacityExceeded)) {
 			t.Errorf("%s: Admit = %v, want ok=%t with CapacityExceeded", tc.name, err, tc.ok)
 		}
 	}
@@ -327,6 +327,22 @@ func (r *rig) cr(t *testing.T, kind, name string) *unstructured.Unstructured {
 	return u
 }
 
+// pendingMsg returns the message of a *deps.PendingError.
+func pendingMsg(err error) (string, bool) {
+	var pe *deps.PendingError
+	if errors.As(err, &pe) {
+		return pe.Message, true
+	}
+	return "", false
+}
+
+func firstMsg(err error) string { m, _ := pendingMsg(err); return m }
+
+// failed reports a Provision error that is not just "still being created".
+func failed(err error) bool { return err != nil && !isPending(err) }
+
+func isPending(err error) bool { _, ok := pendingMsg(err); return ok }
+
 func TestProvisionFlow(t *testing.T) {
 	r := newRig(t, cluster("", true, true), superuserSecret())
 	rq := req("uid-1", nil)
@@ -334,7 +350,7 @@ func TestProvisionFlow(t *testing.T) {
 
 	// Pass 1: password Secret and DatabaseRole are created; nothing is applied yet.
 	b, err := r.p.Provision(t.Context(), rq)
-	if err != nil || b.Ready || !strings.Contains(b.Message, "DatabaseRole") {
+	if msg, _ := pendingMsg(err); !strings.Contains(msg, "DatabaseRole") {
 		t.Fatalf("pass 1 = %+v, %v; want waiting on DatabaseRole", b, err)
 	}
 	role := r.cr(t, "DatabaseRole", objName(name))
@@ -360,7 +376,7 @@ func TestProvisionFlow(t *testing.T) {
 
 	// Pass 2: role applied; the Database is created.
 	r.markRole(t, objName(name))
-	if b, err = r.p.Provision(t.Context(), rq); err != nil || b.Ready || !strings.Contains(b.Message, "Database sy_") {
+	if b, err = r.p.Provision(t.Context(), rq); !strings.Contains(firstMsg(err), "Database sy_") {
 		t.Fatalf("pass 2 = %+v, %v; want waiting on Database", b, err)
 	}
 	db := r.cr(t, "Database", objName(name))
@@ -377,24 +393,24 @@ func TestProvisionFlow(t *testing.T) {
 
 	// Pass 3: database applied; hardened once, binding returned.
 	r.markDatabase(t, objName(name))
-	if b, err = r.p.Provision(t.Context(), rq); err != nil || !b.Ready {
+	if b, err = r.p.Provision(t.Context(), rq); err != nil {
 		t.Fatalf("pass 3 = %+v, %v; want Ready", b, err)
 	}
 	if len(r.execs) != 8 || !strings.HasPrefix(r.execs[0], "REVOKE ALL ON DATABASE") || r.execs[6] != "REVOKE ALL ON SCHEMA public FROM PUBLIC" {
 		t.Errorf("SQL = %v", r.execs)
 	}
-	if got := string(b.Data["username"]); got != name {
+	if got := string(b["username"]); got != name {
 		t.Errorf("username = %q", got)
 	}
-	if !strings.Contains(string(b.Data["uri"]), string(b.Data["password"])) || len(b.Data["password"]) < 32 {
-		t.Errorf("binding = %v", keys(b.Data))
+	if !strings.Contains(string(b["uri"]), string(b["password"])) || len(b["password"]) < 32 {
+		t.Errorf("binding = %v", keys(b))
 	}
 
 	// Pass 4: nothing to do, no SQL, same password.
 	dials := r.dbs
 	b2, err := r.p.Provision(t.Context(), rq)
-	if err != nil || !b2.Ready || r.dbs != dials || string(b2.Data["password"]) != string(b.Data["password"]) {
-		t.Errorf("pass 4 = %+v, %v (dials %d -> %d)", b2.Ready, err, dials, r.dbs)
+	if err != nil || r.dbs != dials || string(b2["password"]) != string(b["password"]) {
+		t.Errorf("pass 4 = %v (dials %d -> %d)", err, dials, r.dbs)
 	}
 
 	// A class change re-runs the SQL.
@@ -409,11 +425,11 @@ func TestProvisionTemplate(t *testing.T) {
 	r := newRig(t, cluster("", true, true), superuserSecret())
 	a, b := Name("uid-a"), Name("uid-b")
 
-	if bind, err := r.p.Provision(t.Context(), req("uid-a", mut)); err != nil || bind.Ready {
+	if bind, err := r.p.Provision(t.Context(), req("uid-a", mut)); !isPending(err) {
 		t.Fatalf("a pass 1: %+v %v", bind, err)
 	}
 	r.markRole(t, objName(a))
-	if _, err := r.p.Provision(t.Context(), req("uid-a", mut)); err != nil {
+	if _, err := r.p.Provision(t.Context(), req("uid-a", mut)); failed(err) {
 		t.Fatal(err)
 	}
 	if got, _, _ := unstructured.NestedString(r.cr(t, "Database", objName(a)).Object, "spec", "template"); got != "seed_shop" {
@@ -421,12 +437,12 @@ func TestProvisionTemplate(t *testing.T) {
 	}
 
 	// b must wait while a's copy is unapplied...
-	if _, err := r.p.Provision(t.Context(), req("uid-b", mut)); err != nil {
+	if _, err := r.p.Provision(t.Context(), req("uid-b", mut)); failed(err) {
 		t.Fatal(err)
 	}
 	r.markRole(t, objName(b))
 	bind, err := r.p.Provision(t.Context(), req("uid-b", mut))
-	if err != nil || bind.Ready || !strings.Contains(bind.Message, "being copied") {
+	if !strings.Contains(firstMsg(err), "being copied") {
 		t.Fatalf("b = %+v, %v; want waiting for the template", bind, err)
 	}
 	if err := r.c.Get(t.Context(), types.NamespacedName{Namespace: "databases", Name: objName(b)}, dbObj()); !apierrors.IsNotFound(err) {
@@ -434,13 +450,13 @@ func TestProvisionTemplate(t *testing.T) {
 	}
 	// ...and proceed once a is applied.
 	r.markDatabase(t, objName(a))
-	if bind, err = r.p.Provision(t.Context(), req("uid-b", mut)); err != nil || bind.Ready {
+	if bind, err = r.p.Provision(t.Context(), req("uid-b", mut)); !isPending(err) {
 		t.Fatalf("b after a applied: %+v, %v", bind, err)
 	}
 	r.cr(t, "Database", objName(b))
 
 	// Ownership hand-over runs on a second connection, in the new database.
-	if _, err := r.p.Provision(t.Context(), req("uid-a", mut)); err != nil {
+	if _, err := r.p.Provision(t.Context(), req("uid-a", mut)); failed(err) {
 		t.Fatal(err)
 	}
 	if last := r.execs[len(r.execs)-1]; !strings.Contains(last, `REASSIGN OWNED BY "seed_owner" TO "`+a+`"`) {
@@ -468,7 +484,7 @@ func TestSuperuserOwnedTemplateIsRefused(t *testing.T) {
 	r.markDatabase(t, objName(name))
 	_, err := r.p.Provision(t.Context(), req("uid-a", mut))
 	var de *deps.Error
-	if !errors.As(err, &de) || de.Reason != deps.ReasonDependencyFailed || !strings.Contains(err.Error(), "superuser") {
+	if !errors.As(err, &de) || de.Reason != v1.ReasonDependencyFailed || !strings.Contains(err.Error(), "superuser") {
 		t.Fatalf("err = %v, want DependencyFailed mentioning superuser", err)
 	}
 }
@@ -476,7 +492,7 @@ func TestSuperuserOwnedTemplateIsRefused(t *testing.T) {
 func TestProvisionTimesOut(t *testing.T) {
 	r := newRig(t, cluster("", true, true), superuserSecret())
 	rq := req("uid-1", nil)
-	if b, err := r.p.Provision(t.Context(), rq); err != nil || b.Ready {
+	if b, err := r.p.Provision(t.Context(), rq); !isPending(err) {
 		t.Fatalf("%+v %v", b, err)
 	}
 	// The fake API server does not stamp creation times.
@@ -486,12 +502,12 @@ func TestProvisionTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.now = r.now.Add(DefaultTimeout - time.Second)
-	if _, err := r.p.Provision(t.Context(), rq); err != nil {
+	if _, err := r.p.Provision(t.Context(), rq); failed(err) {
 		t.Fatalf("inside the timeout: %v", err)
 	}
 	r.now = r.now.Add(2 * time.Second)
 	var de *deps.Error
-	if _, err := r.p.Provision(t.Context(), rq); !errors.As(err, &de) || de.Reason != deps.ReasonDependencyFailed {
+	if _, err := r.p.Provision(t.Context(), rq); !errors.As(err, &de) || de.Reason != v1.ReasonDependencyFailed {
 		t.Fatalf("past the timeout: err = %v, want DependencyFailed", err)
 	}
 }
@@ -511,12 +527,12 @@ func TestCapacityExceeded(t *testing.T) {
 		objs = append(objs, existing(i, 10, "shared-pg"))
 	}
 	r := newRig(t, objs...)
-	if b, err := r.p.Provision(t.Context(), req("uid-new", nil)); err != nil || b.Ready {
+	if b, err := r.p.Provision(t.Context(), req("uid-new", nil)); !isPending(err) {
 		t.Fatalf("seventh+1 role must be admitted: %+v %v", b, err)
 	}
 	var de *deps.Error
 	_, err := r.p.Provision(t.Context(), req("uid-over", nil))
-	if !errors.As(err, &de) || de.Reason != deps.ReasonCapacityExceeded {
+	if !errors.As(err, &de) || de.Reason != v1.ReasonCapacityExceeded {
 		t.Fatalf("err = %v, want CapacityExceeded", err)
 	}
 	var list unstructured.UnstructuredList
@@ -540,7 +556,7 @@ func TestConcurrentAdmissionNeverOvercommits(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_, err := r.p.Provision(t.Context(), req("uid-"+string(rune('a'+i)), nil))
-			if err == nil {
+			if !failed(err) {
 				mu.Lock()
 				admitted++
 				mu.Unlock()
@@ -580,11 +596,11 @@ func TestPreflight(t *testing.T) {
 		reason string
 	}{
 		{"healthy", append(allCRDs(true), cluster("", true, true)), ""},
-		{"no CRDs", []client.Object{cluster("", true, true)}, deps.ReasonOperatorMissing},
-		{"CRDs not established", append(allCRDs(false), cluster("", true, true)), deps.ReasonOperatorMissing},
-		{"cluster missing", allCRDs(true), deps.ReasonOperatorMissing},
-		{"cluster not ready", append(allCRDs(true), cluster("", true, false)), deps.ReasonOperatorMissing},
-		{"superuser access off", append(allCRDs(true), cluster("", false, true)), deps.ReasonDependencyFailed},
+		{"no CRDs", []client.Object{cluster("", true, true)}, v1.ReasonOperatorMissing},
+		{"CRDs not established", append(allCRDs(false), cluster("", true, true)), v1.ReasonOperatorMissing},
+		{"cluster missing", allCRDs(true), v1.ReasonOperatorMissing},
+		{"cluster not ready", append(allCRDs(true), cluster("", true, false)), v1.ReasonOperatorMissing},
+		{"superuser access off", append(allCRDs(true), cluster("", false, true)), v1.ReasonDependencyFailed},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -628,7 +644,7 @@ func TestDeprovisionSQLFailureIsRetryable(t *testing.T) {
 	r.p.Dial = func(context.Context, string, []byte) (conn, error) { return nil, errors.New("connection refused") }
 	var de *deps.Error
 	err := r.p.Deprovision(t.Context(), req("uid-1", nil))
-	if !errors.As(err, &de) || de.Reason != deps.ReasonDependencyFailed || errors.Is(err, deps.ErrPending) {
+	if !errors.As(err, &de) || de.Reason != v1.ReasonDependencyFailed || errors.Is(err, deps.ErrPending) {
 		t.Fatalf("err = %v, want DependencyFailed", err)
 	}
 }

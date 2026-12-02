@@ -28,10 +28,10 @@ func (p *Provider) secret(ctx context.Context, class v1.DependencyClass) (*corev
 	e := class.Spec.External
 	var s corev1.Secret
 	if err := p.Reader.Get(ctx, types.NamespacedName{Namespace: e.SecretNamespace, Name: e.SecretName}, &s); err != nil {
-		return nil, deps.Errorf(deps.ReasonDependencyFailed, "reading Secret %s/%s: %v", e.SecretNamespace, e.SecretName, err)
+		return nil, deps.Errorf(v1.ReasonDependencyFailed, "reading Secret %s/%s: %v", e.SecretNamespace, e.SecretName, err)
 	}
 	if len(s.Data) == 0 {
-		return nil, deps.Errorf(deps.ReasonDependencyFailed, "Secret %s/%s has no data", e.SecretNamespace, e.SecretName)
+		return nil, deps.Errorf(v1.ReasonDependencyFailed, "Secret %s/%s has no data", e.SecretNamespace, e.SecretName)
 	}
 	return &s, nil
 }
@@ -43,16 +43,16 @@ func (p *Provider) Preflight(ctx context.Context, class v1.DependencyClass) erro
 }
 
 // Provision copies the Secret's data.
-func (p *Provider) Provision(ctx context.Context, req deps.Request) (deps.Binding, error) {
+func (p *Provider) Provision(ctx context.Context, req deps.Request) (map[string][]byte, error) {
 	s, err := p.secret(ctx, req.Class)
 	if err != nil {
-		return deps.Binding{}, err
+		return nil, err
 	}
 	data := make(map[string][]byte, len(s.Data))
 	for k, v := range s.Data {
 		data[k] = append([]byte(nil), v...)
 	}
-	return deps.Binding{Ready: true, Data: data}, nil
+	return data, nil
 }
 
 // Deprovision does nothing: the Secret is not ours, and the copy goes with the namespace.

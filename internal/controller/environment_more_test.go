@@ -346,8 +346,8 @@ func (failWriter) Patch(context.Context, client.Object, client.Patch, ...client.
 }
 
 func TestStatusPatchErrorIsNeverTerminal(t *testing.T) {
-	r, env := fixture(t, commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Trust = v1.TrustUntrusted })
-	r.Client = failStatus{k8s}
+	r, env := fixture(t, commitGood, nil)
+	r.Client = untrusted{failStatus{k8s}} // the reconcile's own terminal error (UntrustedNotSupported)
 	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(env)})
 	if err == nil || isTerminal(err) || !strings.Contains(err.Error(), "patch status") {
 		t.Fatalf("err = %v, want a retryable patch status error (the reconcile's own terminal error must not mask it)", err)
@@ -493,6 +493,26 @@ func TestManagerScopePolicy(t *testing.T) {
 	}
 	if err := mgrC.Delete(ctx, foreign); !denied(err) {
 		t.Errorf("deleting an unlabelled sy-* namespace: err = %v, want denied", err)
+	}
+	// UPDATE: relabelling someone else's sy-* namespace to claim it is refused
+	// too, because the label must already be on the existing object.
+	claim := foreign.DeepCopy()
+	claim.Labels = map[string]string{"stackyard.dev/environment-uid": "u1"}
+	if err := mgrC.Update(ctx, claim); !denied(err) {
+		t.Errorf("relabelling a foreign sy-* namespace (update): err = %v, want denied", err)
+	}
+	if err := mgrC.Patch(ctx, claim, client.MergeFrom(foreign.DeepCopy())); !denied(err) {
+		t.Errorf("relabelling a foreign sy-* namespace (patch): err = %v, want denied", err)
+	}
+	var still corev1.Namespace
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(foreign), &still); err != nil || still.Labels["stackyard.dev/environment-uid"] != "" {
+		t.Errorf("the foreign namespace was relabelled: %v %v", still.Labels, err)
+	}
+	// Control: the manager can update a namespace that is already its own.
+	own := syNS.DeepCopy()
+	own.Labels["extra"] = "ok"
+	if err := mgrC.Update(ctx, own); err != nil {
+		t.Errorf("updating an own sy-* namespace must be allowed: %v", err)
 	}
 	if err := mgrC.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{GenerateName: "x-", Namespace: foreign.Name}}); !denied(err) {
 		t.Errorf("ServiceAccount in an unlabelled sy-* namespace: err = %v, want denied", err)

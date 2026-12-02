@@ -24,15 +24,19 @@ const (
 	ConditionExpired           = "Expired"
 )
 
-// Condition reasons.
+// Condition reasons shared between packages. Reasons only the controller sets
+// live in internal/controller/reasons.go.
 const (
-	ReasonResolutionNotImplemented = "ResolutionNotImplemented"
-	ReasonRenderRejected           = "RenderRejected"
-	ReasonOperatorMissing          = "OperatorMissing"
-	ReasonRateLimited              = "RateLimited"
-	ReasonClassNotAllowed          = "ClassNotAllowed"
-	ReasonCapacityExceeded         = "CapacityExceeded"
-	ReasonUntrustedNotSupported    = "UntrustedNotSupported"
+	ReasonOperatorMissing        = "OperatorMissing"
+	ReasonDependencyProvisioning = "DependencyProvisioning"
+	ReasonDependencyFailed       = "DependencyFailed"
+	ReasonCapacityExceeded       = "CapacityExceeded"
+	ReasonClassNotAllowed        = "ClassNotAllowed"
+	ReasonClassNotFound          = "ClassNotFound"
+	ReasonClassTypeMismatch      = "ClassTypeMismatch"
+	ReasonRateLimited            = "RateLimited"
+	ReasonRenderRejected         = "RenderRejected"
+	ReasonUntrustedNotSupported  = "UntrustedNotSupported"
 )
 
 // Trust says whether an Environment may run code from untrusted (fork) sources.

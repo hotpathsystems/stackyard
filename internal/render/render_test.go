@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -79,17 +80,22 @@ func TestRenderGolden(t *testing.T) {
 func TestRenderRejects(t *testing.T) {
 	tests := []struct {
 		chart string
+		count int // exact number of violations
 		want  []string
 	}{
-		{"clusterrole", []string{`rbac.authorization.k8s.io/v1/ClusterRole "grab-everything": kind is not allowed`}},
-		{"hook", []string{"helm hooks are not allowed"}},
-		{"tagimage", []string{`image "nginx:latest" is not pinned`}},
-		{"hostpath", []string{"hostNetwork", "hostPID", "hostIPC", `hostPath volume "root"`, "is privileged", "allows privilege escalation"}},
-		{"service", []string{`Service type "NodePort"`, "externalIPs", "loadBalancerIP"}},
-		{"identity", []string{"service-account-token", "service-account.name", "stackyard-apply ServiceAccount", "projected serviceAccountToken"}},
-		{"pvc", []string{"spec.volumeName", "spec.dataSource ", "spec.dataSourceRef"}},
-		{"caps", []string{"hostPort 80", "adds capabilities"}},
-		{"foreignns", []string{`metadata.namespace "kube-system"`, "ExternalName", "v1/ServiceAccount", "List kinds"}},
+		{"clusterrole", 1, []string{`rbac.authorization.k8s.io/v1/ClusterRole "grab-everything": kind is not allowed`}},
+		{"hook", 1, []string{"helm hooks are not allowed"}},
+		{"tagimage", 1, []string{`image "nginx:latest" is not pinned`}},
+		{"hostpath", 6, []string{"hostNetwork", "hostPID", "hostIPC", `hostPath volume "root"`, "is privileged", "allows privilege escalation"}},
+		{"service", 3, []string{`Service type "NodePort"`, "externalIPs", "loadBalancerIP"}},
+		{"identity", 4, []string{"service-account-token", "service-account.name", "stackyard-apply ServiceAccount", "projected serviceAccountToken"}},
+		{"pvc", 3, []string{"spec.volumeName", "spec.dataSource ", "spec.dataSourceRef"}},
+		{"caps", 2, []string{"hostPort 80", "adds capabilities"}},
+		{"foreignns", 4, []string{`metadata.namespace "kube-system"`, "ExternalName", "v1/ServiceAccount", "List kinds"}},
+		// Every pod-carrying kind is checked, not just Deployments.
+		{"cronjob", 1, []string{`batch/v1/CronJob "nightly": container "job" is privileged`}},
+		{"jobinit", 1, []string{`batch/v1/Job "setup": container "wait" image "busybox:1.36" is not pinned`}},
+		{"statefulset", 1, []string{`apps/v1/StatefulSet "db": hostPath volume "root"`}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.chart, func(t *testing.T) {
@@ -98,12 +104,49 @@ func TestRenderRejects(t *testing.T) {
 			if !errors.As(err, &ve) {
 				t.Fatalf("err = %v, want *ViolationsError", err)
 			}
+			if len(ve.Violations) != tc.count {
+				t.Errorf("%d violations, want exactly %d: %v", len(ve.Violations), tc.count, ve.Violations)
+			}
 			for _, w := range tc.want {
 				if !strings.Contains(ve.Error(), w) {
-					t.Errorf("violations %q missing %q", ve.Violations, w)
+					t.Errorf("violations %v missing %q", ve.Violations, w)
+				}
+			}
+			for _, v := range ve.Violations {
+				if v.Rule == "" || v.Kind == "" || v.Detail == "" {
+					t.Errorf("incomplete violation %+v", v)
 				}
 			}
 		})
+	}
+}
+
+func TestGoodChartHasNoViolations(t *testing.T) {
+	_, err := Render(t.Context(), loadChart(t, "good"), input)
+	if err != nil {
+		t.Fatalf("the good chart must render without violations: %v", err)
+	}
+}
+
+func TestViolationsErrorIsCapped(t *testing.T) {
+	var vs []Violation
+	for i := range 25 {
+		vs = append(vs, Violation{Rule: "r", Kind: "v1/Service", Name: "s" + strconv.Itoa(i), Detail: "broken"})
+	}
+	msg := (&ViolationsError{Violations: vs}).Error()
+	if !strings.Contains(msg, `"s19"`) || strings.Contains(msg, `"s20"`) || !strings.HasSuffix(msg, "and 5 more") {
+		t.Errorf("message = %q, want the first 20 and %q", msg, "and 5 more")
+	}
+	if got := (&ViolationsError{Violations: vs[:20]}).Error(); strings.Contains(got, "more") {
+		t.Errorf("exactly 20 violations must not claim more: %q", got)
+	}
+	// A hostile chart cannot make the message large enough to fail the status write.
+	huge := make([]Violation, 5000)
+	for i := range huge {
+		huge[i] = Violation{Rule: "r", Kind: "v1/Service", Name: strings.Repeat("n", 253), Detail: strings.Repeat("d", 300)}
+	}
+	if n := len((&ViolationsError{Violations: huge}).Error()); n > 16<<10 {
+		t.Errorf("message is %d bytes", n)
 	}
 }
 

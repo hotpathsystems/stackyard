@@ -26,7 +26,7 @@ func (r *rig) provisioned(t *testing.T, uid string, mut func(*v1.PostgresClassSp
 	r.markRole(t, objName(name))
 	_, _ = r.p.Provision(t.Context(), rq)
 	r.markDatabase(t, objName(name))
-	if b, err := r.p.Provision(t.Context(), rq); err != nil || !b.Ready {
+	if b, err := r.p.Provision(t.Context(), rq); err != nil {
 		t.Fatalf("provisioning %s: %+v %v", uid, b, err)
 	}
 	r.execs, r.dbs, r.dsns, r.cas = nil, 0, nil, nil
@@ -156,7 +156,7 @@ func TestTLSIsVerifiedWithTheClusterCA(t *testing.T) {
 	r.provisioned(t, "uid-1", nil)
 	// A class change makes the SQL run again.
 	b, err := r.p.Provision(t.Context(), req("uid-1", func(s *v1.PostgresClassSpec) { s.StatementTimeout.Duration = time.Minute }))
-	if err != nil || !b.Ready {
+	if err != nil {
 		t.Fatal(b, err)
 	}
 	if len(r.dsns) == 0 {
@@ -172,8 +172,8 @@ func TestTLSIsVerifiedWithTheClusterCA(t *testing.T) {
 			t.Errorf("connection %d got no CA", i)
 		}
 	}
-	if string(b.Data["ca.crt"]) != string(caSecret().Data["ca.crt"]) || !strings.Contains(string(b.Data["uri"]), "sslmode=verify-full") {
-		t.Errorf("binding does not carry the CA / verify-full: %v", keys(b.Data))
+	if string(b["ca.crt"]) != string(caSecret().Data["ca.crt"]) || !strings.Contains(string(b["uri"]), "sslmode=verify-full") {
+		t.Errorf("binding does not carry the CA / verify-full: %v", keys(b))
 	}
 }
 
@@ -206,7 +206,7 @@ func TestConnectionLimitDriftIsReconciled(t *testing.T) {
 	// The new limit is admitted like a new role: 77 budget, nothing else used, so 80 is too much.
 	huge := req("uid-1", func(s *v1.PostgresClassSpec) { s.ConnectionLimit = 80 })
 	var de *deps.Error
-	if _, err := r.p.Provision(t.Context(), huge); !errors.As(err, &de) || de.Reason != deps.ReasonCapacityExceeded {
+	if _, err := r.p.Provision(t.Context(), huge); !errors.As(err, &de) || de.Reason != v1.ReasonCapacityExceeded {
 		t.Fatalf("err = %v, want CapacityExceeded", err)
 	}
 	got, _, _ = unstructured.NestedInt64(r.cr(t, "DatabaseRole", objName(name)).Object, "spec", "connectionLimit")
@@ -231,7 +231,7 @@ func TestAdmissionIgnoresTerminatingRolesAndHonoursReserves(t *testing.T) {
 	}
 	// Default budget: 100 - 3 (superuser) - 20 (class) = 77. A terminating 70 does not count.
 	r := newRig(t, cluster("", true, true), superuserSecret(), role("sy-gone", 70, true))
-	if b, err := r.p.Provision(t.Context(), req("uid-1", nil)); err != nil || b.Ready {
+	if b, err := r.p.Provision(t.Context(), req("uid-1", nil)); !isPending(err) {
 		t.Fatalf("a terminating role must not use budget: %+v %v", b, err)
 	}
 
@@ -242,11 +242,11 @@ func TestAdmissionIgnoresTerminatingRolesAndHonoursReserves(t *testing.T) {
 	var de *deps.Error
 	// 100 - 75 - default class reserve 10 = 15 connections left: 10 fit, 20 do not.
 	over := func(s *v1.PostgresClassSpec) { s.ReserveConnections, s.ConnectionLimit = nil, 20 }
-	if _, err := r.p.Provision(t.Context(), req("uid-1", over)); !errors.As(err, &de) || de.Reason != deps.ReasonCapacityExceeded {
+	if _, err := r.p.Provision(t.Context(), req("uid-1", over)); !errors.As(err, &de) || de.Reason != v1.ReasonCapacityExceeded {
 		t.Fatalf("err = %v, want CapacityExceeded", err)
 	}
 	fits := func(s *v1.PostgresClassSpec) { s.ReserveConnections, s.ConnectionLimit = nil, 10 }
-	if b, err := r.p.Provision(t.Context(), req("uid-2", fits)); err != nil || b.Ready {
+	if b, err := r.p.Provision(t.Context(), req("uid-2", fits)); !isPending(err) {
 		t.Fatalf("10 must be admitted: %+v %v", b, err)
 	}
 }
@@ -272,7 +272,7 @@ func TestTemplateGateNamesTheBlockerAndIgnoresStuckOnes(t *testing.T) {
 	r.markRole(t, objName(b))
 
 	bind, err := r.p.Provision(t.Context(), req("uid-b", mut))
-	if err != nil || !strings.Contains(bind.Message, "Database "+objName(a)) {
+	if !strings.Contains(firstMsg(err), "Database "+objName(a)) {
 		t.Fatalf("b = %+v, %v; want the message to name Database %s", bind, err, objName(a))
 	}
 
@@ -282,7 +282,7 @@ func TestTemplateGateNamesTheBlockerAndIgnoresStuckOnes(t *testing.T) {
 	if err := r.c.Update(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	if bind, err = r.p.Provision(t.Context(), req("uid-b", mut)); err != nil || strings.Contains(bind.Message, "being copied") {
+	if bind, err = r.p.Provision(t.Context(), req("uid-b", mut)); !isPending(err) || strings.Contains(firstMsg(err), "being copied") {
 		t.Fatalf("b = %+v, %v; a stuck copy must not block", bind, err)
 	}
 	r.cr(t, "Database", objName(b))

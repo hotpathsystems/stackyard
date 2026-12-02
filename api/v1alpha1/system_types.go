@@ -20,6 +20,7 @@ type SystemSpec struct {
 
 // SystemComponent is one Helm chart in a git repo plus its image.
 type SystemComponent struct {
+	// Name identifies the component in Environment overrides and in needs lists.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
@@ -30,6 +31,7 @@ type SystemComponent struct {
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`
 	// +kubebuilder:validation:XValidation:rule="self.split('/').all(p, p != '.' && p != '..')",message="repo parts must not be . or .."
 	Repo string `json:"repo"`
+	// ChartPath is the directory of the Helm chart in the repo, relative to its root.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=200
 	// +kubebuilder:validation:XValidation:rule="!self.startsWith('/') && !self.contains('..')",message="path must be relative and must not contain .."
@@ -39,6 +41,7 @@ type SystemComponent struct {
 	// +kubebuilder:validation:MaxLength=300
 	// +kubebuilder:validation:XValidation:rule="!self.contains('@') && !self.split('/')[size(self.split('/')) - 1].contains(':')",message="image must be a repository without tag or digest"
 	Image string `json:"image"`
+	// DefaultRef is the branch or tag used when the Environment does not pin the component.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=200
 	DefaultRef string `json:"defaultRef"`

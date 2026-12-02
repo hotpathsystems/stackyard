@@ -170,26 +170,29 @@ func (r *EnvironmentReconciler) SetupWithManager(ctx context.Context, mgr ctrl.M
 func (r *EnvironmentReconciler) envsForDeployment(ctx context.Context, o client.Object) []reconcile.Request {
 	var list v1.EnvironmentList
 	if err := r.List(ctx, &list, client.MatchingFields{idxStatusNS: o.GetNamespace()}); err != nil {
+		failed("DeploymentWatchList")
 		r.log().Error("list environments for deployment", "namespace", o.GetNamespace(), "err", err)
 		return nil
 	}
-	var reqs []reconcile.Request
-	for _, e := range list.Items {
-		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&e)})
-	}
-	return reqs
+	return requestsFor(list.Items, func(*v1.Environment) bool { return true })
 }
 
 func (r *EnvironmentReconciler) envsForSystem(ctx context.Context, o client.Object) []reconcile.Request {
 	var list v1.EnvironmentList
 	if err := r.List(ctx, &list, client.InNamespace(o.GetNamespace())); err != nil {
+		failed("SystemWatchList")
 		r.log().Error("list environments for system", "system", o.GetName(), "err", err)
 		return nil
 	}
+	return requestsFor(list.Items, func(e *v1.Environment) bool { return e.Spec.SystemName == o.GetName() })
+}
+
+// requestsFor makes a reconcile request for each of envs that keep accepts.
+func requestsFor(envs []v1.Environment, keep func(*v1.Environment) bool) []reconcile.Request {
 	var reqs []reconcile.Request
-	for _, e := range list.Items {
-		if e.Spec.SystemName == o.GetName() {
-			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&e)})
+	for i := range envs {
+		if keep(&envs[i]) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&envs[i])})
 		}
 	}
 	return reqs
@@ -262,7 +265,7 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	if warn > 0 {
 		events = append(events, pendingEvent{corev1.EventTypeWarning, ReasonExpiringSoon,
-			fmt.Sprintf("expires at %s (within %s); change the value of annotation %s to extend", env.Status.ExpiresAt.UTC().Format(time.RFC3339), warn, AnnotationExtend)})
+			fmt.Sprintf("expires at %s (within %s); change the value of annotation %s to extend", env.Status.ExpiryTime.UTC().Format(time.RFC3339), warn, AnnotationExtend)})
 	}
 	res, err := r.deploy(ctx, &env, orig)
 	if hasTTL && left > 0 {
@@ -310,7 +313,7 @@ func setCond(env *v1.Environment, t string, s metav1.ConditionStatus, reason, ms
 // orig is the Environment as read; deploy may write status early (see provision) and keeps its resourceVersion current.
 func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Environment) (ctrl.Result, error) {
 	if env.Spec.Trust == v1.TrustUntrusted {
-		stop(env, CondResolved, metav1.ConditionFalse, ReasonUntrustedNotSupported, "trust: Untrusted is not supported in v0.1")
+		stop(env, CondResolved, metav1.ConditionFalse, v1.ReasonUntrustedNotSupported, "trust: Untrusted is not supported in v0.1")
 		failed("UntrustedNotSupported")
 		return ctrl.Result{}, reconcile.TerminalError(errors.New("untrusted environments are not supported"))
 	}
@@ -340,7 +343,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		return ctrl.Result{}, err
 	case msg != "":
 		// Steady state, not a fault: no reconcile_errors_total.
-		stop(env, CondResolved, metav1.ConditionFalse, ReasonCapacityExceeded, msg)
+		stop(env, CondResolved, metav1.ConditionFalse, v1.ReasonCapacityExceeded, msg)
 		return ctrl.Result{RequeueAfter: capacityRetry}, nil
 	}
 	done := phase("resolve")
@@ -366,7 +369,12 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	// ponytail: an applied revision's workloads are not re-rendered, so
 	// out-of-band drift is not corrected until the revision changes or one of
 	// its Deployments disappears. Re-apply on a timer if that proves too weak.
-	needApply := env.Status.AppliedRevision != rev.Name || !meta.IsStatusConditionTrue(env.Status.Conditions, CondDeployed)
+	//
+	// Deployed is only False after a failed apply; stop() leaves it Unknown
+	// while an earlier stage (a flapping dependency, a resolve error) is
+	// failing, and that must not force a re-fetch and re-apply of a revision
+	// that is still running.
+	needApply := env.Status.AppliedRevision != rev.Name || meta.IsStatusConditionFalse(env.Status.Conditions, CondDeployed)
 	if !needApply {
 		_, missing, err := r.inventoryDeployments(ctx, env)
 		if err != nil {
@@ -424,6 +432,10 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		setCond(env, CondDeployed, metav1.ConditionTrue, ReasonApplied, "revision "+rev.Name+" applied")
 	}
 
+	if !needApply {
+		// Nothing to apply, but a blocked stage may have left Deployed Unknown.
+		setCond(env, CondDeployed, metav1.ConditionTrue, ReasonApplied, "revision "+rev.Name+" applied")
+	}
 	res, err := r.readiness(ctx, env)
 	if err != nil {
 		return res, err
@@ -478,13 +490,13 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 	reason, msg := ReasonResolveFailed, "resolution failed: upstream error (details in the manager log)"
 	switch {
 	case errors.Is(err, resolve.ErrFork):
-		reason, msg, terminal = ReasonUntrustedNotSupported, err.Error(), true
+		reason, msg, terminal = v1.ReasonUntrustedNotSupported, err.Error(), true
 	case errors.Is(err, registry.ErrRegistryNotAllowed):
 		reason, msg, terminal = ReasonRegistryNotAllowed, err.Error(), true
 	case errors.Is(err, github.ErrInvalidRef):
 		reason, msg, terminal = ReasonInvalidRef, err.Error(), true
 	case errors.As(err, &rl):
-		reason, msg = ReasonRateLimited, err.Error()
+		reason, msg = v1.ReasonRateLimited, err.Error()
 		res.RequeueAfter = max(rl.Reset.Sub(r.now()), time.Second) + rand.N(10*time.Second)
 	case errors.Is(err, github.ErrNotFound):
 		reason, msg, res.RequeueAfter = ReasonRefNotFound, err.Error(), refRetry
@@ -641,7 +653,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 				failed("RenderTimeout")
 				return nil, &ctrl.Result{}, fmt.Errorf("render component %q: %w", c.Name, err) // retryable
 			}
-			stop(env, CondDeployed, metav1.ConditionFalse, ReasonRenderRejected, fmt.Sprintf("component %q: %v", c.Name, err))
+			stop(env, CondDeployed, metav1.ConditionFalse, v1.ReasonRenderRejected, fmt.Sprintf("component %q: %v", c.Name, err))
 			failed("RenderRejected")
 			return nil, &ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("component %q: %w", c.Name, err))
 		}
@@ -650,7 +662,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 			ref := v1.InventoryRef{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Name: o.GetName()}
 			if seen[ref] {
 				msg := fmt.Sprintf("component %q: %s %q is rendered more than once", c.Name, gvk.Kind, o.GetName())
-				stop(env, CondDeployed, metav1.ConditionFalse, ReasonRenderRejected, msg)
+				stop(env, CondDeployed, metav1.ConditionFalse, v1.ReasonRenderRejected, msg)
 				failed("RenderRejected")
 				return nil, &ctrl.Result{}, reconcile.TerminalError(errors.New(msg))
 			}
@@ -681,7 +693,7 @@ func (r *EnvironmentReconciler) fetchFailure(env *v1.Environment, component stri
 	case errors.Is(err, github.ErrBadArchive):
 		reason = ReasonChartRejected
 	case isStatus && se.RateLimited:
-		stop(env, CondDeployed, metav1.ConditionFalse, ReasonRateLimited, msg)
+		stop(env, CondDeployed, metav1.ConditionFalse, v1.ReasonRateLimited, msg)
 		failed("RateLimited")
 		return ctrl.Result{RequeueAfter: max(se.RetryAfter, systemRetry)}, nil
 	case isStatus && (se.Code == 401 || se.Code == 403):
@@ -875,9 +887,9 @@ func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environmen
 func (r *EnvironmentReconciler) release(ctx context.Context, env *v1.Environment) (ctrl.Result, error) {
 	r.Applier.Forget(client.ObjectKeyFromObject(env))
 	controllerutil.RemoveFinalizer(env, Finalizer)
-	if err := r.Update(ctx, env); err != nil {
+	if err := r.Update(ctx, env); client.IgnoreNotFound(err) != nil {
 		failed("Finalizer")
-		return ctrl.Result{}, client.IgnoreNotFound(fmt.Errorf("remove finalizer: %w", err))
+		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
 	}
 	return ctrl.Result{}, nil
 }

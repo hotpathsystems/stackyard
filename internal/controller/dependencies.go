@@ -70,7 +70,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 	map[string]map[string][]byte, []networkingv1.NetworkPolicyEgressRule, *ctrl.Result, error) {
 	var want []v1.ProvisionedDependency
 	for _, d := range rdeps {
-		want = append(want, v1.ProvisionedDependency{Name: d.Name, ClassName: d.ClassName, Class: classSpec(classes[d.ClassName])})
+		want = append(want, v1.ProvisionedDependency{Name: d.Name, ClassName: d.ClassName, Class: classes[d.ClassName].Spec})
 	}
 	if len(want) == 0 && len(env.Status.Dependencies) == 0 {
 		setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonNoDependencies, "the System declares no dependencies")
@@ -87,7 +87,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 	}
 	if err := r.record(ctx, env, orig, want); err != nil {
 		failed("DependencyRecord")
-		stop(env, CondDependenciesReady, metav1.ConditionFalse, deps.ReasonDependencyFailed, "recording dependencies failed (details in the manager log)")
+		stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed, "recording dependencies failed (details in the manager log)")
 		r.log().Error("record dependencies", "environment", env.Name, "err", err)
 		return nil, nil, &ctrl.Result{}, fmt.Errorf("record dependencies: %w", err)
 	}
@@ -99,31 +99,32 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 	)
 	for _, d := range rdeps {
 		class := classes[d.ClassName]
-		p, ok := r.Providers[class.Spec.Type]
-		if !ok {
-			err := deps.Errorf(deps.ReasonDependencyFailed, "no provider for class type %q", class.Spec.Type)
+		fail := func(err error) (map[string]map[string][]byte, []networkingv1.NetworkPolicyEgressRule, *ctrl.Result, error) {
 			res, rerr := r.depFailure(env, d.Name, err)
 			return nil, nil, &res, rerr
+		}
+		p, ok := r.Providers[class.Spec.Type]
+		if !ok {
+			return fail(deps.Errorf(v1.ReasonDependencyFailed, "no provider for class type %q", class.Spec.Type))
 		}
 		egress = append(egress, p.Egress(class)...)
 		if err := p.Preflight(ctx, class); err != nil {
-			res, rerr := r.depFailure(env, d.Name, err)
-			return nil, nil, &res, rerr
+			return fail(err)
 		}
 		b, err := p.Provision(ctx, deps.Request{Env: env, Dep: d, Class: class})
-		if err != nil {
-			res, rerr := r.depFailure(env, d.Name, err)
-			return nil, nil, &res, rerr
+		var pending *deps.PendingError
+		switch {
+		case errors.As(err, &pending):
+			waiting = append(waiting, d.Name+": "+pending.Message)
+		case err != nil:
+			return fail(err)
+		default:
+			data[d.BindingSecretName] = b
 		}
-		if !b.Ready {
-			waiting = append(waiting, d.Name+": "+b.Message)
-			continue
-		}
-		data[d.BindingSecretName] = b.Data
 	}
 	if len(waiting) > 0 {
-		stop(env, CondDependenciesReady, metav1.ConditionFalse, deps.ReasonDependencyProvisioning, "waiting for "+strings.Join(waiting, "; "))
-		failed(deps.ReasonDependencyProvisioning)
+		stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyProvisioning, "waiting for "+strings.Join(waiting, "; "))
+		failed(v1.ReasonDependencyProvisioning)
 		return nil, nil, &ctrl.Result{RequeueAfter: provisionPoll}, nil
 	}
 	setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonProvisioned, "all dependencies are provisioned and bound")
@@ -141,14 +142,14 @@ func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig
 		}
 		p, ok := r.Providers[rec.Class.Type]
 		if !ok {
-			res, err := r.depFailure(env, rec.Name, deps.Errorf(deps.ReasonDependencyFailed, "no provider for class type %q to remove the old dependency", rec.Class.Type))
+			res, err := r.depFailure(env, rec.Name, deps.Errorf(v1.ReasonDependencyFailed, "no provider for class type %q to remove the old dependency", rec.Class.Type))
 			return &res, err
 		}
 		err := p.Deprovision(ctx, requestFor(env, rec))
 		switch {
 		case errors.Is(err, deps.ErrPending):
-			stop(env, CondDependenciesReady, metav1.ConditionFalse, deps.ReasonDependencyProvisioning, fmt.Sprintf("removing dependency %q (class %s): %v", rec.Name, rec.ClassName, err))
-			failed(deps.ReasonDependencyProvisioning)
+			stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyProvisioning, fmt.Sprintf("removing dependency %q (class %s): %v", rec.Name, rec.ClassName, err))
+			failed(v1.ReasonDependencyProvisioning)
 			return &ctrl.Result{RequeueAfter: provisionPoll}, nil
 		case err != nil:
 			res, rerr := r.depFailure(env, rec.Name, err)
@@ -158,24 +159,19 @@ func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig
 		if err := r.writeDependencies(ctx, env, orig, keep); err != nil {
 			failed("DependencyRecord")
 			r.log().Error("forget dependency", "environment", env.Name, "dependency", rec.Name, "err", err)
-			stop(env, CondDependenciesReady, metav1.ConditionFalse, deps.ReasonDependencyFailed, "recording dependencies failed (details in the manager log)")
+			stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed, "recording dependencies failed (details in the manager log)")
 			return &ctrl.Result{}, fmt.Errorf("forget dependency %q: %w", rec.Name, err)
 		}
 		if !slices.ContainsFunc(want, func(w v1.ProvisionedDependency) bool { return w.Name == rec.Name }) && env.Status.Namespace != "" {
 			if err := r.Applier.DeleteBinding(ctx, env, env.Status.Namespace, rec.Name+"-binding"); err != nil {
 				failed("BindingDelete")
 				r.log().Error("delete binding Secret", "environment", env.Name, "dependency", rec.Name, "err", err)
-				stop(env, CondDependenciesReady, metav1.ConditionFalse, deps.ReasonDependencyFailed, fmt.Sprintf("dependency %q: removing its binding Secret failed (details in the manager log)", rec.Name))
+				stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed, fmt.Sprintf("dependency %q: removing its binding Secret failed (details in the manager log)", rec.Name))
 				return &ctrl.Result{}, fmt.Errorf("delete binding %q: %w", rec.Name, err)
 			}
 		}
 	}
 	return nil, nil
-}
-
-func classSpec(c v1.DependencyClass) v1.DependencyClassSpec {
-	s := c.DeepCopy().Spec
-	return s
 }
 
 func requestFor(env *v1.Environment, rec v1.ProvisionedDependency) deps.Request {
@@ -195,8 +191,8 @@ func (r *EnvironmentReconciler) depFailure(env *v1.Environment, dep string, err 
 	var de *deps.Error
 	if !errors.As(err, &de) {
 		r.log().Error("dependency failed", "environment", env.Name, "dependency", dep, "err", err)
-		failed(deps.ReasonDependencyFailed)
-		stop(env, CondDependenciesReady, metav1.ConditionFalse, deps.ReasonDependencyFailed, fmt.Sprintf("dependency %q: provisioning failed (details in the manager log)", dep))
+		failed(v1.ReasonDependencyFailed)
+		stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed, fmt.Sprintf("dependency %q: provisioning failed (details in the manager log)", dep))
 		return ctrl.Result{}, fmt.Errorf("provision %q: %w", dep, err)
 	}
 	r.log().Warn("dependency not ready", "environment", env.Name, "dependency", dep, "reason", de.Reason, "err", err)

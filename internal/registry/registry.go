@@ -232,6 +232,12 @@ func (e *LookupError) Unwrap() error { return e.cause }
 // (rebinding, redirects, token realms) cannot reach internal services. Proxies
 // are not honoured: they would bypass it.
 func guardedTransport(allow map[string]bool) http.RoundTripper {
+	return guardedTransportWith(allow, nil)
+}
+
+// guardedTransportWith is guardedTransport with a DNS resolver (nil: the
+// system's), so a test can make a hostname resolve to a chosen address.
+func guardedTransportWith(allow map[string]bool, resolver *net.Resolver) http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -240,19 +246,26 @@ func guardedTransport(allow map[string]bool) http.RoundTripper {
 			return nil, fmt.Errorf("dial %q: %w", addr, err)
 		}
 		explicit := allow[NormalizeHost(host)] || allow[NormalizeHost(addr)]
-		d := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-			h, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			if ip, err := netip.ParseAddr(h); err != nil || blockedIP(ip, explicit) {
-				return fmt.Errorf("connection to %s refused", h)
-			}
-			return nil
-		}}
+		d := &net.Dialer{Timeout: 10 * time.Second, Resolver: resolver, Control: dialControl(explicit)}
 		return d.DialContext(ctx, network, addr)
 	}
 	return t
+}
+
+// dialControl is the net.Dialer Control hook: it sees the address actually
+// about to be connected to (after DNS, for every candidate), and refuses it if
+// blockedIP says so. explicit says the host was allowlisted by name.
+func dialControl(explicit bool) func(network, address string, c syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		h, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		if ip, err := netip.ParseAddr(h); err != nil || blockedIP(ip, explicit) {
+			return fmt.Errorf("connection to %s refused", h)
+		}
+		return nil
+	}
 }
 
 // blockedIP reports whether ip is off limits: always for loopback, link-local,

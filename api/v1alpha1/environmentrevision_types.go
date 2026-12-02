@@ -8,7 +8,9 @@ type EnvironmentRevisionSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	EnvironmentName string `json:"environmentName"`
 	Trust           Trust  `json:"trust"`
-	// Hash is the sha256 of the canonical JSON spec.
+	// Hash is the sha256 of a version prefix and the JSON encoding of the spec
+	// with Hash cleared. The encoding is stable (fixed struct field order,
+	// omitempty, sorted lists) but not a formal canonical form.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
 	Hash string `json:"hash"`
 
@@ -35,6 +37,7 @@ type RevisionComponent struct {
 	Image       RevisionImage `json:"image"`
 }
 
+// ChartSource is the chart of a component: a directory in a repo at an exact commit.
 type ChartSource struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=200
@@ -49,6 +52,7 @@ type ChartSource struct {
 	Path string `json:"path"`
 }
 
+// RevisionImage is a component's image, pinned by digest.
 type RevisionImage struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=300

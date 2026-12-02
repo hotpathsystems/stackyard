@@ -115,19 +115,24 @@ func TestCommitSHAInvalidInput(t *testing.T) {
 
 func TestCommitSHASingleflight(t *testing.T) {
 	var hits atomic.Int32
+	arrived := make(chan struct{}, 8)
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
+		arrived <- struct{}{}
 		<-release
+		w.Header().Set("ETag", `"v1"`)
 		_, _ = w.Write([]byte(sha1x))
 	}))
 	defer srv.Close()
-	c := &RefClient{BaseURL: srv.URL, HTTP: testHTTP}
+	now := time.Now()
+	c := &RefClient{BaseURL: srv.URL, HTTP: testHTTP, Now: func() time.Time { return now }}
 	errs := make(chan error, 5)
 	for range 5 {
 		go func() { _, err := c.CommitSHA(context.Background(), "acme/web", "main"); errs <- err }()
 	}
-	time.Sleep(200 * time.Millisecond)
+	<-arrived // one request is in flight; callers that join it share it, and
+	// any that arrive after it finished are served from the fresh cache.
 	close(release)
 	for range 5 {
 		if err := <-errs; err != nil {

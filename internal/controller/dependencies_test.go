@@ -46,16 +46,16 @@ func (f *fakeProvider) Preflight(context.Context, v1.DependencyClass) error {
 	return f.preflightErr
 }
 
-func (f *fakeProvider) Provision(context.Context, deps.Request) (deps.Binding, error) {
+func (f *fakeProvider) Provision(context.Context, deps.Request) (map[string][]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.provisionErr != nil {
-		return deps.Binding{}, f.provisionErr
+		return nil, f.provisionErr
 	}
 	if !f.ready {
-		return deps.Binding{Message: "database is being created"}, nil
+		return nil, &deps.PendingError{Message: "database is being created"}
 	}
-	return deps.Binding{Ready: true, Data: f.data}, nil
+	return f.data, nil
 }
 
 func (f *fakeProvider) Deprovision(_ context.Context, req deps.Request) error {
@@ -107,11 +107,11 @@ func TestProvisioningGatesDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := wantCond(t, got, CondDependenciesReady, metav1.ConditionFalse, deps.ReasonDependencyProvisioning)
+	c := wantCond(t, got, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyProvisioning)
 	if !strings.Contains(c.Message, "postgres: database is being created") {
 		t.Errorf("message = %q", c.Message)
 	}
-	wantCond(t, got, CondReady, metav1.ConditionFalse, deps.ReasonDependencyProvisioning)
+	wantCond(t, got, CondReady, metav1.ConditionFalse, v1.ReasonDependencyProvisioning)
 	wantCond(t, got, CondDeployed, metav1.ConditionUnknown, "Blocked")
 	if res.RequeueAfter <= 0 {
 		t.Error("a provisioning dependency must be polled with RequeueAfter")
@@ -175,9 +175,9 @@ func TestDependencyFailureReasons(t *testing.T) {
 		reason string
 		kind   string // requeue | retry
 	}{
-		{"operator missing", func(f *fakeProvider) { f.preflightErr = deps.Errorf(deps.ReasonOperatorMissing, "CNPG not installed") }, "OperatorMissing", "requeue"},
-		{"capacity", func(f *fakeProvider) { f.provisionErr = deps.Errorf(deps.ReasonCapacityExceeded, "full") }, "CapacityExceeded", "requeue"},
-		{"failed", func(f *fakeProvider) { f.provisionErr = deps.Errorf(deps.ReasonDependencyFailed, "timed out") }, "DependencyFailed", "requeue"},
+		{"operator missing", func(f *fakeProvider) { f.preflightErr = deps.Errorf(v1.ReasonOperatorMissing, "CNPG not installed") }, "OperatorMissing", "requeue"},
+		{"capacity", func(f *fakeProvider) { f.provisionErr = deps.Errorf(v1.ReasonCapacityExceeded, "full") }, "CapacityExceeded", "requeue"},
+		{"failed", func(f *fakeProvider) { f.provisionErr = deps.Errorf(v1.ReasonDependencyFailed, "timed out") }, "DependencyFailed", "requeue"},
 		{"untyped error", func(f *fakeProvider) { f.provisionErr = errors.New("dial tcp 10.0.0.1: secret-host") }, "DependencyFailed", "retry"},
 	}
 	for _, tc := range tests {
@@ -215,7 +215,7 @@ func TestNoProviderForClassType(t *testing.T) {
 	if err != nil || res.RequeueAfter <= 0 {
 		t.Fatalf("err = %v, requeue = %v", err, res.RequeueAfter)
 	}
-	c := wantCond(t, got, CondDependenciesReady, metav1.ConditionFalse, deps.ReasonDependencyFailed)
+	c := wantCond(t, got, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed)
 	if !strings.Contains(c.Message, "no provider") {
 		t.Errorf("message = %q", c.Message)
 	}
@@ -231,7 +231,7 @@ func TestDependenciesReadyIsReevaluated(t *testing.T) {
 	}
 	wantCond(t, got, CondDependenciesReady, metav1.ConditionTrue, "Provisioned")
 
-	f.set(func(f *fakeProvider) { f.preflightErr = deps.Errorf(deps.ReasonOperatorMissing, "operator removed") })
+	f.set(func(f *fakeProvider) { f.preflightErr = deps.Errorf(v1.ReasonOperatorMissing, "operator removed") })
 	got, _, _ = reconcileOnce(t, r, env)
 	wantCond(t, got, CondDependenciesReady, metav1.ConditionFalse, "OperatorMissing")
 	wantCond(t, got, CondReady, metav1.ConditionFalse, "OperatorMissing")
@@ -240,6 +240,43 @@ func TestDependenciesReadyIsReevaluated(t *testing.T) {
 	got, _, _ = reconcileOnce(t, r, env)
 	wantCond(t, got, CondDependenciesReady, metav1.ConditionTrue, "Provisioned")
 	wantCond(t, got, CondDeployed, metav1.ConditionTrue, "Applied")
+}
+
+// A transient dependency fault on a running environment must not make the
+// next reconcile re-fetch, re-render and re-apply an unchanged revision.
+func TestDependencyFlapDoesNotRefetchTheChart(t *testing.T) {
+	f := newFake()
+	r, env := withProvider(t, f)
+	got, _, err := reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCond(t, got, CondDeployed, metav1.ConditionTrue, "Applied")
+	applied := got.Status.AppliedRevision
+	if applied == "" {
+		t.Fatal("not applied")
+	}
+	before := charts.fetches(commitGood)
+
+	f.set(func(f *fakeProvider) { f.preflightErr = deps.Errorf(v1.ReasonOperatorMissing, "operator restarting") })
+	got, _, _ = reconcileOnce(t, r, env)
+	wantCond(t, got, CondDependenciesReady, metav1.ConditionFalse, "OperatorMissing")
+	wantCond(t, got, CondDeployed, metav1.ConditionUnknown, "Blocked")
+
+	f.set(func(f *fakeProvider) { f.preflightErr = nil })
+	got, _, err = reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCond(t, got, CondDependenciesReady, metav1.ConditionTrue, "Provisioned")
+	// Deployed is restored without applying anything.
+	wantCond(t, got, CondDeployed, metav1.ConditionTrue, "Applied")
+	if got.Status.AppliedRevision != applied {
+		t.Errorf("appliedRevision = %q, want it unchanged (%q)", got.Status.AppliedRevision, applied)
+	}
+	if after := charts.fetches(commitGood); after != before {
+		t.Errorf("chart fetched %d times during the flap, want 0", after-before)
+	}
 }
 
 func TestEnvironmentWithoutDependenciesGetsEmptyDependencyPolicy(t *testing.T) {

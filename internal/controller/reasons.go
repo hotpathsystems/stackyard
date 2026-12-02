@@ -1,7 +1,7 @@
 package controller
 
 // Condition and Event reasons. They are an API: teams read them in `kubectl describe`.
-// (The reason label of stackyard_reconcile_errors_total is a separate, open set.)
+// Reasons shared with other packages are in api/v1alpha1. (The reason label of stackyard_reconcile_errors_total is a separate, open set.)
 const (
 	ReasonDependencyStuck       = "DependencyStuck"
 	ReasonNoDependencies        = "NoDependencies"
@@ -15,10 +15,8 @@ const (
 	ReasonExpired               = "Expired"
 	ReasonExpiringSoon          = "ExpiringSoon"
 	ReasonBlocked               = "Blocked"
-	ReasonUntrustedNotSupported = "UntrustedNotSupported"
 	ReasonSystemNotFound        = "SystemNotFound"
 	ReasonResolveFailed         = "ResolveFailed"
-	ReasonCapacityExceeded      = "CapacityExceeded"
 	ReasonResolved              = "Resolved"
 	ReasonNamespaceFailed       = "NamespaceFailed"
 	ReasonNamespaceConflict     = "NamespaceConflict"
@@ -27,12 +25,10 @@ const (
 	ReasonApplied               = "Applied"
 	ReasonRegistryNotAllowed    = "RegistryNotAllowed"
 	ReasonInvalidRef            = "InvalidRef"
-	ReasonRateLimited           = "RateLimited"
 	ReasonRefNotFound           = "RefNotFound"
 	ReasonImageNotFound         = "ImageNotFound"
 	ReasonResolutionTimedOut    = "ResolutionTimedOut"
 	ReasonRenderTimeout         = "RenderTimeout"
-	ReasonRenderRejected        = "RenderRejected"
 	ReasonChartNotFound         = "ChartNotFound"
 	ReasonChartRejected         = "ChartRejected"
 	ReasonFetchUnauthorized     = "FetchUnauthorized"

@@ -1,6 +1,7 @@
 # Hand-written (not generated). Bound in each workload namespace by a
 # RoleBinding for the stackyard-apply ServiceAccount. Must grant exactly the
-# kinds in internal/render AllowedKinds; internal/apply's test enforces this.
+# kinds in internal/render AllowedKinds; internal/controller's
+# TestEnvApplyClusterRoleMatchesAllowlist enforces this.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

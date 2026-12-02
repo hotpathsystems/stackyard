@@ -15,21 +15,19 @@ import (
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 )
 
-// DependenciesReady condition reasons for provider failures.
-const (
-	ReasonOperatorMissing        = "OperatorMissing"
-	ReasonDependencyProvisioning = "DependencyProvisioning"
-	ReasonCapacityExceeded       = "CapacityExceeded"
-	ReasonDependencyFailed       = "DependencyFailed"
-)
-
-// Error is a provider failure with the condition reason it maps to.
+// Error is a provider failure with the condition reason it maps to (one of
+// the v1alpha1.Reason constants).
 type Error struct {
 	Reason string
 	Err    error
 }
 
-func (e *Error) Error() string { return e.Err.Error() }
+func (e *Error) Error() string {
+	if e.Err == nil {
+		return e.Reason
+	}
+	return e.Err.Error()
+}
 func (e *Error) Unwrap() error { return e.Err }
 
 // Errorf returns an *Error with the given reason.
@@ -48,23 +46,23 @@ type Request struct {
 	Class v1.DependencyClass
 }
 
-// Binding is the outcome of Provision. While Ready is false the dependency is
-// still being created (Message says what is awaited) and Data is nil. Data
-// becomes the binding Secret's data.
-type Binding struct {
-	Ready   bool
-	Message string
-	Data    map[string][]byte
-}
+// PendingError is returned by Provision while the dependency is still being
+// created; Message says what is awaited. It is not a failure: the controller
+// reports DependencyProvisioning and polls.
+type PendingError struct{ Message string }
+
+func (e *PendingError) Error() string { return e.Message }
 
 // Provider provisions one class type. Every method is idempotent and safe to
 // call after a crash; NotFound counts as success in Deprovision.
 type Provider interface {
 	// Preflight reports a missing operator or CRD, or an unusable backing
-	// resource, as an *Error with ReasonOperatorMissing or ReasonDependencyFailed.
+	// resource, as an *Error with reason OperatorMissing or DependencyFailed.
 	Preflight(ctx context.Context, class v1.DependencyClass) error
-	// Provision creates what is missing and reports readiness. Failures are *Error.
-	Provision(ctx context.Context, req Request) (Binding, error)
+	// Provision creates what is missing and returns the data for the binding
+	// Secret once the dependency is ready. While it is not, the error is a
+	// *PendingError; other failures are *Error.
+	Provision(ctx context.Context, req Request) (map[string][]byte, error)
 	// Deprovision removes everything Provision created, or returns ErrPending
 	// (wrapped is fine) while that is still in progress.
 	Deprovision(ctx context.Context, req Request) error

@@ -34,6 +34,11 @@ var githubRateLimitRemaining = prometheus.NewGauge(prometheus.GaugeOpts{
 	Help: "X-RateLimit-Remaining from the most recent GitHub response.",
 })
 
+var githubRateLimitObserved = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "stackyard_github_ratelimit_observed_timestamp_seconds",
+	Help: "Unix time of the last GitHub response that carried a rate limit; a stale value means stackyard_github_ratelimit_remaining is stale too.",
+})
+
 var registryLookupSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 	Name:    "stackyard_registry_lookup_seconds",
 	Help:    "Duration of container registry manifest lookups (cache hits excluded).",
@@ -41,14 +46,17 @@ var registryLookupSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 })
 
 func init() {
-	metrics.Registry.MustRegister(reconcileErrors, phaseDuration, githubRateLimitRemaining, registryLookupSeconds)
+	metrics.Registry.MustRegister(reconcileErrors, phaseDuration, githubRateLimitRemaining, githubRateLimitObserved, registryLookupSeconds)
 }
 
 // ObserveRegistryLookup records the duration of one registry round trip.
 func ObserveRegistryLookup(d time.Duration) { registryLookupSeconds.Observe(d.Seconds()) }
 
 // ObserveRateLimit records GitHub's remaining request budget.
-func ObserveRateLimit(remaining int) { githubRateLimitRemaining.Set(float64(remaining)) }
+func ObserveRateLimit(remaining int) {
+	githubRateLimitRemaining.Set(float64(remaining))
+	githubRateLimitObserved.SetToCurrentTime()
+}
 
 func failed(reason string) { reconcileErrors.WithLabelValues(reason).Inc() }
 
@@ -131,17 +139,18 @@ func (c *envCollector) Collect(ch chan<- prometheus.Metric) {
 
 func envPhase(e *v1.Environment) string {
 	ready := meta.FindStatusCondition(e.Status.Conditions, CondReady)
+	expired := meta.FindStatusCondition(e.Status.Conditions, CondExpired)
 	switch {
 	case !e.DeletionTimestamp.IsZero():
 		return phaseTerminating
-	case meta.IsStatusConditionTrue(e.Status.Conditions, CondExpired):
-		if c := meta.FindStatusCondition(e.Status.Conditions, CondExpired); c.Reason == ReasonPinned {
+	case expired != nil && expired.Status == metav1.ConditionTrue:
+		if expired.Reason == ReasonPinned {
 			return phasePinned
 		}
 		return phaseExpired
 	case ready != nil && ready.Status == metav1.ConditionTrue:
 		return phaseReady
-	case ready != nil && ready.Reason == ReasonCapacityExceeded:
+	case ready != nil && ready.Reason == v1.ReasonCapacityExceeded:
 		return phaseCapacity
 	}
 	return phaseNotReady

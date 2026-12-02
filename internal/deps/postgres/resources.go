@@ -29,24 +29,24 @@ func (p *Provider) ensure(ctx context.Context, gvk schema.GroupVersionKind, key 
 	switch {
 	case err == nil:
 		if !owned(got, env) {
-			return nil, "", deps.Errorf(deps.ReasonDependencyFailed, "%s %s exists and belongs to another environment", gvk.Kind, key)
+			return nil, "", deps.Errorf(v1.ReasonDependencyFailed, "%s %s exists and belongs to another environment", gvk.Kind, key)
 		}
 		return got, "", nil
 	case !apierrors.IsNotFound(err):
-		return nil, "", deps.Errorf(deps.ReasonDependencyFailed, "reading %s %s: %v", gvk.Kind, key, err)
+		return nil, "", deps.Errorf(v1.ReasonDependencyFailed, "reading %s %s: %v", gvk.Kind, key, err)
 	}
 	if wait, err := create(); err != nil || wait != "" {
 		return nil, wait, err
 	}
 	if got, err = get(ctx, p.Client, gvk, key); err != nil {
-		return nil, "", deps.Errorf(deps.ReasonDependencyFailed, "reading %s %s: %v", gvk.Kind, key, err)
+		return nil, "", deps.Errorf(v1.ReasonDependencyFailed, "reading %s %s: %v", gvk.Kind, key, err)
 	}
 	return got, "", nil
 }
 
 func (p *Provider) create(ctx context.Context, u *unstructured.Unstructured) error {
 	if err := p.Client.Create(ctx, u); err != nil && !apierrors.IsAlreadyExists(err) {
-		return deps.Errorf(deps.ReasonDependencyFailed, "creating %s %s: %v", u.GetKind(), client.ObjectKeyFromObject(u), err)
+		return deps.Errorf(v1.ReasonDependencyFailed, "creating %s %s: %v", u.GetKind(), client.ObjectKeyFromObject(u), err)
 	}
 	return nil
 }
@@ -90,10 +90,10 @@ func (p *Provider) ensureRole(ctx context.Context, s *v1.PostgresClassSpec, name
 		}
 		orig := role.DeepCopy()
 		if err := unstructured.SetNestedField(role.Object, connLimit(s), "spec", "connectionLimit"); err != nil {
-			return nil, "", deps.Errorf(deps.ReasonDependencyFailed, "%v", err)
+			return nil, "", deps.Errorf(v1.ReasonDependencyFailed, "%v", err)
 		}
 		if err := p.Client.Patch(ctx, role, client.MergeFrom(orig)); err != nil {
-			return nil, "", deps.Errorf(deps.ReasonDependencyFailed, "updating DatabaseRole %s: %v", key, err)
+			return nil, "", deps.Errorf(v1.ReasonDependencyFailed, "updating DatabaseRole %s: %v", key, err)
 		}
 	}
 	return role, "", nil
@@ -109,16 +109,16 @@ func (p *Provider) admit(ctx context.Context, s *v1.PostgresClassSpec, self stri
 	}
 	maxConns, err := MaxConnections(cluster)
 	if err != nil {
-		return deps.Errorf(deps.ReasonDependencyFailed, "%v", err)
+		return deps.Errorf(v1.ReasonDependencyFailed, "%v", err)
 	}
 	super, err := SuperuserReserved(cluster)
 	if err != nil {
-		return deps.Errorf(deps.ReasonDependencyFailed, "%v", err)
+		return deps.Errorf(v1.ReasonDependencyFailed, "%v", err)
 	}
 	var list unstructured.UnstructuredList
 	list.SetGroupVersionKind(cnpg.WithKind("DatabaseRoleList"))
 	if err := p.Client.List(ctx, &list, client.InNamespace(s.ClusterNamespace), client.MatchingLabels{"app.kubernetes.io/managed-by": "stackyard"}); err != nil {
-		return deps.Errorf(deps.ReasonDependencyFailed, "listing DatabaseRoles: %v", err)
+		return deps.Errorf(v1.ReasonDependencyFailed, "listing DatabaseRoles: %v", err)
 	}
 	var used int64
 	for _, r := range list.Items {
@@ -148,7 +148,7 @@ func (p *Provider) ensureDatabase(ctx context.Context, s *v1.PostgresClassSpec, 
 			var list unstructured.UnstructuredList
 			list.SetGroupVersionKind(cnpg.WithKind("DatabaseList"))
 			if err := p.Client.List(ctx, &list, client.InNamespace(s.ClusterNamespace)); err != nil {
-				return "", deps.Errorf(deps.ReasonDependencyFailed, "listing Databases: %v", err)
+				return "", deps.Errorf(v1.ReasonDependencyFailed, "listing Databases: %v", err)
 			}
 			for _, d := range list.Items {
 				t, _, _ := unstructured.NestedString(d.Object, "spec", "template")
@@ -231,7 +231,7 @@ func (p *Provider) retain(ctx context.Context, gvk schema.GroupVersionKind, key 
 	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
 		return nil, nil
 	case err != nil:
-		return nil, deps.Errorf(deps.ReasonDependencyFailed, "reading %s: %v", gvk.Kind, err)
+		return nil, deps.Errorf(v1.ReasonDependencyFailed, "reading %s: %v", gvk.Kind, err)
 	case !owned(u, env):
 		return nil, nil // not ours: never touch another environment's object
 	case !u.GetDeletionTimestamp().IsZero():
@@ -240,10 +240,10 @@ func (p *Provider) retain(ctx context.Context, gvk schema.GroupVersionKind, key 
 	if got, _, _ := unstructured.NestedString(u.Object, "spec", reclaimField(gvk)); got != "retain" {
 		orig := u.DeepCopy()
 		if err := unstructured.SetNestedField(u.Object, "retain", "spec", reclaimField(gvk)); err != nil {
-			return nil, deps.Errorf(deps.ReasonDependencyFailed, "%v", err)
+			return nil, deps.Errorf(v1.ReasonDependencyFailed, "%v", err)
 		}
 		if err := p.Client.Patch(ctx, u, client.MergeFrom(orig)); err != nil {
-			return nil, deps.Errorf(deps.ReasonDependencyFailed, "patching %s: %v", gvk.Kind, err)
+			return nil, deps.Errorf(v1.ReasonDependencyFailed, "patching %s: %v", gvk.Kind, err)
 		}
 		return nil, pending(gvk, key.Name, "is being switched to reclaim policy retain", u)
 	}
@@ -256,7 +256,7 @@ func (p *Provider) retain(ctx context.Context, gvk schema.GroupVersionKind, key 
 // remove deletes u and reports pending until it is gone.
 func (p *Provider) remove(ctx context.Context, u *unstructured.Unstructured) error {
 	if err := p.Client.Delete(ctx, u, client.Preconditions{UID: ptr.To(u.GetUID())}); client.IgnoreNotFound(err) != nil {
-		return deps.Errorf(deps.ReasonDependencyFailed, "deleting %s: %v", u.GetKind(), err)
+		return deps.Errorf(v1.ReasonDependencyFailed, "deleting %s: %v", u.GetKind(), err)
 	}
 	return pending(u.GroupVersionKind(), u.GetName(), "is being deleted", u)
 }
@@ -285,17 +285,17 @@ func (p *Provider) Deprovision(ctx context.Context, req deps.Request) error {
 	case err == nil:
 		var serr error
 		if sess, serr = p.session(ctx, s); serr != nil {
-			return deps.Errorf(deps.ReasonDependencyFailed, "%v", serr)
+			return deps.Errorf(v1.ReasonDependencyFailed, "%v", serr)
 		}
 	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
-		return deps.Errorf(deps.ReasonDependencyFailed, "reading CNPG Cluster: %v", err)
+		return deps.Errorf(v1.ReasonDependencyFailed, "reading CNPG Cluster: %v", err)
 	}
 	sql := func(what string, f func(*session) error) error {
 		if sess == nil {
 			return nil
 		}
 		if err := f(sess); err != nil {
-			return deps.Errorf(deps.ReasonDependencyFailed, "%s %s: %v", what, name, err)
+			return deps.Errorf(v1.ReasonDependencyFailed, "%s %s: %v", what, name, err)
 		}
 		return nil
 	}
@@ -331,12 +331,12 @@ func (p *Provider) Deprovision(ctx context.Context, req deps.Request) error {
 	case apierrors.IsNotFound(err):
 		return nil
 	case err != nil:
-		return deps.Errorf(deps.ReasonDependencyFailed, "reading password Secret: %v", err)
+		return deps.Errorf(v1.ReasonDependencyFailed, "reading password Secret: %v", err)
 	case sec.Labels[labelEnvUID] != string(req.Env.UID):
 		return nil
 	}
 	if err := p.Client.Delete(ctx, &sec); client.IgnoreNotFound(err) != nil {
-		return deps.Errorf(deps.ReasonDependencyFailed, "deleting password Secret: %v", err)
+		return deps.Errorf(v1.ReasonDependencyFailed, "deleting password Secret: %v", err)
 	}
 	return nil
 }

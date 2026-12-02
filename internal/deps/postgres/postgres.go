@@ -120,30 +120,28 @@ func connLimit(s *v1.PostgresClassSpec) int64 {
 	return DefaultConnectionLimit
 }
 
-// MaxConnections is the cluster's max_connections parameter, or the default.
-func MaxConnections(cluster *unstructured.Unstructured) (int64, error) {
-	v, found, err := unstructured.NestedString(cluster.Object, "spec", "postgresql", "parameters", "max_connections")
+// intParam reads an integer cluster parameter, or def when it is unset. A
+// value that is not an integer >= min is an error.
+func intParam(cluster *unstructured.Unstructured, key string, def, min int64) (int64, error) {
+	v, found, err := unstructured.NestedString(cluster.Object, "spec", "postgresql", "parameters", key)
 	if err != nil || !found {
-		return DefaultMaxConnections, err
+		return def, err
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n < 1 {
-		return 0, fmt.Errorf("cluster max_connections %q is not a positive integer", v)
+	if err != nil || n < min {
+		return 0, fmt.Errorf("cluster %s %q is not an integer >= %d", key, v, min)
 	}
 	return n, nil
 }
 
+// MaxConnections is the cluster's max_connections parameter, or the default.
+func MaxConnections(cluster *unstructured.Unstructured) (int64, error) {
+	return intParam(cluster, "max_connections", DefaultMaxConnections, 1)
+}
+
 // SuperuserReserved is the cluster's superuser_reserved_connections parameter, or the default.
 func SuperuserReserved(cluster *unstructured.Unstructured) (int64, error) {
-	v, found, err := unstructured.NestedString(cluster.Object, "spec", "postgresql", "parameters", "superuser_reserved_connections")
-	if err != nil || !found {
-		return DefaultSuperuserReserved, err
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("cluster superuser_reserved_connections %q is not a non-negative integer", v)
-	}
-	return n, nil
+	return intParam(cluster, "superuser_reserved_connections", DefaultSuperuserReserved, 0)
 }
 
 func classReserve(s *v1.PostgresClassSpec) int64 {
@@ -158,7 +156,7 @@ func classReserve(s *v1.PostgresClassSpec) int64 {
 // (the superuser reserve and the class's reserveConnections together).
 func Admit(maxConns, reserve, used, want int64) error {
 	if budget := maxConns - reserve; used+want > budget {
-		return deps.Errorf(deps.ReasonCapacityExceeded,
+		return deps.Errorf(v1.ReasonCapacityExceeded,
 			"connection budget exhausted: %d of %d used (max_connections %d - reserve %d), need %d more", used, budget, maxConns, reserve, want)
 	}
 	return nil
@@ -225,22 +223,23 @@ func (p *Provider) Preflight(ctx context.Context, class v1.DependencyClass) erro
 		crd, err := get(ctx, p.Client, schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}, types.NamespacedName{Name: name})
 		switch {
 		case apierrors.IsNotFound(err):
-			return deps.Errorf(deps.ReasonOperatorMissing, "CustomResourceDefinition %s is not installed: is the CloudNativePG operator installed?", name)
+			return deps.Errorf(v1.ReasonOperatorMissing, "CustomResourceDefinition %s is not installed: is the CloudNativePG operator installed?", name)
 		case err != nil:
-			return deps.Errorf(deps.ReasonDependencyFailed, "reading CustomResourceDefinition %s: %v", name, err)
+			return deps.Errorf(v1.ReasonDependencyFailed, "reading CustomResourceDefinition %s: %v", name, err)
 		}
-		if !established(crd) {
-			return deps.Errorf(deps.ReasonOperatorMissing, "CustomResourceDefinition %s is not Established", name)
+		if !condTrue(crd, "Established") {
+			return deps.Errorf(v1.ReasonOperatorMissing, "CustomResourceDefinition %s is not Established", name)
 		}
 	}
 	_, err := p.cluster(ctx, class.Spec.Postgres)
 	return err
 }
 
-func established(crd *unstructured.Unstructured) bool {
-	conds, _, _ := unstructured.NestedSlice(crd.Object, "status", "conditions")
+// condTrue reports whether u has status condition typ with status True.
+func condTrue(u *unstructured.Unstructured, typ string) bool {
+	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
 	for _, c := range conds {
-		if m, ok := c.(map[string]any); ok && m["type"] == "Established" && m["status"] == "True" {
+		if m, ok := c.(map[string]any); ok && m["type"] == typ && m["status"] == "True" {
 			return true
 		}
 	}
@@ -252,21 +251,18 @@ func (p *Provider) cluster(ctx context.Context, s *v1.PostgresClassSpec) (*unstr
 	c, err := get(ctx, p.Client, gvkCluster, key)
 	switch {
 	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
-		return nil, deps.Errorf(deps.ReasonOperatorMissing, "CNPG Cluster %s not found", key)
+		return nil, deps.Errorf(v1.ReasonOperatorMissing, "CNPG Cluster %s not found", key)
 	case err != nil:
-		return nil, deps.Errorf(deps.ReasonDependencyFailed, "reading CNPG Cluster %s: %v", key, err)
+		return nil, deps.Errorf(v1.ReasonDependencyFailed, "reading CNPG Cluster %s: %v", key, err)
 	}
 	if on, found, _ := unstructured.NestedBool(c.Object, "spec", "enableSuperuserAccess"); !found || !on {
-		return nil, deps.Errorf(deps.ReasonDependencyFailed,
+		return nil, deps.Errorf(v1.ReasonDependencyFailed,
 			"CNPG Cluster %s has enableSuperuserAccess disabled; stackyard needs it to harden and drop databases", key)
 	}
-	conds, _, _ := unstructured.NestedSlice(c.Object, "status", "conditions")
-	for _, cond := range conds {
-		if m, ok := cond.(map[string]any); ok && m["type"] == "Ready" && m["status"] == "True" {
-			return c, nil
-		}
+	if condTrue(c, "Ready") {
+		return c, nil
 	}
-	return nil, deps.Errorf(deps.ReasonOperatorMissing, "CNPG Cluster %s is not ready", key)
+	return nil, deps.Errorf(v1.ReasonOperatorMissing, "CNPG Cluster %s is not ready", key)
 }
 
 // applied reports whether the CNPG controller has applied the current spec of
@@ -288,37 +284,37 @@ func labels(env *v1.Environment) map[string]string {
 
 // Provision creates the role, then the database, then hardens it, and returns
 // the binding once everything is applied.
-func (p *Provider) Provision(ctx context.Context, req deps.Request) (deps.Binding, error) {
+func (p *Provider) Provision(ctx context.Context, req deps.Request) (map[string][]byte, error) {
 	s := req.Class.Spec.Postgres
 	name := Name(req.Env.UID)
 
 	pw, err := p.password(ctx, s.ClusterNamespace, name, req.Env)
 	if err != nil {
-		return deps.Binding{}, err
+		return nil, err
 	}
 	role, wait, err := p.ensureRole(ctx, s, name, req.Env)
 	if err != nil {
-		return deps.Binding{}, err
+		return nil, err
 	}
 	if role == nil {
-		return deps.Binding{Message: wait}, nil
+		return nil, &deps.PendingError{Message: wait}
 	}
 	if ok, msg := applied(role); !ok {
-		return p.waiting(role, "DatabaseRole "+name, msg)
+		return nil, p.waiting(role, "DatabaseRole "+name, msg)
 	}
 	db, wait, err := p.ensureDatabase(ctx, s, name, req.Env)
 	if err != nil {
-		return deps.Binding{}, err
+		return nil, err
 	}
 	if db == nil {
-		return deps.Binding{Message: wait}, nil
+		return nil, &deps.PendingError{Message: wait}
 	}
 	if ok, msg := applied(db); !ok {
-		return p.waiting(db, "Database "+name, msg)
+		return nil, p.waiting(db, "Database "+name, msg)
 	}
 	want, err := configHash(name, name, s)
 	if err != nil {
-		return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "class settings: %v", err)
+		return nil, deps.Errorf(v1.ReasonDependencyFailed, "class settings: %v", err)
 	}
 	if db.GetAnnotations()[annConfigured] != want {
 		sess, err := p.session(ctx, s)
@@ -326,7 +322,7 @@ func (p *Provider) Provision(ctx context.Context, req deps.Request) (deps.Bindin
 			err = sess.harden(ctx, name, name, s)
 		}
 		if err != nil {
-			return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "configuring database %s: %v", name, err)
+			return nil, deps.Errorf(v1.ReasonDependencyFailed, "configuring database %s: %v", name, err)
 		}
 		orig := db.DeepCopy()
 		ann := db.GetAnnotations()
@@ -336,14 +332,14 @@ func (p *Provider) Provision(ctx context.Context, req deps.Request) (deps.Bindin
 		ann[annConfigured] = want
 		db.SetAnnotations(ann)
 		if err := p.Client.Patch(ctx, db, client.MergeFrom(orig)); err != nil {
-			return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "recording configuration of %s: %v", name, err)
+			return nil, deps.Errorf(v1.ReasonDependencyFailed, "recording configuration of %s: %v", name, err)
 		}
 	}
 	ca, err := p.caCert(ctx, s)
 	if err != nil {
-		return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "%v", err)
+		return nil, deps.Errorf(v1.ReasonDependencyFailed, "%v", err)
 	}
-	return deps.Binding{Ready: true, Data: BindingData(s, name, pw, ca)}, nil
+	return BindingData(s, name, pw, ca), nil
 }
 
 func (p *Provider) timeout() time.Duration {
@@ -362,15 +358,15 @@ func (p *Provider) old(u *unstructured.Unstructured) bool {
 
 // waiting reports an unapplied CR as provisioning, or as failed once it has
 // been unapplied for longer than the timeout.
-func (p *Provider) waiting(u *unstructured.Unstructured, what, msg string) (deps.Binding, error) {
+func (p *Provider) waiting(u *unstructured.Unstructured, what, msg string) error {
 	timeout := p.timeout()
 	if msg == "" {
 		msg = "not applied yet"
 	}
 	if p.old(u) {
-		return deps.Binding{}, deps.Errorf(deps.ReasonDependencyFailed, "%s was not applied within %s: %s", what, timeout, msg)
+		return deps.Errorf(v1.ReasonDependencyFailed, "%s was not applied within %s: %s", what, timeout, msg)
 	}
-	return deps.Binding{Message: what + ": " + msg}, nil
+	return &deps.PendingError{Message: what + ": " + msg}
 }
 
 // password returns the role's password, generating the Secret on first use.
@@ -381,7 +377,7 @@ func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Enviro
 	if apierrors.IsNotFound(err) {
 		b := make([]byte, 24)
 		if _, err := rand.Read(b); err != nil {
-			return "", deps.Errorf(deps.ReasonDependencyFailed, "generating password: %v", err)
+			return "", deps.Errorf(v1.ReasonDependencyFailed, "generating password: %v", err)
 		}
 		s = corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: ns, Labels: labels(env)},
@@ -394,10 +390,10 @@ func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Enviro
 		}
 	}
 	if err != nil {
-		return "", deps.Errorf(deps.ReasonDependencyFailed, "password Secret %s: %v", key, err)
+		return "", deps.Errorf(v1.ReasonDependencyFailed, "password Secret %s: %v", key, err)
 	}
 	if s.Labels[labelEnvUID] != string(env.UID) || len(s.Data["password"]) == 0 {
-		return "", deps.Errorf(deps.ReasonDependencyFailed, "Secret %s exists but is not this environment's role password", key)
+		return "", deps.Errorf(v1.ReasonDependencyFailed, "Secret %s exists but is not this environment's role password", key)
 	}
 	return string(s.Data["password"]), nil
 }

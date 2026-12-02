@@ -69,8 +69,10 @@ func TestRefClientRequiresTimeout(t *testing.T) {
 
 // A caller that gives up must not cancel the round trip other callers share.
 func TestSingleflightSurvivesCancelledCaller(t *testing.T) {
+	arrived := make(chan struct{}, 8)
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		arrived <- struct{}{}
 		<-release
 		_, _ = w.Write([]byte(sha1x))
 	}))
@@ -79,14 +81,15 @@ func TestSingleflightSurvivesCancelledCaller(t *testing.T) {
 	first, cancel := context.WithCancel(context.Background())
 	gone := make(chan error, 1)
 	go func() { _, err := c.CommitSHA(first, "acme/web", "main"); gone <- err }()
-	time.Sleep(100 * time.Millisecond)
+	<-arrived // the shared round trip is in flight
 	stay := make(chan error, 1)
 	go func() { _, err := c.CommitSHA(context.Background(), "acme/web", "main"); stay <- err }()
-	time.Sleep(100 * time.Millisecond)
 	cancel()
 	if err := <-gone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled caller: err = %v", err)
 	}
+	// Whether the second caller joined the flight or started its own after
+	// release, it must succeed: the cancelled caller did not abort the trip.
 	close(release)
 	if err := <-stay; err != nil {
 		t.Fatalf("surviving caller: %v", err)

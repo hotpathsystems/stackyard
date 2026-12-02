@@ -32,9 +32,16 @@ var t0 = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 type hookReader struct {
 	client.Reader
 	before, after func()
+	// fail, if set, can fail a Get before it is served.
+	fail func(client.Object) error
 }
 
 func (h *hookReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if h.fail != nil {
+		if err := h.fail(obj); err != nil {
+			return err
+		}
+	}
 	if h.before != nil {
 		h.before()
 	}
@@ -57,6 +64,9 @@ type lc struct {
 	// patchErr fails status patches; getErr fails Gets (through the cached client only).
 	patchErr error
 	getErr   func(client.Object) error
+	// deleteHook replaces the next Delete when set; updateErr fails Updates.
+	deleteHook func(c client.WithWatch, obj client.Object) error
+	updateErr  func(client.Object) error
 }
 
 func newLC(t *testing.T, objs ...client.Object) *lc {
@@ -77,6 +87,18 @@ func newLC(t *testing.T, objs ...client.Object) *lc {
 				}
 			}
 			return c.Get(ctx, key, obj, opts...)
+		}, Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if l.deleteHook != nil {
+				return l.deleteHook(c, obj)
+			}
+			return c.Delete(ctx, obj, opts...)
+		}, Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if l.updateErr != nil {
+				if err := l.updateErr(obj); err != nil {
+					return err
+				}
+			}
+			return c.Update(ctx, obj, opts...)
 		}, SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
 			if l.patchErr != nil {
 				return l.patchErr
@@ -158,19 +180,19 @@ func countEvents(evs []string, reason string) (n int) {
 func TestExpiryBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		offset      time.Duration // from expiresAt
+		offset      time.Duration // from expiryTime
 		wantDeleted bool
 	}{
 		{"1ns before", -time.Nanosecond, false},
-		{"exactly at expiresAt", 0, true},
+		{"exactly at expiryTime", 0, true},
 		{"after", time.Hour, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLC(t, ttlEnv(time.Hour))
 			l.reconcile("alice") // anchors
-			exp := l.get("alice").Status.ExpiresAt.Time
+			exp := l.get("alice").Status.ExpiryTime.Time
 			if want := t0.Add(time.Hour); !exp.Equal(want) {
-				t.Fatalf("expiresAt = %s, want %s", exp, want)
+				t.Fatalf("expiryTime = %s, want %s", exp, want)
 			}
 			l.now = exp.Add(tc.offset)
 			l.reconcile("alice")
@@ -247,27 +269,27 @@ func TestReanchor(t *testing.T) {
 	l.update("alice", func(e *v1.Environment) { e.Spec.TTL = &metav1.Duration{Duration: 100 * time.Hour} })
 	l.reconcile("alice")
 	got := l.get("alice")
-	if want := l.now.Add(100 * time.Hour); !got.Status.ExpiresAt.Time.Equal(want) {
-		t.Fatalf("after ttl change expiresAt = %s, want %s", got.Status.ExpiresAt.Time, want)
+	if want := l.now.Add(100 * time.Hour); !got.Status.ExpiryTime.Time.Equal(want) {
+		t.Fatalf("after ttl change expiryTime = %s, want %s", got.Status.ExpiryTime.Time, want)
 	}
 
 	l.now = t0.Add(60 * time.Hour)
 	l.update("alice", func(e *v1.Environment) { e.Annotations = map[string]string{AnnotationExtend: "2026-12-05T00:00:00Z"} })
 	l.reconcile("alice")
-	if want := l.now.Add(100 * time.Hour); !l.get("alice").Status.ExpiresAt.Time.Equal(want) {
-		t.Fatalf("after extend expiresAt = %s, want %s", l.get("alice").Status.ExpiresAt.Time, want)
+	if want := l.now.Add(100 * time.Hour); !l.get("alice").Status.ExpiryTime.Time.Equal(want) {
+		t.Fatalf("after extend expiryTime = %s, want %s", l.get("alice").Status.ExpiryTime.Time, want)
 	}
 
 	// The same extend value again does not re-anchor; a new value does.
 	l.now = t0.Add(61 * time.Hour)
 	l.reconcile("alice")
-	if want := t0.Add(60 * time.Hour).Add(100 * time.Hour); !l.get("alice").Status.ExpiresAt.Time.Equal(want) {
-		t.Fatalf("unchanged extend moved expiresAt to %s", l.get("alice").Status.ExpiresAt.Time)
+	if want := t0.Add(60 * time.Hour).Add(100 * time.Hour); !l.get("alice").Status.ExpiryTime.Time.Equal(want) {
+		t.Fatalf("unchanged extend moved expiryTime to %s", l.get("alice").Status.ExpiryTime.Time)
 	}
 	l.update("alice", func(e *v1.Environment) { e.Annotations[AnnotationExtend] = "again" })
 	l.reconcile("alice")
-	if want := l.now.Add(100 * time.Hour); !l.get("alice").Status.ExpiresAt.Time.Equal(want) {
-		t.Fatalf("second extend expiresAt = %s, want %s", l.get("alice").Status.ExpiresAt.Time, want)
+	if want := l.now.Add(100 * time.Hour); !l.get("alice").Status.ExpiryTime.Time.Equal(want) {
+		t.Fatalf("second extend expiryTime = %s, want %s", l.get("alice").Status.ExpiryTime.Time, want)
 	}
 
 	// A re-anchor re-arms the warnings: 1h left in the new life warns again.
@@ -326,8 +348,8 @@ func TestExtendWinsRace(t *testing.T) {
 			l.hr.before, l.hr.after = nil, nil
 			l.reconcile("alice")
 			got := l.get("alice")
-			if want := l.now.Add(time.Hour); !got.Status.ExpiresAt.Time.Equal(want) || !got.DeletionTimestamp.IsZero() {
-				t.Fatalf("expiresAt = %s deleted = %t, want %s alive", got.Status.ExpiresAt.Time, !got.DeletionTimestamp.IsZero(), want)
+			if want := l.now.Add(time.Hour); !got.Status.ExpiryTime.Time.Equal(want) || !got.DeletionTimestamp.IsZero() {
+				t.Fatalf("expiryTime = %s deleted = %t, want %s alive", got.Status.ExpiryTime.Time, !got.DeletionTimestamp.IsZero(), want)
 			}
 		})
 	}
@@ -362,19 +384,19 @@ func TestNoTTLNeverExpires(t *testing.T) {
 	l.now = t0.Add(100 * 365 * 24 * time.Hour)
 	l.reconcile("alice")
 	got := l.get("alice")
-	if !got.DeletionTimestamp.IsZero() || got.Status.ExpiresAt != nil || got.Status.TTLAnchor != nil {
-		t.Fatalf("no-ttl environment: deleted=%t expiresAt=%v anchor=%v", !got.DeletionTimestamp.IsZero(), got.Status.ExpiresAt, got.Status.TTLAnchor)
+	if !got.DeletionTimestamp.IsZero() || got.Status.ExpiryTime != nil || got.Status.TTLAnchorTime != nil {
+		t.Fatalf("no-ttl environment: deleted=%t expiryTime=%v anchor=%v", !got.DeletionTimestamp.IsZero(), got.Status.ExpiryTime, got.Status.TTLAnchorTime)
 	}
-	// Setting then removing a ttl clears expiresAt again.
+	// Setting then removing a ttl clears expiryTime again.
 	l.update("alice", func(e *v1.Environment) { e.Spec.TTL = &metav1.Duration{Duration: time.Hour} })
 	l.reconcile("alice")
-	if l.get("alice").Status.ExpiresAt == nil {
-		t.Fatal("expiresAt not set")
+	if l.get("alice").Status.ExpiryTime == nil {
+		t.Fatal("expiryTime not set")
 	}
 	l.update("alice", func(e *v1.Environment) { e.Spec.TTL = nil })
 	l.reconcile("alice")
-	if got := l.get("alice"); got.Status.ExpiresAt != nil || got.Status.TTLAnchor != nil {
-		t.Fatalf("expiresAt not cleared: %+v", got.Status)
+	if got := l.get("alice"); got.Status.ExpiryTime != nil || got.Status.TTLAnchorTime != nil {
+		t.Fatalf("expiryTime not cleared: %+v", got.Status)
 	}
 }
 
@@ -414,6 +436,11 @@ func TestCapacity(t *testing.T) {
 	}
 	refused, wedged := readyReason("CapacityExceeded"), readyReason("SystemNotFound")
 	started := func(e *v1.Environment) { e.Status.Namespace = "sy-x" }
+	// Dependencies are recorded before the first provider call: provisioning
+	// has started although there is no namespace or revision yet.
+	provisioning := func(e *v1.Environment) {
+		e.Status.Dependencies = []v1.ProvisionedDependency{{Name: "postgres", ClassName: "pg"}}
+	}
 	pinnedHolder := func(e *v1.Environment) {
 		started(e)
 		e.Status.Conditions = []metav1.Condition{{Type: CondExpired, Status: metav1.ConditionTrue, Reason: "Pinned"}}
@@ -441,6 +468,10 @@ func TestCapacity(t *testing.T) {
 		{"a newer environment that holds capacity counts", []client.Object{capEnv("a", 0, nil), capEnv("b", 1, deployed)}, 1, nil, "a", "limit of 1"},
 		{"a pinned environment keeps its slot", []client.Object{capEnv("a", 0, pinnedHolder), capEnv("b", 1, nil)}, 1, nil, "b", "limit of 1"},
 		{"started provisioning is sticky", []client.Object{capEnv("a", 0, deployed), capEnv("b", 1, started)}, 1, nil, "b", ""},
+		{"mid-provisioning counts against the global cap", []client.Object{capEnv("a", 0, nil), capEnv("b", 1, provisioning)}, 1, nil, "a", "limit of 1"},
+		{"mid-provisioning is never refused", []client.Object{capEnv("a", 0, deployed), capEnv("b", 1, provisioning)}, 1, nil, "b", ""},
+		{"mid-provisioning counts against the class cap", []client.Object{capEnv("a", 0, nil), capEnv("b", 1, provisioning), capEnv("c", 2, provisioning)}, 100, class(&two), "a", `DependencyClass "pg" is at its limit of 2`},
+		{"mid-provisioning is exempt from the class cap", []client.Object{capEnv("a", 0, deployed), capEnv("b", 1, deployed), capEnv("c", 2, provisioning)}, 100, class(&two), "c", ""},
 		{"class without a cap", []client.Object{capEnv("a", 0, nil), capEnv("b", 1, nil), capEnv("c", 2, nil)}, 100, class(nil), "c", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -566,11 +597,11 @@ func TestExpiryDeletesEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status.ExpiresAt == nil || !got.DeletionTimestamp.IsZero() {
-		t.Fatalf("first reconcile: expiresAt=%v deleting=%t", got.Status.ExpiresAt, !got.DeletionTimestamp.IsZero())
+	if got.Status.ExpiryTime == nil || !got.DeletionTimestamp.IsZero() {
+		t.Fatalf("first reconcile: expiryTime=%v deleting=%t", got.Status.ExpiryTime, !got.DeletionTimestamp.IsZero())
 	}
 
-	now = got.Status.ExpiresAt.Time // exactly at the boundary
+	now = got.Status.ExpiryTime.Time // exactly at the boundary
 	got, _, err = reconcileOnce(t, r, env)
 	if err != nil {
 		t.Fatal(err)

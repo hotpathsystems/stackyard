@@ -50,6 +50,8 @@ spec:
                     its image.
                   properties:
                     chartPath:
+                      description: ChartPath is the directory of the Helm chart in
+                        the repo, relative to its root.
                       maxLength: 200
                       minLength: 1
                       type: string
@@ -57,6 +59,8 @@ spec:
                       - message: path must be relative and must not contain ..
                         rule: '!self.startsWith(''/'') && !self.contains(''..'')'
                     defaultRef:
+                      description: DefaultRef is the branch or tag used when the Environment
+                        does not pin the component.
                       maxLength: 200
                       minLength: 1
                       type: string
@@ -70,6 +74,8 @@ spec:
                         rule: '!self.contains(''@'') && !self.split(''/'')[size(self.split(''/''))
                           - 1].contains('':'')'
                     name:
+                      description: Name identifies the component in Environment overrides
+                        and in needs lists.
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$

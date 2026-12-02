@@ -28,14 +28,14 @@ func TestProvisionCopiesSecretData(t *testing.T) {
 	p := &Provider{Reader: fake.NewClientBuilder().WithObjects(src).Build()}
 
 	b, err := p.Provision(t.Context(), deps.Request{Class: class()})
-	if err != nil || !b.Ready {
-		t.Fatalf("Provision = %+v, %v; want Ready", b, err)
+	if err != nil {
+		t.Fatalf("Provision = %v, %v", b, err)
 	}
-	if len(b.Data) != 2 || string(b.Data["uri"]) != "postgres://x" || string(b.Data["password"]) != "p" {
-		t.Errorf("Data = %v", b.Data)
+	if len(b) != 2 || string(b["uri"]) != "postgres://x" || string(b["password"]) != "p" {
+		t.Errorf("data = %v", b)
 	}
 	// The result must not alias the source object.
-	b.Data["uri"][0] = 'X'
+	b["uri"][0] = 'X'
 	if string(src.Data["uri"]) != "postgres://x" {
 		t.Error("Data aliases the source Secret")
 	}
@@ -57,10 +57,10 @@ func TestProvisionFailures(t *testing.T) {
 			}
 			p := &Provider{Reader: b.Build()}
 			var de *deps.Error
-			if _, err := p.Provision(t.Context(), deps.Request{Class: class()}); !errors.As(err, &de) || de.Reason != deps.ReasonDependencyFailed {
+			if _, err := p.Provision(t.Context(), deps.Request{Class: class()}); !errors.As(err, &de) || de.Reason != v1.ReasonDependencyFailed {
 				t.Errorf("Provision err = %v, want DependencyFailed", err)
 			}
-			if err := p.Preflight(t.Context(), class()); !errors.As(err, &de) || de.Reason != deps.ReasonDependencyFailed {
+			if err := p.Preflight(t.Context(), class()); !errors.As(err, &de) || de.Reason != v1.ReasonDependencyFailed {
 				t.Errorf("Preflight err = %v, want DependencyFailed", err)
 			}
 		})

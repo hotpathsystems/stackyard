@@ -40,33 +40,45 @@ const applyServiceAccount = "stackyard-apply"
 
 var pinnedRE = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
 
+// Violation is one guardrail an object broke. Rule is a stable identifier,
+// Detail a sentence for the team that owns the chart.
+type Violation struct {
+	Rule   string
+	Kind   string // group/version/Kind
+	Name   string
+	Detail string
+}
+
+func (v Violation) String() string { return fmt.Sprintf("%s %q: %s", v.Kind, v.Name, v.Detail) }
+
 // validate returns every guardrail violation in o and defaults an empty
 // metadata.namespace to ns.
-func validate(o *unstructured.Unstructured, ns string) []string {
+func validate(o *unstructured.Unstructured, ns string) []Violation {
 	gvk := o.GroupVersionKind()
 	key := gvk.Version + "/" + gvk.Kind
 	if gvk.Group != "" {
 		key = gvk.Group + "/" + key
 	}
-	id := fmt.Sprintf("%s %q", key, o.GetName())
-	var v []string
-	add := func(format string, a ...any) { v = append(v, id+": "+fmt.Sprintf(format, a...)) }
+	var v []Violation
+	add := func(rule, format string, a ...any) {
+		v = append(v, Violation{Rule: rule, Kind: key, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})
+	}
 
 	switch {
 	case gvk.Kind == "" || gvk.Version == "":
-		add("missing apiVersion or kind")
+		add("missing-type", "missing apiVersion or kind")
 		return v
 	case gvk.Kind == "List":
-		add("List kinds are not allowed")
+		add("list-kind", "List kinds are not allowed")
 		return v
 	case o.GetName() == "":
-		add("missing metadata.name")
+		add("missing-name", "missing metadata.name")
 	}
 	if _, ok := o.GetAnnotations()["helm.sh/hook"]; ok {
-		add("helm hooks are not allowed")
+		add("helm-hook", "helm hooks are not allowed")
 	}
 	if !AllowedKinds[key] {
-		add("kind is not allowed (not on the allowlist, or cluster-scoped)")
+		add("kind-not-allowed", "kind is not allowed (not on the allowlist, or cluster-scoped)")
 		return v
 	}
 	switch got := o.GetNamespace(); got {
@@ -74,30 +86,30 @@ func validate(o *unstructured.Unstructured, ns string) []string {
 		o.SetNamespace(ns)
 	case ns:
 	default:
-		add("metadata.namespace %q is not the environment namespace %q", got, ns)
+		add("namespace", "metadata.namespace %q is not the environment namespace %q", got, ns)
 	}
 	switch key {
 	case "v1/Service":
 		if t, _, _ := unstructured.NestedString(o.Object, "spec", "type"); t != "" && t != string(corev1.ServiceTypeClusterIP) {
-			add("Service type %q is not allowed (only ClusterIP)", t)
+			add("service-type", "Service type %q is not allowed (only ClusterIP)", t)
 		}
 		if ips, _, _ := unstructured.NestedSlice(o.Object, "spec", "externalIPs"); len(ips) > 0 {
-			add("Service externalIPs are not allowed")
+			add("service-external-ips", "Service externalIPs are not allowed")
 		}
 		if _, found, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerIP"); found {
-			add("Service loadBalancerIP is not allowed")
+			add("service-load-balancer-ip", "Service loadBalancerIP is not allowed")
 		}
 	case "v1/Secret":
 		if t, _, _ := unstructured.NestedString(o.Object, "type"); t == string(corev1.SecretTypeServiceAccountToken) {
-			add("Secrets of type %s are not allowed", corev1.SecretTypeServiceAccountToken)
+			add("secret-sa-token", "Secrets of type %s are not allowed", corev1.SecretTypeServiceAccountToken)
 		}
 		if _, ok := o.GetAnnotations()[corev1.ServiceAccountNameKey]; ok {
-			add("annotation %s is not allowed", corev1.ServiceAccountNameKey)
+			add("secret-sa-annotation", "annotation %s is not allowed", corev1.ServiceAccountNameKey)
 		}
 	case "v1/PersistentVolumeClaim":
 		for _, f := range []string{"volumeName", "dataSource", "dataSourceRef"} {
 			if _, found, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", f); found {
-				add("PersistentVolumeClaim spec.%s is not allowed", f)
+				add("pvc-field", "PersistentVolumeClaim spec.%s is not allowed", f)
 			}
 		}
 	}
@@ -108,37 +120,39 @@ func validate(o *unstructured.Unstructured, ns string) []string {
 			err = runtime.DefaultUnstructuredConverter.FromUnstructured(m, &ps)
 		}
 		if err != nil {
-			add("invalid pod spec: %v", err)
+			add("pod-spec", "invalid pod spec: %v", err)
 		} else {
-			v = append(v, validatePodSpec(id, &ps)...)
+			v = append(v, validatePodSpec(key, o.GetName(), &ps)...)
 		}
 	}
 	return v
 }
 
-func validatePodSpec(id string, ps *corev1.PodSpec) []string {
-	var v []string
-	add := func(format string, a ...any) { v = append(v, id+": "+fmt.Sprintf(format, a...)) }
+func validatePodSpec(kind, name string, ps *corev1.PodSpec) []Violation {
+	var v []Violation
+	add := func(rule, format string, a ...any) {
+		v = append(v, Violation{Rule: rule, Kind: kind, Name: name, Detail: fmt.Sprintf(format, a...)})
+	}
 	if ps.HostNetwork {
-		add("hostNetwork is not allowed")
+		add("host-network", "hostNetwork is not allowed")
 	}
 	if ps.HostPID {
-		add("hostPID is not allowed")
+		add("host-pid", "hostPID is not allowed")
 	}
 	if ps.HostIPC {
-		add("hostIPC is not allowed")
+		add("host-ipc", "hostIPC is not allowed")
 	}
 	if ps.ServiceAccountName == applyServiceAccount || ps.DeprecatedServiceAccount == applyServiceAccount {
-		add("pods may not run as the %s ServiceAccount", applyServiceAccount)
+		add("apply-service-account", "pods may not run as the %s ServiceAccount", applyServiceAccount)
 	}
 	for _, vol := range ps.Volumes {
 		if vol.HostPath != nil {
-			add("hostPath volume %q is not allowed", vol.Name)
+			add("host-path", "hostPath volume %q is not allowed", vol.Name)
 		}
 		if vol.Projected != nil {
 			for _, src := range vol.Projected.Sources {
 				if src.ServiceAccountToken != nil {
-					add("projected serviceAccountToken volume %q is not allowed", vol.Name)
+					add("projected-sa-token", "projected serviceAccountToken volume %q is not allowed", vol.Name)
 				}
 			}
 		}
@@ -149,21 +163,21 @@ func validatePodSpec(id string, ps *corev1.PodSpec) []string {
 	for _, c := range cs {
 		for _, p := range c.Ports {
 			if p.HostPort != 0 {
-				add("container %q uses hostPort %d", c.Name, p.HostPort)
+				add("host-port", "container %q uses hostPort %d", c.Name, p.HostPort)
 			}
 		}
 		if !pinnedRE.MatchString(c.Image) {
-			add("container %q image %q is not pinned by @sha256 digest", c.Name, c.Image)
+			add("image-unpinned", "container %q image %q is not pinned by @sha256 digest", c.Name, c.Image)
 		}
 		if sc := c.SecurityContext; sc != nil {
 			if sc.Privileged != nil && *sc.Privileged {
-				add("container %q is privileged", c.Name)
+				add("privileged", "container %q is privileged", c.Name)
 			}
 			if sc.AllowPrivilegeEscalation != nil && *sc.AllowPrivilegeEscalation {
-				add("container %q allows privilege escalation", c.Name)
+				add("privilege-escalation", "container %q allows privilege escalation", c.Name)
 			}
 			if sc.Capabilities != nil && len(sc.Capabilities.Add) > 0 {
-				add("container %q adds capabilities %v", c.Name, sc.Capabilities.Add)
+				add("capabilities", "container %q adds capabilities %v", c.Name, sc.Capabilities.Add)
 			}
 		}
 	}

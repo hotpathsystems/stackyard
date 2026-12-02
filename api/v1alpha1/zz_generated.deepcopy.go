@@ -333,12 +333,12 @@ func (in *EnvironmentStatus) DeepCopyInto(out *EnvironmentStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
-	if in.ExpiresAt != nil {
-		in, out := &in.ExpiresAt, &out.ExpiresAt
+	if in.ExpiryTime != nil {
+		in, out := &in.ExpiryTime, &out.ExpiryTime
 		*out = (*in).DeepCopy()
 	}
-	if in.TTLAnchor != nil {
-		in, out := &in.TTLAnchor, &out.TTLAnchor
+	if in.TTLAnchorTime != nil {
+		in, out := &in.TTLAnchorTime, &out.TTLAnchorTime
 		*out = (*in).DeepCopy()
 	}
 	if in.ObservedTTL != nil {

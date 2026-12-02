@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"path"
 	"regexp"
@@ -39,7 +40,9 @@ var (
 
 // StatusError is returned when GitHub answers with a non-200 status.
 type StatusError struct {
-	Code int
+	Method string
+	Path   string // URL path only: never the query or the token
+	Code   int
 	// RateLimited is set for 429 and for 403 responses that carry rate-limit
 	// headers; RetryAfter says how long to wait (zero if unknown).
 	RateLimited bool
@@ -47,11 +50,14 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("github: unexpected status %d (rate limited: %t)", e.Code, e.RateLimited)
+	return fmt.Sprintf("github: %s %s: unexpected status %d (rate limited: %t)", e.Method, e.Path, e.Code, e.RateLimited)
 }
 
 func statusError(resp *http.Response, now time.Time) *StatusError {
 	e := &StatusError{Code: resp.StatusCode}
+	if req := resp.Request; req != nil && req.URL != nil {
+		e.Method, e.Path = req.Method, req.URL.Path
+	}
 	h := resp.Header
 	if secs, err := strconv.Atoi(h.Get("Retry-After")); err == nil {
 		e.RetryAfter = time.Duration(secs) * time.Second
@@ -62,6 +68,22 @@ func statusError(resp *http.Response, now time.Time) *StatusError {
 	e.RateLimited = resp.StatusCode == http.StatusTooManyRequests ||
 		(resp.StatusCode == http.StatusForbidden && (h.Get("Retry-After") != "" || h.Get("X-RateLimit-Remaining") == "0"))
 	return e
+}
+
+// observeRateLimit passes X-RateLimit-Remaining to f. An absent header is
+// ignored; an unparsable one is skipped (and logged at debug), so a gauge
+// never shows a made-up value.
+func observeRateLimit(h http.Header, f func(int)) {
+	v := h.Get("X-RateLimit-Remaining")
+	if f == nil || v == "" {
+		return
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		slog.Debug("ignoring unparsable X-RateLimit-Remaining", "value", v)
+		return
+	}
+	f(n)
 }
 
 // newRequest builds an authenticated GET for an API path.
@@ -111,9 +133,7 @@ func (c *TarballClient) FetchChart(ctx context.Context, repo, commit, dir string
 		return nil, fmt.Errorf("fetch tarball: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && c.RateLimitRemaining != nil {
-		c.RateLimitRemaining(n)
-	}
+	observeRateLimit(resp.Header, c.RateLimitRemaining)
 	if resp.StatusCode != http.StatusOK {
 		return nil, statusError(resp, time.Now())
 	}

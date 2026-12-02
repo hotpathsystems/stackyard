@@ -35,14 +35,8 @@ var commitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // ErrFork means a pull request's head lives in another repository.
 var ErrFork = errors.New("pull request head is in a fork")
 
-// Class failure reasons, used as Resolved condition reasons.
-const (
-	ReasonClassNotAllowed   = "ClassNotAllowed"
-	ReasonClassNotFound     = "ClassNotFound"
-	ReasonClassTypeMismatch = "ClassTypeMismatch"
-)
-
-// ClassError is a dependency whose DependencyClass cannot be used.
+// ClassError is a dependency whose DependencyClass cannot be used; Reason is
+// one of the v1alpha1 ClassNotAllowed, ClassNotFound, ClassTypeMismatch.
 type ClassError struct {
 	Reason     string
 	Dependency string
@@ -138,14 +132,14 @@ func resolveDependency(d v1.SystemDependency, b v1.DependencyBinding, classes ma
 		return &ClassError{Reason: reason, Dependency: d.Name, Msg: fmt.Sprintf(format, args...)}
 	}
 	if !slices.Contains(d.AllowedClasses, className) {
-		return v1.RevisionDependency{}, fail(ReasonClassNotAllowed, "class %q is not in allowedClasses %v", className, d.AllowedClasses)
+		return v1.RevisionDependency{}, fail(v1.ReasonClassNotAllowed, "class %q is not in allowedClasses %v", className, d.AllowedClasses)
 	}
 	class, ok := classes[className]
 	if !ok {
-		return v1.RevisionDependency{}, fail(ReasonClassNotFound, "DependencyClass %q not found", className)
+		return v1.RevisionDependency{}, fail(v1.ReasonClassNotFound, "DependencyClass %q not found", className)
 	}
 	if class.Spec.Type != d.Type {
-		return v1.RevisionDependency{}, fail(ReasonClassTypeMismatch, "class %q has type %q, dependency needs %q", className, class.Spec.Type, d.Type)
+		return v1.RevisionDependency{}, fail(v1.ReasonClassTypeMismatch, "class %q has type %q, dependency needs %q", className, class.Spec.Type, d.Type)
 	}
 	return v1.RevisionDependency{Name: d.Name, ClassName: className, BindingSecretName: d.Name + "-binding"}, nil
 }
@@ -210,14 +204,21 @@ func resolveComponent(ctx context.Context, c v1.SystemComponent, o v1.ComponentO
 	}, nil
 }
 
-// Hash is the sha256 of the spec's JSON encoding with Hash cleared.
+// hashVersion prefixes the hashed bytes. Bump it if the encoding ever has to
+// change on purpose, so old and new hashes cannot collide.
+const hashVersion = "stackyard-revision-v1\n"
+
+// Hash is the sha256 of hashVersion and the spec's JSON encoding with Hash
+// cleared. The encoding is deterministic (struct field order, omitempty, and
+// Resolve sorts the lists) but is not a formal canonical JSON; changing the
+// types therefore changes hashes, which re-creates Revisions.
 func Hash(spec v1.EnvironmentRevisionSpec) (string, error) {
 	spec.Hash = ""
 	b, err := json.Marshal(spec)
 	if err != nil {
 		return "", fmt.Errorf("marshal spec: %w", err)
 	}
-	sum := sha256.Sum256(b)
+	sum := sha256.Sum256(append([]byte(hashVersion), b...))
 	return hex.EncodeToString(sum[:]), nil
 }
 

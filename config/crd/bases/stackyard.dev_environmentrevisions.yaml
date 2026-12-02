@@ -58,6 +58,8 @@ spec:
                     commit and an image digest.
                   properties:
                     chartSource:
+                      description: 'ChartSource is the chart of a component: a directory
+                        in a repo at an exact commit.'
                       properties:
                         commit:
                           pattern: ^[0-9a-f]{40}$
@@ -83,6 +85,8 @@ spec:
                       - repo
                       type: object
                     image:
+                      description: RevisionImage is a component's image, pinned by
+                        digest.
                       properties:
                         digest:
                           pattern: ^sha256:[0-9a-f]{64}$
@@ -148,7 +152,10 @@ spec:
                 minLength: 1
                 type: string
               hash:
-                description: Hash is the sha256 of the canonical JSON spec.
+                description: |-
+                  Hash is the sha256 of a version prefix and the JSON encoding of the spec
+                  with Hash cleared. The encoding is stable (fixed struct field order,
+                  omitempty, sorted lists) but not a formal canonical form.
                 pattern: ^[0-9a-f]{64}$
                 type: string
               trust:

@@ -334,7 +334,7 @@ func TestManagerWakesOnDependencyClass(t *testing.T) {
 	}
 	waitFor(t, "ClassNotFound", func() bool { return condIs(ctx, env, CondResolved, "ClassNotFound") })
 	ensureClass(t, class, v1.DependencyTypePostgres)
-	// Resolution now passes; M4's dependency provisioning is what stops it.
+	// Resolution now passes; dependency provisioning is the next thing that can stop it.
 	waitFor(t, "resolved", func() bool { return condIs(ctx, env, CondResolved, "Resolved") })
 }
 

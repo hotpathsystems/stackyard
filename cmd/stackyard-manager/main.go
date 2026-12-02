@@ -66,6 +66,29 @@ func checkGitHubURL(raw string, insecure bool) error {
 	return nil
 }
 
+// loadToken reads the GitHub token from path ("" means none was asked for).
+// The token Secret is optional in the shipped manifest, so a missing or empty
+// file means unauthenticated (rate-limited) GitHub access: allowed, but warned
+// about, because it is a misconfiguration that otherwise only shows up as 403s.
+func loadToken(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		slog.Warn("github token file does not exist; GitHub access is unauthenticated and rate limited", "file", path)
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read github token: %w", err)
+	}
+	token := strings.TrimSpace(string(b))
+	if token == "" {
+		slog.Warn("github token file is empty; GitHub access is unauthenticated and rate limited", "file", path)
+	}
+	return token, nil
+}
+
 func run() error {
 	var (
 		metricsAddr   = flag.String("metrics-bind-address", ":8443", "address the (TLS, authenticated) metrics endpoint binds to")
@@ -147,17 +170,9 @@ func run() error {
 			slog.Warn(w)
 		}
 	}
-	var token string
-	if *githubToken != "" {
-		// The token Secret is optional in the shipped manifest, so a missing
-		// file means unauthenticated (rate-limited) GitHub access.
-		switch b, err := os.ReadFile(*githubToken); {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			return fmt.Errorf("read github token: %w", err)
-		default:
-			token = strings.TrimSpace(string(b))
-		}
+	token, err := loadToken(*githubToken)
+	if err != nil {
+		return err
 	}
 
 	cfg, err := ctrl.GetConfig()

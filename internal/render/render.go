@@ -37,11 +37,25 @@ type Input struct {
 	Bindings    map[string]string // dependency name -> Secret name
 }
 
-// ViolationsError lists every guardrail the rendered output broke.
-type ViolationsError struct{ Violations []string }
+// maxShownViolations bounds Error() so a condition message stays far below
+// the 32 KiB API limit however broken the chart is.
+const maxShownViolations = 20
 
+// ViolationsError lists every guardrail the rendered output broke.
+type ViolationsError struct{ Violations []Violation }
+
+// Error lists the first maxShownViolations violations and counts the rest.
 func (e *ViolationsError) Error() string {
-	return "render rejected: " + strings.Join(e.Violations, "; ")
+	shown := e.Violations[:min(len(e.Violations), maxShownViolations)]
+	parts := make([]string, len(shown))
+	for i, v := range shown {
+		parts[i] = v.String()
+	}
+	msg := "render rejected: " + strings.Join(parts, "; ")
+	if more := len(e.Violations) - len(shown); more > 0 {
+		msg += fmt.Sprintf("; and %d more", more)
+	}
+	return msg
 }
 
 // Render renders the chart in files (path relative to the chart root) and
@@ -94,7 +108,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 
 	var (
 		objs       []*unstructured.Unstructured
-		violations []string
+		violations []Violation
 		total      int
 	)
 	for _, n := range names {

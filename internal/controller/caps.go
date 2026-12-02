@@ -37,9 +37,11 @@ func classNameFor(env *v1.Environment, d v1.SystemDependency) string {
 
 // holds reports whether env already occupies capacity: it has started
 // provisioning. Admission is sticky, so a cap is never applied to such an env.
+// status.dependencies is recorded before the first provider call, so an
+// environment that has created a database but no namespace yet holds too.
 func holds(env *v1.Environment) bool {
 	s := &env.Status
-	return s.Namespace != "" || s.DesiredRevision != "" || s.AppliedRevision != ""
+	return s.Namespace != "" || s.DesiredRevision != "" || s.AppliedRevision != "" || len(s.Dependencies) > 0
 }
 
 // queuedAhead reports whether e, older than the one being admitted, is in the
@@ -47,7 +49,7 @@ func holds(env *v1.Environment) bool {
 // stopped for another reason (missing System, bad ref) is not holding a place.
 func queuedAhead(e *v1.Environment) bool {
 	c := meta.FindStatusCondition(e.Status.Conditions, CondReady)
-	return c == nil || c.Reason == ReasonCapacityExceeded
+	return c == nil || c.Reason == v1.ReasonCapacityExceeded
 }
 
 // capacity returns "" if env is admitted, else the reason it is not. Counted

@@ -122,6 +122,14 @@ func run(m *testing.M) int {
 type chartServer struct {
 	mu       sync.Mutex
 	tarballs map[string][]byte
+	hits     map[string]int // tarball requests by commit
+}
+
+// fetches is how many times the tarball of commit has been requested.
+func (s *chartServer) fetches(commit string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hits[commit]
 }
 
 // Commits that make the fake GitHub misbehave.
@@ -146,6 +154,10 @@ func (s *chartServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	if s.hits == nil {
+		s.hits = map[string]int{}
+	}
+	s.hits[parts[len(parts)-1]]++
 	b, ok := s.tarballs[parts[len(parts)-1]]
 	s.mu.Unlock()
 	if !ok {
@@ -268,17 +280,15 @@ func reconcileOnce(t *testing.T, r *EnvironmentReconciler, env *v1.Environment) 
 	)
 	// A just-created RoleBinding may not be visible to the authorizer yet; the
 	// reconciler reports that as RBACPropagating and expects a retry.
-	for range 50 {
+	waitFor(t, "the new namespace's RBAC to propagate", func() bool {
 		res, err = r.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(env)})
 		got = v1.Environment{}
 		if gerr := k8s.Get(t.Context(), client.ObjectKeyFromObject(env), &got); gerr != nil && !apierrors.IsNotFound(gerr) {
 			t.Fatal(gerr)
 		}
-		if c := meta.FindStatusCondition(got.Status.Conditions, CondDeployed); c == nil || c.Reason != "RBACPropagating" {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		c := meta.FindStatusCondition(got.Status.Conditions, CondDeployed)
+		return c == nil || c.Reason != "RBACPropagating"
+	})
 	return &got, res, err
 }
 
@@ -296,6 +306,32 @@ func wantCond(t *testing.T, env *v1.Environment, typ string, status metav1.Condi
 		t.Errorf("condition %s observedGeneration = %d, want %d", typ, c.ObservedGeneration, env.Generation)
 	}
 	return c
+}
+
+// untrusted makes Environments read through it Untrusted. The CRD refuses to
+// store that (CEL: Untrusted is not supported in v0.1), so tests of the
+// controller's own defence-in-depth check cannot create such an object.
+type untrusted struct{ client.Client }
+
+func (u untrusted) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := u.Client.Get(ctx, key, obj, opts...)
+	if e, ok := obj.(*v1.Environment); ok && err == nil {
+		e.Spec.Trust = v1.TrustUntrusted
+	}
+	return err
+}
+
+// Update stores the Environment as Trusted (the only storable value) but keeps
+// the caller's copy Untrusted.
+func (u untrusted) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	e, ok := obj.(*v1.Environment)
+	if !ok {
+		return u.Client.Update(ctx, obj, opts...)
+	}
+	e.Spec.Trust = v1.TrustTrusted
+	err := u.Client.Update(ctx, e, opts...)
+	e.Spec.Trust = v1.TrustUntrusted
+	return err
 }
 
 func isTerminal(err error) bool { return errors.Is(err, reconcile.TerminalError(nil)) }
@@ -478,7 +514,7 @@ func TestStatusReasons(t *testing.T) {
 		reason string
 		kind   string
 	}{
-		{"untrusted", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Trust = v1.TrustUntrusted },
+		{"untrusted", commitGood, nil,
 			CondResolved, metav1.ConditionFalse, "UntrustedNotSupported", terminal},
 		{"system with dependencies but no provider", commitGood, func(s *v1.System, _ *v1.Environment) {
 			ensureClass(t, "pg-stub", v1.DependencyTypePostgres)
@@ -498,6 +534,9 @@ func TestStatusReasons(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r, env := fixture(t, tc.commit, tc.mutate)
+			if tc.name == "untrusted" {
+				r.Client = untrusted{r.Client}
+			}
 			got, res, err := reconcileOnce(t, r, env)
 			switch tc.kind {
 			case terminal:

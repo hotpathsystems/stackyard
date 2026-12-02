@@ -36,7 +36,7 @@ func pinned(env *v1.Environment) bool { return env.Annotations[AnnotationPinned]
 // env.Spec.TTL must be set.
 func ttlStale(env *v1.Environment) bool {
 	s := &env.Status
-	return s.TTLAnchor == nil || s.ObservedTTL == nil || s.ObservedTTL.Duration != env.Spec.TTL.Duration ||
+	return s.TTLAnchorTime == nil || s.ObservedTTL == nil || s.ObservedTTL.Duration != env.Spec.TTL.Duration ||
 		s.ObservedExtend != env.Annotations[AnnotationExtend]
 }
 
@@ -47,19 +47,19 @@ func (r *EnvironmentReconciler) ttl(env *v1.Environment) (left time.Duration, ok
 	s := &env.Status
 	ext := env.Annotations[AnnotationExtend]
 	if env.Spec.TTL == nil {
-		s.TTLAnchor, s.ExpiresAt, s.ObservedTTL, s.LastWarningThreshold, s.ObservedExtend = nil, nil, nil, nil, ext
+		s.TTLAnchorTime, s.ExpiryTime, s.ObservedTTL, s.LastWarningThreshold, s.ObservedExtend = nil, nil, nil, nil, ext
 		meta.RemoveStatusCondition(&s.Conditions, CondExpired)
 		return 0, false, 0
 	}
 	now := r.now()
 	if ttlStale(env) {
 		// Seconds: that is all the API stores, so the anchor round-trips exactly.
-		s.TTLAnchor = &metav1.Time{Time: now.Truncate(time.Second)}
+		s.TTLAnchorTime = &metav1.Time{Time: now.Truncate(time.Second)}
 		s.ObservedTTL = &metav1.Duration{Duration: env.Spec.TTL.Duration}
 		s.ObservedExtend, s.LastWarningThreshold = ext, nil
 	}
-	exp := s.TTLAnchor.Add(env.Spec.TTL.Duration)
-	s.ExpiresAt = &metav1.Time{Time: exp}
+	exp := s.TTLAnchorTime.Add(env.Spec.TTL.Duration)
+	s.ExpiryTime = &metav1.Time{Time: exp}
 	left = exp.Sub(now)
 	if left > 0 {
 		if c := meta.FindStatusCondition(s.Conditions, CondExpired); c != nil && c.Status == metav1.ConditionTrue {
@@ -116,7 +116,7 @@ func (r *EnvironmentReconciler) expire(ctx context.Context, env *v1.Environment)
 	if !fresh.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
-	if fresh.Spec.TTL == nil || pinned(&fresh) || ttlStale(&fresh) || r.now().Before(fresh.Status.TTLAnchor.Add(fresh.Spec.TTL.Duration)) {
+	if fresh.Spec.TTL == nil || pinned(&fresh) || ttlStale(&fresh) || r.now().Before(fresh.Status.TTLAnchorTime.Add(fresh.Spec.TTL.Duration)) {
 		return ctrl.Result{RequeueAfter: time.Second}, nil // changed under us: evaluate again
 	}
 	orig := fresh.DeepCopy()

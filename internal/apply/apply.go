@@ -138,7 +138,8 @@ func prune(ctx context.Context, c client.Client, env *v1.Environment, ns string,
 		return nil // not ours: the inventory is untrusted input
 	}
 	uid := stale.GetUID()
-	err = c.Delete(ctx, stale, client.Preconditions{UID: &uid})
+	// Background: dependents (a Deployment's ReplicaSets and Pods) go too.
+	err = c.Delete(ctx, stale, client.Preconditions{UID: &uid}, client.PropagationPolicy(metav1.DeletePropagationBackground))
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 		return nil
 	}

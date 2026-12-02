@@ -127,7 +127,7 @@ func TestDeprovisionFailureSetsConditionWithoutLeakingDetail(t *testing.T) {
 		wantDetail bool
 	}{
 		{"untyped", errors.New("dial tcp 10.1.2.3: password=hunter2"), "DeprovisionFailed", false},
-		{"typed", deps.Errorf(deps.ReasonDependencyFailed, "dropping database sy_x: in use"), deps.ReasonDependencyFailed, true},
+		{"typed", deps.Errorf(v1.ReasonDependencyFailed, "dropping database sy_x: in use"), v1.ReasonDependencyFailed, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake()

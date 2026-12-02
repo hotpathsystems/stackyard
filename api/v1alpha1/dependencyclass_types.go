@@ -27,6 +27,9 @@ type PostgresClassSpec struct {
 	// Template is an admin-provided template database to copy.
 	// +optional
 	Template string `json:"template,omitempty"`
+	// ConnectionLimit is the connection limit of the role created for each
+	// Environment. It counts against the cluster's connection budget. Defaults to 10.
+	// +kubebuilder:default=10
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	ConnectionLimit int32 `json:"connectionLimit,omitempty"`

@@ -240,6 +240,9 @@ func TestEnvironment(t *testing.T) {
 		{"ttl max ok", ttl(720), ""},
 		{"ttl too long", ttl(721), "ttl must be at most 720h"},
 		{"bad trust", v1.EnvironmentSpec{SystemName: "s", Trust: "Maybe"}, "Unsupported value"},
+		{"untrusted", v1.EnvironmentSpec{SystemName: "s", Trust: v1.TrustUntrusted}, "Untrusted is not supported in v0.1"},
+		{"trusted ok", v1.EnvironmentSpec{SystemName: "s", Trust: v1.TrustTrusted}, ""},
+		{"long className", v1.EnvironmentSpec{SystemName: "s", Dependencies: map[string]v1.DependencyBinding{"pg": {ClassName: strings.Repeat("c", 254)}}}, "Too long"},
 	}
 	ns := newNS(t)
 	for _, tc := range tests {

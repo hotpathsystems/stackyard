@@ -9,11 +9,18 @@ type EnvironmentSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="systemName is immutable"
 	SystemName string `json:"systemName"`
 
-	// v0.1 rejects Untrusted (reason UntrustedNotSupported).
+	// Trust is Trusted: v0.1 does not support Untrusted (fork) sources. The
+	// enum and immutability stay so that v0.3 can add the value without a
+	// schema break; the controller also refuses it (UntrustedNotSupported).
 	// +kubebuilder:default=Trusted
+	// +kubebuilder:validation:XValidation:rule="self == 'Trusted'",message="Untrusted is not supported in v0.1"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="trust is immutable"
 	Trust Trust `json:"trust,omitempty"`
 
+	// TTL is how long the Environment lives from when the clock starts (the
+	// first reconcile, or the last change of ttl or of the stackyard.dev/extend
+	// annotation); after that it is deleted unless annotated stackyard.dev/pinned.
+	// Unset: it never expires.
 	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="ttl must be positive"
 	// +kubebuilder:validation:XValidation:rule="duration(self) <= duration('720h')",message="ttl must be at most 720h"
 	// +optional
@@ -36,17 +43,23 @@ type EnvironmentSpec struct {
 // imageDigest may accompany any of them (or none, for the System default ref).
 // +kubebuilder:validation:XValidation:rule="[has(self.commit), has(self.ref), has(self.pullRequest)].filter(x, x).size() <= 1",message="at most one of commit, ref, pullRequest may be set"
 type ComponentOverride struct {
+	// Commit pins the component to this 40-hex commit SHA.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{40}$`
 	// +optional
 	Commit string `json:"commit,omitempty"`
+	// Ref is a branch or tag, resolved to a commit when the Environment is reconciled.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=200
 	// +optional
 	Ref string `json:"ref,omitempty"`
+	// PullRequest pins the head commit of this pull request; the head must be
+	// in the base repository (fork PRs are refused).
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	PullRequest *int32 `json:"pullRequest,omitempty"`
-	// ImageDigest overrides the digest resolved from image:sha-<commit>.
+	// ImageDigest overrides the digest otherwise resolved from the image tag
+	// for the commit (sha-<commit> unless the manager's --image-tag-template
+	// changes it).
 	// +kubebuilder:validation:Pattern=`^sha256:[0-9a-f]{64}$`
 	// +optional
 	ImageDigest string `json:"imageDigest,omitempty"`
@@ -55,6 +68,7 @@ type ComponentOverride struct {
 // DependencyBinding picks the cluster-scoped DependencyClass for a dependency.
 type DependencyBinding struct {
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
 	ClassName string `json:"className"`
 }
 
@@ -83,14 +97,14 @@ type EnvironmentStatus struct {
 	// +optional
 	AppliedRevision string `json:"appliedRevision,omitempty"`
 	// +optional
-	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
-	// TTLAnchor is when the TTL clock started: the first reconcile with a ttl,
+	ExpiryTime *metav1.Time `json:"expiryTime,omitempty"`
+	// TTLAnchorTime is when the TTL clock started: the first reconcile with a ttl,
 	// or the last change of spec.ttl or of the stackyard.dev/extend annotation.
-	// expiresAt is TTLAnchor + spec.ttl.
+	// ExpiryTime is TTLAnchorTime + spec.ttl.
 	// +optional
-	TTLAnchor *metav1.Time `json:"ttlAnchor,omitempty"`
+	TTLAnchorTime *metav1.Time `json:"ttlAnchorTime,omitempty"`
 	// ObservedTTL and ObservedExtend are the spec.ttl and stackyard.dev/extend
-	// values TTLAnchor was set for; a difference re-anchors.
+	// values TTLAnchorTime was set for; a difference re-anchors.
 	// +optional
 	ObservedTTL *metav1.Duration `json:"observedTTL,omitempty"`
 	// +optional
@@ -107,7 +121,8 @@ type EnvironmentStatus struct {
 	// for this Environment, written before the provider is first called. Teardown
 	// deprovisions exactly these: the System, the DependencyClass choice in the
 	// spec and the Revisions may all be gone (or changed) by then.
-	// +listType=atomic
+	// +listType=map
+	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=64
 	// +optional
 	Dependencies []ProvisionedDependency `json:"dependencies,omitempty"`
@@ -127,7 +142,7 @@ type ProvisionedDependency struct {
 // +kubebuilder:printcolumn:name="System",type=string,JSONPath=".spec.systemName"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=".status.namespace"
-// +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=".status.expiresAt"
+// +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=".status.expiryTime"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 
 // Environment is an isolated instance of a System.

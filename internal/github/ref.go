@@ -201,9 +201,7 @@ func (c *RefClient) fetch(ctx context.Context, key, apiPath, accept string, pars
 		return result{}, fmt.Errorf("github request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && c.RateLimitRemaining != nil {
-		c.RateLimitRemaining(n)
-	}
+	observeRateLimit(resp.Header, c.RateLimitRemaining)
 	switch {
 	case resp.StatusCode == http.StatusNotModified && have:
 		cached.fetched = c.now()

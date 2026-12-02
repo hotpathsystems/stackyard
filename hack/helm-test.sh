@@ -12,18 +12,23 @@ DIGEST=sha256:$(printf 'a%.0s' {1..64})
 
 tpl() { helm template stackyard "$CHART" -n stackyard-system --kube-version "$KV" "$@"; }
 
-# notes renders NOTES.txt (helm template does not show it) via a scratch copy.
+# notes renders NOTES.txt (helm template does not show it) by including it in
+# a ConfigMap of a scratch copy of the chart. A helm failure fails the script
+# (call it in an assignment: n=$(notes ...)), and the caller asserts a known
+# marker so an empty result cannot pass as "no warnings".
 SCRATCH=$(mktemp -d)
 trap 'rm -rf "$SCRATCH"' EXIT
 notes() {
   rm -rf "$SCRATCH/chart"
   cp -r "$CHART" "$SCRATCH/chart"
-  mv "$SCRATCH/chart/templates/NOTES.txt" "$SCRATCH/chart/templates/notes.txt"
-  helm template stackyard "$SCRATCH/chart" -n stackyard-system --kube-version "$KV" --debug "$@" 2>&1 || true # --debug prints the text although it is not valid YAML
+  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notes\ndata:\n  notes: |\n{{ include (print $.Template.BasePath "/NOTES.txt") . | indent 4 }}\n' >"$SCRATCH/chart/templates/zz-notes.yaml"
+  helm template stackyard "$SCRATCH/chart" -n stackyard-system --kube-version "$KV" "$@"
 }
 
+default=$(tpl) # the default render, used by the golden file and the default checks
+
 if [ "${1:-}" = "-update" ]; then
-  tpl >"$GOLDEN"
+  printf '%s\n' "$default" >"$GOLDEN"
   echo "wrote $GOLDEN"
   exit 0
 fi
@@ -41,13 +46,13 @@ nocmd() { ! "$@"; }
 helm lint "$CHART" --strict --kube-version "$KV" >/dev/null
 echo "ok   helm lint --strict"
 
-if tpl | diff -u "$GOLDEN" - >/dev/null; then echo "ok   golden default render"; else
+if diff -u "$GOLDEN" <(printf '%s\n' "$default") >/dev/null; then echo "ok   golden default render"; else
   echo "FAIL golden default render (make helm-golden to refresh):"
-  tpl | diff -u "$GOLDEN" - | head -40 || true
+  diff -u "$GOLDEN" <(printf '%s\n' "$default") | head -40 || true
   fail=1
 fi
 
-out=$(tpl)
+out=$default
 check "default: 4 CRDs, each keep-annotated" test "$(grep -c '^kind: CustomResourceDefinition' <<<"$out")" = 4 -a "$(grep -c 'helm.sh/resource-policy: keep' <<<"$out")" = 4
 check "default: image tag v<appVersion>" has 'image: "ghcr.io/jacobbrewer1/stackyard:v0.1.0"' <<<"$out"
 check "default: both VAPs match the manager SA" test "$(grep -c "endsWith(':stackyard-manager')" <<<"$out")" = 2
@@ -93,17 +98,20 @@ for bad in https://ghcr.io ghcr.io/path 10.0.0.1 '[::1]' 'a b'; do
 done
 check "registry host:port accepted" tpl --set 'registry.allowedRegistries={registry.local:5000}'
 
-check "default notes: no warnings" lacks WARNING <<<"$(notes)"
-out=$(tpl)
+n=$(notes)
+check "default notes: rendered" has 'Next steps:' <<<"$n"
+check "default notes: no warnings" lacks WARNING <<<"$n"
+out=$default
 check "default: leases are a namespaced Role" has 'kind: Role$' <<<"$out"
 check "default: lease Role in release namespace" has 'name: stackyard-manager-leader-election' <<<"$out"
 check "default: no cluster-wide lease rule" test "$(awk '/^kind: ClusterRole$/{c=1} /^kind: /&&!/ClusterRole$/{c=0} c&&/leases/' <<<"$out" | wc -l)" = 0
 check "default: runAsGroup set" has 'runAsGroup: 65532' <<<"$out"
 check "default: metrics reader ClusterRole" has 'name: stackyard-metrics-reader' <<<"$out"
 check "metrics.readerClusterRole=false drops it" lacks stackyard-metrics-reader <<<"$(tpl --set metrics.readerClusterRole=false)"
-check "allowInsecure warns" has 'WARNING: github.allowInsecure' <<<"$(notes --set github.allowInsecure=true)"
-check "custom registries warn" has 'WARNING: registry.allowedRegistries' <<<"$(notes --set 'registry.allowedRegistries={example.com}')"
-check "VAPs match the SA in any namespace" has "endsWith(':stackyard-manager')" <<<"$out"
+n=$(notes --set github.allowInsecure=true)
+check "allowInsecure warns" has 'WARNING: github.allowInsecure' <<<"$n"
+n=$(notes --set 'registry.allowedRegistries={example.com}')
+check "custom registries warn" has 'WARNING: registry.allowedRegistries' <<<"$n"
 check "args are quoted" has '"--max-environments=400"' <<<"$out"
 
 exit $fail

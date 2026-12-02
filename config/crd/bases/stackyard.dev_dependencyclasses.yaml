@@ -119,6 +119,10 @@ spec:
                     minLength: 1
                     type: string
                   connectionLimit:
+                    default: 10
+                    description: |-
+                      ConnectionLimit is the connection limit of the role created for each
+                      Environment. It counts against the cluster's connection budget. Defaults to 10.
                     format: int32
                     minimum: 1
                     type: integer

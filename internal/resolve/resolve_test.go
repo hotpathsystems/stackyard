@@ -215,10 +215,10 @@ func TestResolveDependencies(t *testing.T) {
 	}{
 		{"default class", with(""), classes, "pg-small", ""},
 		{"override in allowed", with("pg-big"), classes, "pg-big", ""},
-		{"override not allowed", with("other"), classes, "", ReasonClassNotAllowed},
-		{"class missing", with("pg-big"), map[string]v1.DependencyClass{"pg-small": classes["pg-small"]}, "", ReasonClassNotFound},
-		{"default class missing", with(""), nil, "", ReasonClassNotFound},
-		{"type mismatch", with("ext"), classes, "", ReasonClassTypeMismatch},
+		{"override not allowed", with("other"), classes, "", v1.ReasonClassNotAllowed},
+		{"class missing", with("pg-big"), map[string]v1.DependencyClass{"pg-small": classes["pg-small"]}, "", v1.ReasonClassNotFound},
+		{"default class missing", with(""), nil, "", v1.ReasonClassNotFound},
+		{"type mismatch", with("ext"), classes, "", v1.ReasonClassTypeMismatch},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -253,7 +253,7 @@ func TestResolveGoldenHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "032826052bbfedaa6db7da022e01a8f1631fa2dd263f4824538542c76b9e13d4"
+	const want = "1f6993b23a434dfdda885d1ddfdf457eab567303e3777355f4cfbface629d01c"
 	if spec.Hash != want {
 		t.Fatalf("hash = %s, want %s", spec.Hash, want)
 	}
@@ -268,7 +268,7 @@ func TestResolveResolvedInputsHashIdenticallyToPinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "032826052bbfedaa6db7da022e01a8f1631fa2dd263f4824538542c76b9e13d4"
+	const want = "1f6993b23a434dfdda885d1ddfdf457eab567303e3777355f4cfbface629d01c"
 	if got.Hash != want {
 		t.Fatalf("hash = %s, want %s", got.Hash, want)
 	}
