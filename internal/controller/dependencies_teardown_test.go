@@ -209,6 +209,61 @@ func TestRemovedDependencyIsDeprovisionedAndPruned(t *testing.T) {
 	}
 }
 
+// Two dependencies of one System on the same cluster share the environment's
+// single database and role: removing one must not drop what the other uses.
+func TestRemovedDependencySharingATargetIsNotDeprovisioned(t *testing.T) {
+	f := newFake()
+	r, env := fixture(t, commitGood, func(s *v1.System, _ *v1.Environment) {
+		ensureClass(t, "pg-shared", v1.DependencyTypePostgres)
+		dep := func(name string) v1.SystemDependency {
+			return v1.SystemDependency{Name: name, Type: v1.DependencyTypePostgres, DefaultClass: "pg-shared", AllowedClasses: []string{"pg-shared"}}
+		}
+		s.Spec.Dependencies = []v1.SystemDependency{dep("db1"), dep("db2")}
+	})
+	r.Providers = deps.Registry{v1.DependencyTypePostgres: f}
+	got, _, err := reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := got.Status.Namespace
+	var sys v1.System
+	if err := k8s.Get(t.Context(), types.NamespacedName{Namespace: env.Namespace, Name: "shop"}, &sys); err != nil {
+		t.Fatal(err)
+	}
+	sys.Spec.Dependencies = sys.Spec.Dependencies[:1] // db2 goes
+	if err := k8s.Update(t.Context(), &sys); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err = reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := f.calls(); len(c) != 0 {
+		t.Errorf("Deprovision calls = %v, want none: db1 still uses the same database", c)
+	}
+	if len(got.Status.Dependencies) != 1 || got.Status.Dependencies[0].Name != "db1" {
+		t.Errorf("status.dependencies = %+v, want only db1", got.Status.Dependencies)
+	}
+	if err := k8s.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "db2-binding"}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the removed dependency's binding Secret must still be deleted, Get err = %v", err)
+	}
+	if err := k8s.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "db1-binding"}, &corev1.Secret{}); err != nil {
+		t.Errorf("db1's binding Secret must stay: %v", err)
+	}
+
+	// Once nothing else uses the target, the last one is torn down.
+	sys.Spec.Dependencies = nil
+	if err := k8s.Update(t.Context(), &sys); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = reconcileOnce(t, r, env); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.calls(); len(c) != 1 || c[0] != "db1" {
+		t.Errorf("Deprovision calls = %v, want db1 torn down once it is the last user", c)
+	}
+}
+
 func TestTeardownWithoutProviderIsBlockedUntilOrphaned(t *testing.T) {
 	f := newFake()
 	r, env := classFixture(t, "pg-noprovider", f)

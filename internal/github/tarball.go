@@ -47,10 +47,16 @@ type StatusError struct {
 	// headers; RetryAfter says how long to wait (zero if unknown).
 	RateLimited bool
 	RetryAfter  time.Duration
+	// Message is GitHub's own error sentence, when it gave one (trimmed).
+	Message string
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("github: %s %s: unexpected status %d (rate limited: %t)", e.Method, e.Path, e.Code, e.RateLimited)
+	msg := fmt.Sprintf("github: %s %s: unexpected status %d (rate limited: %t)", e.Method, e.Path, e.Code, e.RateLimited)
+	if e.Message != "" {
+		msg += ": " + e.Message
+	}
+	return msg
 }
 
 func statusError(resp *http.Response, now time.Time) *StatusError {

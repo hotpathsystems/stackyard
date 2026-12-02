@@ -21,6 +21,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
+
+	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 )
 
 const (
@@ -38,7 +40,7 @@ type Input struct {
 	// System is "<namespace>/<name>" for refusal messages; AllowRBAC the RBAC
 	// kinds the System's ChartPolicies allow (none: the v0.1 allowlist only).
 	System    string
-	AllowRBAC []string
+	AllowRBAC []v1.ChartKind
 }
 
 // maxShownViolations bounds Error() so a condition message stays far below

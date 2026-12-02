@@ -316,15 +316,20 @@ func TestPolicyCeilingEnforced(t *testing.T) {
 	rbacSetup(t)
 	// Secrets inside the namespace are held through stackyard-env-apply, so the
 	// namespaced case asks for something that is not (pods/exec).
-	for name, tc := range map[string]struct{ tpl, resource string }{
-		"role":        {tplNamespacedRBAC, "pods/exec"},
-		"clusterrole": {tplClusterRBAC, "secrets"},
+	// Ordered, each with its own ceiling: nothing cluster-scoped is shared between the cases.
+	for _, tc := range []struct{ name, tpl, resource string }{
+		{"role", tplNamespacedRBAC, "pods/exec"},
+		{"clusterrole", tplClusterRBAC, "secrets"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			r, env := fixture(t, chartCommit(fmt.Sprintf(tc.tpl, "pods, "+tc.resource)), nil)
-			// Past the new-namespace grace period, so a Forbidden is not taken for RBAC propagation.
-			r.Now = func() time.Time { return time.Now().Add(time.Minute) }
-			policyForShop(t, "a", env.Namespace, "stackyard-ceiling-pods", allKinds()...)
+			// Far past the new-namespace grace period, so a Forbidden is not taken for RBAC propagation.
+			later := time.Now().Add(time.Hour)
+			r.Now = func() time.Time { return later }
+			ceiling := "stackyard-ceiling-pods-" + env.Namespace
+			ceilingRole(t, ceiling, map[string]string{v1.LabelCeiling: "true"},
+				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch"}})
+			policyForShop(t, "a", env.Namespace, ceiling, allKinds()...)
 			got := reconcileUntil(t, r, env, "ApplyForbidden for the ceiling", func(e *v1.Environment) bool {
 				c := condOf(e, CondDeployed)
 				return c != nil && c.Reason == "ApplyForbidden" && strings.Contains(c.Message, "attempting to grant RBAC permissions not currently held")
@@ -749,7 +754,7 @@ func TestCeilingProblem(t *testing.T) {
 		return rbacv1.PolicyRule{APIGroups: groups, Resources: res, Verbs: verbs}
 	}
 	role := func(labels map[string]string, rules ...rbacv1.PolicyRule) *rbacv1.ClusterRole {
-		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Rules: rules}
+		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: v1.CeilingPrefix + "x", Labels: labels}, Rules: rules}
 	}
 	pods := rule([]string{""}, []string{"pods"}, []string{"get", "list", "watch"})
 	tests := []struct {
@@ -758,9 +763,10 @@ func TestCeilingProblem(t *testing.T) {
 		want string // substring of the problem; "" = usable
 	}{
 		{"plain", role(ok, pods), ""},
+		{"name without the prefix", &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "cluster-admin", Labels: ok}, Rules: []rbacv1.PolicyRule{pods}}, v1.CeilingPrefix},
 		{"no label", role(nil, pods), "stackyard.dev/ceiling=true"},
 		{"label not true", role(map[string]string{v1.LabelCeiling: "yes"}, pods), "stackyard.dev/ceiling=true"},
-		{"aggregationRule", &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Labels: ok}, AggregationRule: &rbacv1.AggregationRule{}}, "aggregationRule"},
+		{"aggregationRule", &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: v1.CeilingPrefix + "x", Labels: ok}, AggregationRule: &rbacv1.AggregationRule{}}, "aggregationRule"},
 		{"wildcard verb", role(ok, rule([]string{""}, []string{"pods"}, []string{"*"})), "wildcard"},
 		{"wildcard resource", role(ok, rule([]string{""}, []string{"*"}, []string{"get"})), "wildcard"},
 		{"wildcard group", role(ok, rule([]string{"*"}, []string{"pods"}, []string{"get"})), "wildcard"},

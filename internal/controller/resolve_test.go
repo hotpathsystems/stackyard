@@ -141,9 +141,9 @@ func TestMovingRefCreatesNewRevision(t *testing.T) {
 	// once, applied stays on the last revision that really deployed.
 	const missing = "4444444444444444444444444444444444444444"
 	refs.set(missing, nil)
-	c, _, err := reconcileOnce(t, r, env)
-	if !isTerminal(err) {
-		t.Fatalf("err = %v, want terminal ChartNotFound", err)
+	c, res, err := reconcileOnce(t, r, env)
+	if err != nil || res.RequeueAfter != refRetry { // a moving ref is polled: the chart may be pushed later
+		t.Fatalf("err = %v, requeue = %v, want a retry in %v for ChartNotFound", err, res.RequeueAfter, refRetry)
 	}
 	if revisionCommit(c.Status.DesiredRevision) != missing || c.Status.AppliedRevision != b.Status.AppliedRevision {
 		t.Errorf("desired=%q applied=%q, want desired at the new commit and applied still %q", c.Status.DesiredRevision, c.Status.AppliedRevision, b.Status.AppliedRevision)
@@ -402,4 +402,44 @@ func (f failGet) Get(ctx context.Context, key client.ObjectKey, obj client.Objec
 		return errors.New("boom")
 	}
 	return f.Client.Get(ctx, key, obj, opts...)
+}
+
+// A chart fault on a commit that came from a moving source (ref, pull request,
+// System default ref) is retried, so a fix pushed to the branch is picked up;
+// the same fault on a pinned commit stays terminal.
+func TestChartFaultOnMovingSourceRetries(t *testing.T) {
+	const missing = "4444444444444444444444444444444444444444"
+	sources := map[string]func(*v1.Environment){
+		"ref": useRef,
+		"pullRequest": func(e *v1.Environment) {
+			e.Spec.Components["web"] = v1.ComponentOverride{PullRequest: ptr.To[int32](7), ImageDigest: digest}
+		},
+		"defaultRef": func(e *v1.Environment) { e.Spec.Components["web"] = v1.ComponentOverride{ImageDigest: digest} },
+		"commit":     func(*v1.Environment) {},
+	}
+	faults := map[string]struct{ commit, reason string }{
+		"render rejected": {commitRole, "RenderRejected"},
+		"chart rejected":  {commitSymlink, "ChartRejected"},
+		"chart not found": {missing, "ChartNotFound"},
+	}
+	for src, set := range sources {
+		for fault, f := range faults {
+			t.Run(src+"/"+fault, func(t *testing.T) {
+				r, env := fixture(t, f.commit, func(_ *v1.System, e *v1.Environment) { set(e) })
+				r.Refs = &fakeRefs{commit: f.commit, pr: github.PRHead{SHA: f.commit, HeadRepo: "acme/web"}}
+				r.Images = &fakeImages{}
+				got, res, err := reconcileOnce(t, r, env)
+				wantCond(t, got, CondDeployed, metav1.ConditionFalse, f.reason)
+				if src == "commit" {
+					if !isTerminal(err) {
+						t.Fatalf("pinned: err = %v, want terminal", err)
+					}
+					return
+				}
+				if err != nil || res.RequeueAfter != refRetry {
+					t.Fatalf("moving %s: err = %v, requeue = %v, want nil and %v", src, err, res.RequeueAfter, refRetry)
+				}
+			})
+		}
+	}
 }

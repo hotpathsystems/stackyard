@@ -21,16 +21,16 @@ import (
 func TestGrantsFor(t *testing.T) {
 	tests := []struct {
 		name  string
-		kinds []string
+		kinds []v1.ChartKind
 		want  Grants
 	}{
 		{"none", nil, Grants{Ceiling: "c"}},
-		{"serviceaccount only", []string{"ServiceAccount"}, Grants{Ceiling: "c", ServiceAccounts: true}},
-		{"role", []string{"Role"}, Grants{Ceiling: "c", Roles: true}},
-		{"rolebinding", []string{"RoleBinding"}, Grants{Ceiling: "c", Roles: true}},
-		{"clusterrole", []string{"ClusterRole"}, Grants{Ceiling: "c", Cluster: true}},
-		{"clusterrolebinding with serviceaccount", []string{"ClusterRoleBinding", "ServiceAccount"}, Grants{Ceiling: "c", ServiceAccounts: true, Cluster: true}},
-		{"all", []string{"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}, Grants{Ceiling: "c", ServiceAccounts: true, Roles: true, Cluster: true}},
+		{"serviceaccount only", []v1.ChartKind{"ServiceAccount"}, Grants{Ceiling: "c", ServiceAccounts: true}},
+		{"role", []v1.ChartKind{"Role"}, Grants{Ceiling: "c", Roles: true}},
+		{"rolebinding", []v1.ChartKind{"RoleBinding"}, Grants{Ceiling: "c", Roles: true}},
+		{"clusterrole", []v1.ChartKind{"ClusterRole"}, Grants{Ceiling: "c", Cluster: true}},
+		{"clusterrolebinding with serviceaccount", []v1.ChartKind{"ClusterRoleBinding", "ServiceAccount"}, Grants{Ceiling: "c", ServiceAccounts: true, Cluster: true}},
+		{"all", []v1.ChartKind{"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}, Grants{Ceiling: "c", ServiceAccounts: true, Roles: true, Cluster: true}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,8 +43,10 @@ func TestGrantsFor(t *testing.T) {
 
 // A ServiceAccount-only policy gets no Role or RoleBinding write rights.
 func TestServiceAccountPolicyHasNoRoleWrite(t *testing.T) {
-	if w := GrantsFor([]string{"ServiceAccount"}, "").wanted(); w != [5]bool{true} {
-		t.Errorf("wanted = %v, want only the ServiceAccount binding", w)
+	for _, b := range GrantsFor([]v1.ChartKind{"ServiceAccount"}, "").bindings("sy-x") {
+		if want := b.name == nsSABinding; (b.role != "") != want {
+			t.Errorf("binding %s has role %q, want it wanted only for the ServiceAccount binding", b.name, b.role)
+		}
 	}
 }
 
@@ -319,7 +321,7 @@ func TestRevokeKinds(t *testing.T) {
 	var revoked, rest []v1.InventoryRef
 	err = retryRBAC(t, func() error {
 		var err error
-		revoked, rest, err = a.RevokeKinds(t.Context(), env, ns, inv, []string{"Role"})
+		revoked, rest, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"})
 		return err
 	})
 	if err != nil {
@@ -338,7 +340,7 @@ func TestRevokeKinds(t *testing.T) {
 		t.Error("an object without the environment's label must stay")
 	}
 	// Allowed kinds stay.
-	revoked, _, err = a.RevokeKinds(t.Context(), env, ns, inv, []string{"ServiceAccount", "ClusterRole"})
+	revoked, _, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"ServiceAccount", "ClusterRole"})
 	if err != nil || len(revoked) != 0 {
 		t.Errorf("nothing is revoked while the kinds are allowed: %+v, %v", revoked, err)
 	}

@@ -5,9 +5,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 )
 
-var allRBAC = []string{"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}
+var allRBAC = []v1.ChartKind{"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}
 
 func rbacChart(tpl string) map[string][]byte {
 	return map[string][]byte{
@@ -28,7 +30,7 @@ func TestRenderRBAC(t *testing.T) {
 	)
 	tests := []struct {
 		name  string
-		allow []string
+		allow []v1.ChartKind
 		tpl   string
 		want  []string
 	}{
@@ -64,8 +66,8 @@ func TestRenderRBAC(t *testing.T) {
 		// Kinds outside the policy.
 		{"no policy: serviceaccount", nil, "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: web}\n", []string{"kind-not-allowed"}},
 		{"no policy: clusterrole", nil, cr + "metadata: {name: " + p + "r}\n", []string{"kind-not-allowed"}},
-		{"only serviceaccount: role refused", []string{"ServiceAccount"}, rbacRole("web"), []string{"kind-not-allowed"}},
-		{"only role: clusterrolebinding refused", []string{"Role"}, crb + "metadata: {name: " + p + "b}\nroleRef: {kind: ClusterRole, name: " + p + "r}\n", []string{"kind-not-allowed"}},
+		{"only serviceaccount: role refused", []v1.ChartKind{"ServiceAccount"}, rbacRole("web"), []string{"kind-not-allowed"}},
+		{"only role: clusterrolebinding refused", []v1.ChartKind{"Role"}, crb + "metadata: {name: " + p + "b}\nroleRef: {kind: ClusterRole, name: " + p + "r}\n", []string{"kind-not-allowed"}},
 		// A policy never allows non-RBAC cluster-scoped kinds.
 		{"CRD refused whatever the policy", allRBAC, "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: x.y}\n", []string{"kind-not-allowed"}},
 	}
@@ -89,7 +91,7 @@ func TestRenderRBAC(t *testing.T) {
 			}
 			var got []string
 			for _, v := range ve.Violations {
-				got = append(got, v.Rule)
+				got = append(got, string(v.Rule))
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("rules = %v, want %v: %v", got, tc.want, ve)

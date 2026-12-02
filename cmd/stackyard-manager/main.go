@@ -188,10 +188,6 @@ func run() error {
 	}
 	ownedOnly := cache.ByObject{Label: labels.NewSelector().Add(*owned)}
 	// Only ceiling ClusterRoles are watched (to wake Environments when one is widened); never the rest of the cluster's RBAC.
-	ceiling, err := labels.NewRequirement(v1.LabelCeiling, selection.Equals, []string{"true"})
-	if err != nil {
-		return fmt.Errorf("label requirement: %w", err)
-	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: scheme,
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
@@ -203,7 +199,7 @@ func run() error {
 			&corev1.LimitRange{}:          ownedOnly,
 			&corev1.ServiceAccount{}:      ownedOnly,
 			&rbacv1.RoleBinding{}:         ownedOnly,
-			&rbacv1.ClusterRole{}:         {Label: labels.NewSelector().Add(*ceiling)},
+			&rbacv1.ClusterRole{}:         {Label: labels.SelectorFromSet(labels.Set{v1.LabelCeiling: "true"})},
 		}},
 		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 		Metrics: metricsserver.Options{

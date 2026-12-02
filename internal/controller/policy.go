@@ -24,8 +24,8 @@ var errPolicyConflict = errors.New("policy conflict")
 
 // policyDecision is what the ChartPolicies matching a System allow.
 type policyDecision struct {
-	Kinds   []string // union of allowKinds, sorted
-	Ceiling string   // "" when no matching policy names one
+	Kinds   []v1.ChartKind // union of allowKinds, sorted
+	Ceiling string         // "" when no matching policy names one
 }
 
 // decide merges the policies that select the System ns/name: allowed kinds are
@@ -41,7 +41,7 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 			continue
 		}
 		for _, k := range p.Spec.AllowKinds {
-			d.Kinds = append(d.Kinds, string(k))
+			d.Kinds = append(d.Kinds, k)
 		}
 		// A ServiceAccount-only policy needs no ceiling (the CRD refuses one); ignore it defensively.
 		if c := p.Spec.CeilingClusterRole; c != "" && slices.ContainsFunc(p.Spec.AllowKinds, func(k v1.ChartKind) bool { return k != v1.ChartKindServiceAccount }) {
@@ -78,6 +78,9 @@ func (r *EnvironmentReconciler) policyFor(ctx context.Context, sys *v1.System) (
 // ceilingProblem says why role cannot serve as a ceiling, or "" if it can. A
 // ceiling is held by the apply identity, so it must be a plain, bounded role.
 func ceilingProblem(role *rbacv1.ClusterRole) string {
+	if !strings.HasPrefix(role.Name, v1.CeilingPrefix) { // the CRD enforces this on the policy; do not rely on it
+		return "its name does not start with " + v1.CeilingPrefix
+	}
 	if role.Labels[v1.LabelCeiling] != "true" {
 		return fmt.Sprintf("it does not carry the label %s=true", v1.LabelCeiling)
 	}
@@ -108,8 +111,18 @@ func (r *EnvironmentReconciler) failClosed(ctx context.Context, env *v1.Environm
 	if ns == "" {
 		return nil
 	}
-	if ok, err := r.namespaceUsable(ctx, ns); !ok || err != nil {
+	usable, err := r.namespaceUsable(ctx, ns)
+	if err != nil {
 		return err
+	}
+	if !usable {
+		// The namespaced bindings go with the namespace; the cluster-scoped ones do not.
+		if err := r.Applier.RevokeClusterGrants(ctx, env, ns); err != nil {
+			failed("GrantsFailed")
+			r.log().Error("revoke cluster-scoped ChartPolicy grants", "environment", env.Name, "namespace", ns, "err", err)
+			return fmt.Errorf("revoke cluster grants: %w", err)
+		}
+		return nil
 	}
 	if err := r.Applier.EnsureGrants(ctx, env, ns, apply.Grants{}); err != nil {
 		failed("GrantsFailed")
@@ -138,19 +151,20 @@ func (r *EnvironmentReconciler) namespaceUsable(ctx context.Context, name string
 // trusted grants nothing.
 func (r *EnvironmentReconciler) checkPolicy(ctx context.Context, env *v1.Environment, sys *v1.System) (policyDecision, *reconcile.Result, error) {
 	d, err := r.policyFor(ctx, sys)
-	halt := func(reason, msg, metric string, res reconcile.Result) (policyDecision, *reconcile.Result, error) {
+	// halt stops the reconcile with Resolved=False and revokes the grants; cause,
+	// if any, is returned too so that the reconcile is retried.
+	halt := func(reason, msg, metric string, res reconcile.Result, cause error) (policyDecision, *reconcile.Result, error) {
 		stop(env, CondResolved, metav1.ConditionFalse, reason, msg)
 		failed(metric)
-		return d, &res, r.failClosed(ctx, env)
+		return d, &res, errors.Join(cause, r.failClosed(ctx, env))
 	}
 	switch {
 	case errors.Is(err, errPolicyConflict):
 		// Steady state until an admin edits a policy, which wakes us (the ChartPolicy watch).
-		return halt(v1.ReasonPolicyConflict, err.Error(), "PolicyConflict", reconcile.Result{})
+		return halt(v1.ReasonPolicyConflict, err.Error(), "PolicyConflict", reconcile.Result{}, nil)
 	case err != nil:
-		stop(env, CondResolved, metav1.ConditionFalse, ReasonResolveFailed, "reading ChartPolicies failed (details in the manager log)")
-		failed("PolicyList")
-		return d, &reconcile.Result{}, err
+		r.log().Error("read ChartPolicies", "environment", env.Name, "err", err)
+		return halt(ReasonResolveFailed, "reading ChartPolicies failed (details in the manager log)", "PolicyList", reconcile.Result{}, err)
 	case d.Ceiling == "":
 		return d, nil, nil
 	}
@@ -158,20 +172,16 @@ func (r *EnvironmentReconciler) checkPolicy(ctx context.Context, env *v1.Environ
 	switch err := r.APIReader.Get(ctx, types.NamespacedName{Name: d.Ceiling}, &role); {
 	case apierrors.IsNotFound(err):
 		// The ClusterRole watch wakes us; the poll is a backstop.
-		return halt(ReasonPolicyCeilingMissing, fmt.Sprintf("ceiling ClusterRole %q named by a ChartPolicy for this System does not exist", d.Ceiling), "PolicyCeilingMissing", reconcile.Result{RequeueAfter: systemRetry})
+		return halt(ReasonPolicyCeilingMissing, fmt.Sprintf("ceiling ClusterRole %q named by a ChartPolicy for this System does not exist", d.Ceiling), "PolicyCeilingMissing", reconcile.Result{RequeueAfter: systemRetry}, nil)
 	case err != nil:
-		stop(env, CondResolved, metav1.ConditionFalse, ReasonResolveFailed, "reading the ceiling ClusterRole failed (details in the manager log)")
-		failed("CeilingGet")
-		return d, &reconcile.Result{}, fmt.Errorf("get ceiling ClusterRole: %w", err)
+		r.log().Error("read ceiling ClusterRole", "environment", env.Name, "ceiling", d.Ceiling, "err", err)
+		return halt(ReasonResolveFailed, "reading the ceiling ClusterRole failed (details in the manager log)", "CeilingGet", reconcile.Result{}, fmt.Errorf("get ceiling ClusterRole: %w", err))
 	}
 	if why := ceilingProblem(&role); why != "" {
-		return halt(ReasonPolicyCeilingInvalid, fmt.Sprintf("ceiling ClusterRole %q cannot be used: %s", d.Ceiling, why), "PolicyCeilingInvalid", reconcile.Result{RequeueAfter: systemRetry})
+		return halt(ReasonPolicyCeilingInvalid, fmt.Sprintf("ceiling ClusterRole %q cannot be used: %s", d.Ceiling, why), "PolicyCeilingInvalid", reconcile.Result{RequeueAfter: systemRetry}, nil)
 	}
 	return d, nil, nil
 }
-
-// grants is what the apply identity gets under d.
-func (d policyDecision) grants() apply.Grants { return apply.GrantsFor(d.Kinds, d.Ceiling) }
 
 // envsForCeiling wakes the Environments of every System whose policy names the ClusterRole.
 func (r *EnvironmentReconciler) envsForCeiling(ctx context.Context, o client.Object) []reconcile.Request {

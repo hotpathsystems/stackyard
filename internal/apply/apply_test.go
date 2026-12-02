@@ -311,3 +311,47 @@ func scheme0(t *testing.T) *runtime.Scheme {
 	}
 	return s
 }
+
+// Objects are applied in Helm's install order, not file order: a RoleBinding
+// that sorts before its Role would otherwise always fail the escalation check.
+func TestApplyOrdersObjectsByKind(t *testing.T) {
+	needEnv(t)
+	a, env := newApplier(), testEnv()
+	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.EnsureGrants(t.Context(), env, ns, Grants{Roles: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for the new namespace's RBAC to reach the authorizer, so the next call is not racing it.
+	if err := retryRBAC(t, func() error {
+		_, err := a.Apply(t.Context(), env, ns, []*unstructured.Unstructured{configMap(ns, "warmup")}, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rule := []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"configmaps"}, "verbs": []any{"get"}}}
+	binding := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": rbacGroup + "/v1", "kind": "RoleBinding",
+		"metadata": map[string]any{"name": "a-binding", "namespace": ns},
+		"roleRef":  map[string]any{"apiGroup": rbacGroup, "kind": "Role", "name": "b-role"},
+		"subjects": []any{map[string]any{"kind": "ServiceAccount", "name": "default", "namespace": ns}},
+	}}
+	role := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": rbacGroup + "/v1", "kind": "Role",
+		"metadata": map[string]any{"name": "b-role", "namespace": ns},
+		"rules":    rule,
+	}}
+	objs := []*unstructured.Unstructured{binding, role, configMap(ns, "cm")}
+	inv, err := a.Apply(t.Context(), env, ns, objs, nil)
+	if err != nil {
+		t.Fatalf("a RoleBinding listed before its Role must apply: %v", err)
+	}
+	if len(inv) != 3 {
+		t.Errorf("inventory = %+v, want all three objects", inv)
+	}
+	if objs[0].GetKind() != "RoleBinding" {
+		t.Error("Apply must not reorder the caller's slice")
+	}
+}

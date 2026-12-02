@@ -92,10 +92,10 @@ Namespaced Roles and RoleBindings need no prefix. A ClusterRole may not have an 
 | What happens | Condition |
 |---|---|
 | No policy covers the System, or it does not allow the kind | `Deployed=False/RenderRejected`: `ClusterRole not allowed for System team/shop; ask your platform admin to add it to a ChartPolicy` |
-| The chart asks for more than the ceiling (for example `secrets` when the ceiling is pods read) | `Deployed=False/ApplyForbidden`, naming the refused object; retried with backoff, so widening the ceiling fixes it |
+| The chart asks for more than the ceiling (for example `secrets` when the ceiling is pods read) | `Deployed=False/ApplyForbidden`, naming the refused object; retried every 30s; widening the ceiling fixes it |
 | Within the ceiling | `Ready`; the cluster-scoped objects are deleted with the Environment (or when the chart drops them) |
 
-Narrowing or deleting a policy takes effect at the next reconcile: the environment's applied RBAC objects of kinds no longer allowed are deleted (a `PolicyRevoked` Warning Event lists them), its grants are revoked and the chart is refused. A ceiling must carry the label `stackyard.dev/ceiling: "true"` and be plain (no wildcards, no `escalate`/`bind`/`impersonate`, no `nonResourceURLs`, no `aggregationRule`), otherwise `Resolved=False/PolicyCeilingInvalid`. Without the admission policies (`policies.install=false`) ChartPolicy does nothing. See [examples/informer](examples/informer) and [docs/design/chart-policy.md](docs/design/chart-policy.md).
+Narrowing or deleting a policy takes effect at the next reconcile: the environment's applied RBAC objects of kinds no longer allowed are deleted (a `PolicyRevoked` Warning Event lists them), its grants are revoked and the chart is refused. A ceiling must carry the label `stackyard.dev/ceiling: "true"` and be plain (no wildcards, no `escalate`/`bind`/`impersonate`, no `nonResourceURLs`, no `aggregationRule`), otherwise `Resolved=False/PolicyCeilingInvalid`. Without the admission policies (`policies.install=false`) ChartPolicy grants cannot be written, and the Environment reports `Deployed=False/GrantsFailed`. See [examples/informer](examples/informer) and [docs/design/chart-policy.md](docs/design/chart-policy.md).
 
 ## Requirements
 

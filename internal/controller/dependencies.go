@@ -132,7 +132,8 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 }
 
 // pruneDependencies deprovisions what status records but the System (or the
-// environment's class choice) no longer asks for, then forgets it and deletes
+// environment's class choice) no longer asks for (unless a wanted dependency
+// shares its target), then forgets it and deletes
 // the binding Secret of a dependency that is gone altogether. A non-nil result
 // means the reconcile must stop.
 func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig *v1.Environment, want []v1.ProvisionedDependency) (*ctrl.Result, error) {
@@ -145,15 +146,21 @@ func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig
 			res, err := r.depFailure(env, rec.Name, deps.Errorf(v1.ReasonDependencyFailed, "no provider for class type %q to remove the old dependency", rec.Class.Type))
 			return &res, err
 		}
-		err := p.Deprovision(ctx, requestFor(env, rec))
-		switch {
-		case errors.Is(err, deps.ErrPending):
-			stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyProvisioning, fmt.Sprintf("removing dependency %q (class %s): %v", rec.Name, rec.ClassName, err))
-			failed(v1.ReasonDependencyProvisioning)
-			return &ctrl.Result{RequeueAfter: provisionPoll}, nil
-		case err != nil:
-			res, rerr := r.depFailure(env, rec.Name, err)
-			return &res, rerr
+		// Dependencies on the same target share what the provider made for the
+		// environment (one database and role per cluster): tearing it down while
+		// another wanted dependency uses it would destroy that one's data.
+		shared := slices.ContainsFunc(want, func(w v1.ProvisionedDependency) bool { return target(w.Class) == target(rec.Class) })
+		if !shared {
+			err := p.Deprovision(ctx, requestFor(env, rec))
+			switch {
+			case errors.Is(err, deps.ErrPending):
+				stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyProvisioning, fmt.Sprintf("removing dependency %q (class %s): %v", rec.Name, rec.ClassName, err))
+				failed(v1.ReasonDependencyProvisioning)
+				return &ctrl.Result{RequeueAfter: provisionPoll}, nil
+			case err != nil:
+				res, rerr := r.depFailure(env, rec.Name, err)
+				return &res, rerr
+			}
 		}
 		keep := slices.DeleteFunc(slices.Clone(env.Status.Dependencies), func(o v1.ProvisionedDependency) bool { return sameDependency(o, rec) })
 		if err := r.writeDependencies(ctx, env, orig, keep); err != nil {

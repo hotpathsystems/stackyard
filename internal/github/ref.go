@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -211,14 +212,20 @@ func (c *RefClient) fetch(ctx context.Context, key, apiPath, accept string, comm
 	case resp.StatusCode == http.StatusNotFound:
 		return result{}, ErrNotFound
 	default:
+		var detail string
 		if commits && resp.StatusCode == http.StatusUnprocessableEntity {
 			// The commits endpoint answers an unknown ref with 422 "No commit found for SHA: <ref>".
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+			b, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+			if rerr != nil {
+				slog.Warn("reading a GitHub 422 response body failed", "path", apiPath, "err", rerr)
+			}
 			if strings.Contains(string(b), "No commit found") {
 				return result{}, ErrNotFound
 			}
+			detail = errorMessage(b)
 		}
 		se := statusError(resp, c.now())
+		se.Message = detail
 		if !se.RateLimited && resp.StatusCode == http.StatusForbidden {
 			// Secondary limits answer 403 with the reason in the body only.
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -242,6 +249,20 @@ func (c *RefClient) fetch(ctx context.Context, key, apiPath, accept string, comm
 		c.store(key, cacheEntry{etag: etag, res: res, fetched: c.now()})
 	}
 	return res, nil
+}
+
+// errorMessage is the "message" of a GitHub error body, trimmed; "" if the
+// body is anything else (it is never echoed whole: only GitHub's own sentence).
+func errorMessage(body []byte) string {
+	var e struct{ Message string }
+	if json.Unmarshal(body, &e) != nil {
+		return ""
+	}
+	m := strings.TrimSpace(e.Message)
+	if len(m) > 200 {
+		m = m[:200] + "..."
+	}
+	return m
 }
 
 func (c *RefClient) store(key string, e cacheEntry) {

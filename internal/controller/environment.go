@@ -170,7 +170,9 @@ func (r *EnvironmentReconciler) SetupWithManager(ctx context.Context, mgr ctrl.M
 	deleting := predicate.NewPredicateFuncs(func(o client.Object) bool { return !o.GetDeletionTimestamp().IsZero() })
 	envMetrics.reader.Store(&r.Client)
 	// Annotations (extend, pinned) do not bump generation.
-	toEnv := handler.EnqueueRequestsFromMapFunc(r.envsForGuardrail)
+	toEnv := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
+		return r.envsInNamespace(ctx, o, "GuardrailWatchList")
+	})
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&v1.Environment{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, deleting))).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.envsForDeployment)).
@@ -214,10 +216,6 @@ func guardrailEdited[T client.Object](same func(a, b T) bool) predicate.Funcs {
 
 func (r *EnvironmentReconciler) envsForDeployment(ctx context.Context, o client.Object) []reconcile.Request {
 	return r.envsInNamespace(ctx, o, "DeploymentWatchList")
-}
-
-func (r *EnvironmentReconciler) envsForGuardrail(ctx context.Context, o client.Object) []reconcile.Request {
-	return r.envsInNamespace(ctx, o, "GuardrailWatchList")
 }
 
 // envsInNamespace maps an object in a workload namespace to its Environment.
@@ -333,6 +331,9 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if perr := r.Status().Patch(ctx, &env, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
 			if apierrors.IsConflict(perr) { // lost an optimistic-lock race: routine under load
 				r.log().Debug("status patch conflict, requeueing", "environment", env.Name)
+				if err != nil {
+					return res, err // a real deploy error is never dropped for a routine race
+				}
 				return ctrl.Result{RequeueAfter: conflictRetry + rand.N(conflictRetry)}, nil
 			}
 			failed("StatusPatch")
@@ -410,8 +411,8 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 			if revoked, err = r.revokeKinds(ctx, env, ns, policy); err != nil {
 				return ctrl.Result{}, err
 			}
-			if err := r.ensureGrants(ctx, env, ns, policy); err != nil {
-				return ctrl.Result{}, err
+			if res, err := r.ensureGrants(ctx, env, ns, policy); res != (ctrl.Result{}) || err != nil {
+				return res, err
 			}
 			granted = true
 		}
@@ -491,8 +492,8 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	}
 	env.Status.Namespace = ns
 	if !granted {
-		if err := r.ensureGrants(ctx, env, ns, policy); err != nil {
-			return ctrl.Result{}, err
+		if res, err := r.ensureGrants(ctx, env, ns, policy); res != (ctrl.Result{}) || err != nil {
+			return res, err
 		}
 	}
 	if len(bindings) > 0 {
@@ -745,7 +746,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 	for _, c := range rev.Spec.Components {
 		files, err := r.fetch(ctx, c)
 		if err != nil {
-			res, err := r.fetchFailure(env, c.Name, err)
+			res, err := r.fetchFailure(env, c.Name, err, moving(env, c.Name))
 			return nil, &res, err
 		}
 		objs, err := render.Render(ctx, files, render.Input{
@@ -760,7 +761,8 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 			}
 			stop(env, CondDeployed, metav1.ConditionFalse, v1.ReasonRenderRejected, fmt.Sprintf("component %q: %v", c.Name, err))
 			failed("RenderRejected")
-			return nil, &ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("component %q: %w", c.Name, err))
+			res, err := chartFault(moving(env, c.Name), fmt.Errorf("component %q: %w", c.Name, err))
+			return nil, &res, err
 		}
 		for _, o := range objs {
 			gvk := o.GroupVersionKind()
@@ -769,7 +771,8 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 				msg := fmt.Sprintf("component %q: %s %q is rendered more than once", c.Name, gvk.Kind, o.GetName())
 				stop(env, CondDeployed, metav1.ConditionFalse, v1.ReasonRenderRejected, msg)
 				failed("RenderRejected")
-				return nil, &ctrl.Result{}, reconcile.TerminalError(errors.New(msg))
+				res, err := chartFault(moving(env, c.Name), errors.New(msg))
+				return nil, &res, err
 			}
 			seen[ref] = true
 		}
@@ -785,9 +788,9 @@ func (r *EnvironmentReconciler) fetch(ctx context.Context, c v1.RevisionComponen
 }
 
 // fetchFailure turns a fetch error into a condition, a metric and the result
-// to return: terminal for faults a retry cannot fix, delayed for rate limits,
+// to return: terminal for faults a retry cannot fix (unless the commit came from a moving source, see chartFault), delayed for rate limits,
 // retried with backoff for everything else.
-func (r *EnvironmentReconciler) fetchFailure(env *v1.Environment, component string, err error) (ctrl.Result, error) {
+func (r *EnvironmentReconciler) fetchFailure(env *v1.Environment, component string, err error, moving bool) (ctrl.Result, error) {
 	var se *github.StatusError
 	isStatus := errors.As(err, &se)
 	msg := fmt.Sprintf("component %q: %v", component, err)
@@ -810,7 +813,23 @@ func (r *EnvironmentReconciler) fetchFailure(env *v1.Environment, component stri
 	}
 	stop(env, CondDeployed, metav1.ConditionFalse, reason, msg)
 	failed(reason)
-	return ctrl.Result{}, reconcile.TerminalError(errors.New(msg))
+	return chartFault(moving, errors.New(msg))
+}
+
+// moving reports whether the component's commit came from a moving source (a
+// ref, a pull request or the System's default ref) rather than a commit pin.
+func moving(env *v1.Environment, component string) bool {
+	return env.Spec.Components[component].Commit == ""
+}
+
+// chartFault is the result for a fault in the chart at its commit. On a pinned
+// commit nothing can change it, so it is terminal; on a moving source a fix
+// pushed to the branch is picked up by the next resolve, so it is polled.
+func chartFault(moving bool, err error) (ctrl.Result, error) {
+	if moving {
+		return ctrl.Result{RequeueAfter: refRetry}, nil
+	}
+	return ctrl.Result{}, reconcile.TerminalError(err)
 }
 
 // inventoryDeployments reads, uncached, every Deployment in the applied
@@ -1009,16 +1028,23 @@ func (r *EnvironmentReconciler) release(ctx context.Context, env *v1.Environment
 }
 
 // ensureGrants converges the apply identity's grants on the policy, recording
-// a failure as Deployed=False.
-func (r *EnvironmentReconciler) ensureGrants(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) error {
-	err := r.Applier.EnsureGrants(ctx, env, ns, policy.grants())
-	if err != nil {
-		r.log().Error("converge ChartPolicy grants", "environment", env.Name, "namespace", ns, "err", err)
-		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, "granting the ChartPolicy's access failed (details in the manager log)")
-		failed("GrantsFailed")
-		return fmt.Errorf("ensure grants: %w", err)
+// a failure as Deployed=False. A grant binding that belongs to someone else is
+// a conflict a person has to resolve: polled, not retried hot.
+func (r *EnvironmentReconciler) ensureGrants(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (ctrl.Result, error) {
+	err := r.Applier.EnsureGrants(ctx, env, ns, apply.GrantsFor(policy.Kinds, policy.Ceiling))
+	switch {
+	case err == nil:
+		return ctrl.Result{}, nil
+	case errors.Is(err, apply.ErrClusterObjectConflict):
+		r.log().Error("grant binding belongs to someone else", "environment", env.Name, "namespace", ns, "err", err)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonClusterObjectConflict, err.Error())
+		failed("ClusterObjectConflict")
+		return ctrl.Result{RequeueAfter: pruneRetry}, nil
 	}
-	return nil
+	r.log().Error("converge ChartPolicy grants", "environment", env.Name, "namespace", ns, "err", err)
+	stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, "granting the ChartPolicy's access failed (details in the manager log)")
+	failed("GrantsFailed")
+	return ctrl.Result{}, fmt.Errorf("ensure grants: %w", err)
 }
 
 // forbiddenMessage says which object the API server refused, when it is known.

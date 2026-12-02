@@ -39,9 +39,25 @@ check() { # check <description> <command...>
   shift
   if "$@" >/dev/null 2>&1; then echo "ok   $d"; else echo "FAIL $d"; fail=1; fi
 }
-has() { grep -q -- "$1"; }      # has <pattern> <<< text
-lacks() { ! grep -q -- "$1"; }
-nocmd() { ! "$@"; }
+has() { grep -q -- "$1"; } # has <pattern> <<< text
+# lacks fails on empty input: a render that produced nothing must not pass as "does not contain X".
+lacks() {
+  local in
+  in=$(cat)
+  [ -n "$in" ] && ! grep -q -- "$1" <<<"$in"
+}
+# refused <description> <expected error text> <helm args...>: helm must fail AND say why,
+# so a helm crash, a missing binary or a typo cannot pass as "refused".
+refused() {
+  local d=$1 want=$2 out rc=0
+  shift 2
+  out=$(tpl "$@" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] && grep -qF -- "$want" <<<"$out"; then echo "ok   $d"; else
+    echo "FAIL $d (exit $rc, wanted the error: $want)"
+    head -5 <<<"$out"
+    fail=1
+  fi
+}
 
 helm lint "$CHART" --strict --kube-version "$KV" >/dev/null
 echo "ok   helm lint --strict"
@@ -97,14 +113,14 @@ check "maxEnvironments flag" has '--max-environments=7' <<<"$out"
 check "leaderElection=false drops the flag" lacks '--leader-elect' <<<"$out"
 check "empty goMemLimit drops GOMEMLIMIT" lacks GOMEMLIMIT <<<"$out"
 
-check "replicas=2 without leader election is refused" nocmd tpl --set replicas=2 --set leaderElection.enabled=false
+refused "replicas=2 without leader election is refused" 'replicas > 1 requires leaderElection.enabled' --set replicas=2 --set leaderElection.enabled=false
 check "replicas=2 with leader election renders" tpl --set replicas=2
-check "malformed digest rejected by schema" nocmd tpl --set image.digest=sha256:xyz
-check "unknown value rejected by schema" nocmd tpl --set nonsense=1
+refused "malformed digest rejected by schema" 'image.digest: Does not match pattern' --set image.digest=sha256:xyz
+refused "unknown value rejected by schema" 'Additional property nonsense is not allowed' --set nonsense=1
 
-check "extraArgs cannot enable insecure github" nocmd tpl --set 'extraArgs={--allow-insecure-github}'
+refused "extraArgs cannot enable insecure github" 'use github.allowInsecure, not extraArgs' --set 'extraArgs={--allow-insecure-github}'
 for bad in https://ghcr.io ghcr.io/path 10.0.0.1 '[::1]' 'a b'; do
-  check "registry '$bad' rejected by schema" nocmd tpl --set "registry.allowedRegistries={$bad}"
+  refused "registry '$bad' rejected by schema" 'registry.allowedRegistries.0: Does not match pattern' --set "registry.allowedRegistries={$bad}"
 done
 check "registry host:port accepted" tpl --set 'registry.allowedRegistries={registry.local:5000}'
 
@@ -117,7 +133,8 @@ check "default: lease Role in release namespace" has 'name: stackyard-manager-le
 check "default: no cluster-wide lease rule" test "$(awk '/^kind: ClusterRole$/{c=1} /^kind: /&&!/ClusterRole$/{c=0} c&&/leases/' <<<"$out" | wc -l)" = 0
 check "default: runAsGroup set" has 'runAsGroup: 65532' <<<"$out"
 check "default: metrics reader ClusterRole" has 'name: stackyard-metrics-reader' <<<"$out"
-check "metrics.readerClusterRole=false drops it" lacks stackyard-metrics-reader <<<"$(tpl --set metrics.readerClusterRole=false)"
+out=$(tpl --set metrics.readerClusterRole=false)
+check "metrics.readerClusterRole=false drops it" lacks stackyard-metrics-reader <<<"$out"
 n=$(notes --set github.allowInsecure=true)
 check "allowInsecure warns" has 'WARNING: github.allowInsecure' <<<"$n"
 n=$(notes --set 'registry.allowedRegistries={example.com}')

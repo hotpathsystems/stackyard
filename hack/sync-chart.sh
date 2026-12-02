@@ -61,9 +61,12 @@ sed -e 's#namespace: stackyard-system#namespace: {{ .Release.Namespace }}#' -e '
 
 {
   echo '{{- if .Values.policies.install }}'
-  sed "s#endsWith(':stackyard-manager')#endsWith(':{{ .Values.serviceAccount.name }}')#" config/policy/manager-scope-vap.yaml
-  echo "---"
-  sed "s#endsWith(':stackyard-manager')#endsWith(':{{ .Values.serviceAccount.name }}')#" config/policy/rbac-vap.yaml
+  sep=
+  for f in manager-scope-vap rbac-vap; do
+    [ -z "$sep" ] || echo '---'
+    sep=1
+    sed "s#endsWith(':stackyard-manager')#endsWith(':{{ .Values.serviceAccount.name }}')#" "config/policy/$f.yaml"
+  done
   echo '{{- end }}'
 } >"$T/policy/manager-vaps.yaml"
 grep -q 'Values.serviceAccount.name' "$T/policy/manager-vaps.yaml" || { echo "sync-chart: identity not templated" >&2; exit 1; }

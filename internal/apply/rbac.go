@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -51,10 +52,10 @@ type Grants struct {
 	Cluster bool
 }
 
-// GrantsFor derives Grants from the kinds a policy allows (v1.ChartKind names).
-func GrantsFor(kinds []string, ceiling string) Grants {
+// GrantsFor derives Grants from the kinds a policy allows.
+func GrantsFor(kinds []v1.ChartKind, ceiling string) Grants {
 	has := func(k ...v1.ChartKind) bool {
-		return slices.ContainsFunc(k, func(c v1.ChartKind) bool { return slices.Contains(kinds, string(c)) })
+		return slices.ContainsFunc(k, func(c v1.ChartKind) bool { return slices.Contains(kinds, c) })
 	}
 	return Grants{
 		Ceiling:         ceiling,
@@ -64,26 +65,79 @@ func GrantsFor(kinds []string, ceiling string) Grants {
 	}
 }
 
-// wanted lists, in EnsureGrants order, which of the five bindings g needs.
-func (g Grants) wanted() [5]bool {
-	return [5]bool{g.ServiceAccounts, g.Roles, g.Roles && g.Ceiling != "", g.Cluster, g.Cluster && g.Ceiling != ""}
+// binding is one binding that gives the apply identity a ClusterRole.
+type binding struct {
+	name    string
+	role    string // the ClusterRole it binds; "" when the grants do not want this binding
+	cluster bool   // a ClusterRoleBinding; otherwise a RoleBinding in the environment namespace
+}
+
+// bindings lists every binding the manager may make for ns, each with the role
+// g wants it bound to. Callers pair them by name, never by position.
+func (g Grants) bindings(ns string) []binding {
+	role := func(on bool, name string) string {
+		if on {
+			return name
+		}
+		return ""
+	}
+	return []binding{
+		{nsSABinding, role(g.ServiceAccounts, SAClusterRole), false},
+		{nsRBACBinding, role(g.Roles, RBACClusterRole), false},
+		{nsCeilingBinding, role(g.Roles && g.Ceiling != "", g.Ceiling), false},
+		{ns + "-rbac-writer", role(g.Cluster, RBACWriterClusterRole), true},
+		{ns + "-ceiling", role(g.Cluster && g.Ceiling != "", g.Ceiling), true},
+	}
+}
+
+// blank is an empty object of b's kind, for reading and deleting.
+func (b binding) blank(ns string) client.Object {
+	if b.cluster {
+		return &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: b.name}}
+	}
+	return &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: b.name, Namespace: ns}}
+}
+
+// object is the binding to apply: the namespace's apply ServiceAccount bound to b.role.
+func (b binding) object(env *v1.Environment, ns string) client.Object {
+	labels := map[string]string{LabelEnvUID: string(env.UID), "app.kubernetes.io/managed-by": "stackyard"}
+	ref := rbacv1.RoleRef{APIGroup: rbacGroup, Kind: "ClusterRole", Name: b.role}
+	subjects := []rbacv1.Subject{{Kind: "ServiceAccount", Name: ApplyServiceAccount, Namespace: ns}}
+	if b.cluster {
+		return &rbacv1.ClusterRoleBinding{
+			TypeMeta:   metav1.TypeMeta{APIVersion: rbacGroup + "/v1", Kind: "ClusterRoleBinding"},
+			ObjectMeta: metav1.ObjectMeta{Name: b.name, Labels: labels}, RoleRef: ref, Subjects: subjects,
+		}
+	}
+	return &rbacv1.RoleBinding{
+		TypeMeta:   metav1.TypeMeta{APIVersion: rbacGroup + "/v1", Kind: "RoleBinding"},
+		ObjectMeta: metav1.ObjectMeta{Name: b.name, Namespace: ns, Labels: labels}, RoleRef: ref, Subjects: subjects,
+	}
+}
+
+// chartKinds is every kind a ChartPolicy governs: its API group and whether it is cluster-scoped.
+var chartKinds = map[v1.ChartKind]struct {
+	group   string
+	cluster bool
+}{
+	v1.ChartKindServiceAccount:     {"", false},
+	v1.ChartKindRole:               {rbacGroup, false},
+	v1.ChartKindRoleBinding:        {rbacGroup, false},
+	v1.ChartKindClusterRole:        {rbacGroup, true},
+	v1.ChartKindClusterRoleBinding: {rbacGroup, true},
 }
 
 // IsClusterScoped reports whether the object is one of the cluster-scoped
 // kinds a ChartPolicy can allow.
 func IsClusterScoped(group, kind string) bool {
-	return group == rbacGroup && (kind == "ClusterRole" || kind == "ClusterRoleBinding")
+	k, ok := chartKinds[v1.ChartKind(kind)]
+	return ok && k.cluster && k.group == group
 }
 
-// RBACKind returns the v1.ChartKind name of ref if it is a kind a ChartPolicy governs.
-func RBACKind(ref v1.InventoryRef) (string, bool) {
-	switch {
-	case ref.Group == "" && ref.Kind == "ServiceAccount":
-		return ref.Kind, true
-	case ref.Group == rbacGroup && slices.Contains([]string{"Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}, ref.Kind):
-		return ref.Kind, true
-	}
-	return "", false
+// RBACKind returns the kind of ref if it is one a ChartPolicy governs.
+func RBACKind(ref v1.InventoryRef) (v1.ChartKind, bool) {
+	k, ok := chartKinds[v1.ChartKind(ref.Kind)]
+	return v1.ChartKind(ref.Kind), ok && k.group == ref.Group
 }
 
 // ObjectError is an apply failure for one rendered object.
@@ -94,8 +148,6 @@ type ObjectError struct {
 
 func (e *ObjectError) Error() string { return fmt.Sprintf("apply %s %q: %v", e.Kind, e.Name, e.Err) }
 func (e *ObjectError) Unwrap() error { return e.Err }
-
-func clusterBindingName(ns, suffix string) string { return ns + "-" + suffix }
 
 // reader is the uncached reader; cluster-wide RBAC must never be cached.
 func (a *Applier) reader() (client.Reader, error) {
@@ -110,6 +162,8 @@ func (a *Applier) reader() (client.Reader, error) {
 // immutable) and deletes the others, so narrowing or removing a policy leaves
 // nothing behind. They are written by the manager, whose bind rights are
 // confined to the stackyard roles and ceilings by config/policy/rbac-vap.yaml.
+// A binding with one of these names that does not carry the environment's
+// label belongs to someone else and is never deleted or overwritten.
 func (a *Applier) EnsureGrants(ctx context.Context, env *v1.Environment, ns string, g Grants) (err error) {
 	rd, err := a.reader()
 	if err != nil {
@@ -127,69 +181,86 @@ func (a *Applier) EnsureGrants(ctx context.Context, env *v1.Environment, ns stri
 		}
 		a.grants[env.UID] = cachedGrants{key: client.ObjectKeyFromObject(env), g: g}
 	}()
-	subject := []rbacv1.Subject{{Kind: "ServiceAccount", Name: ApplyServiceAccount, Namespace: ns}}
-	labels := map[string]string{LabelEnvUID: string(env.UID), "app.kubernetes.io/managed-by": "stackyard"}
-	type binding struct {
-		obj  client.Object
-		role string
-	}
-	rb := func(name, role string) binding {
-		return binding{&rbacv1.RoleBinding{
-			TypeMeta:   metav1.TypeMeta{APIVersion: rbacGroup + "/v1", Kind: "RoleBinding"},
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacGroup, Kind: "ClusterRole", Name: role},
-			Subjects:   subject,
-		}, role}
-	}
-	crb := func(suffix, role string) binding {
-		return binding{&rbacv1.ClusterRoleBinding{
-			TypeMeta:   metav1.TypeMeta{APIVersion: rbacGroup + "/v1", Kind: "ClusterRoleBinding"},
-			ObjectMeta: metav1.ObjectMeta{Name: clusterBindingName(ns, suffix), Labels: labels},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacGroup, Kind: "ClusterRole", Name: role},
-			Subjects:   subject,
-		}, role}
-	}
-	bs := []binding{
-		rb(nsSABinding, SAClusterRole), rb(nsRBACBinding, RBACClusterRole), rb(nsCeilingBinding, g.Ceiling),
-		crb("rbac-writer", RBACWriterClusterRole), crb("ceiling", g.Ceiling),
-	}
 	// Only what the last converge made can need deleting or has a changed
 	// roleRef; after a restart (nothing remembered) everything is checked once.
 	a.mu.Lock()
 	prev, known := a.grants[env.UID]
 	a.mu.Unlock()
+	prevRole := map[string]string{}
+	if known {
+		for _, b := range prev.g.bindings(ns) {
+			prevRole[b.name] = b.role
+		}
+	}
 	var errs []error
-	for i, want := range g.wanted() {
-		b := bs[i]
-		if known && prev.g.Ceiling == g.Ceiling && prev.g.wanted()[i] == want {
-			if want {
-				errs = append(errs, a.apply(ctx, a.Client, b.obj)) // converge drift cheaply
+	for _, b := range g.bindings(ns) {
+		want := b.object(env, ns)
+		fail := func(err error) { errs = append(errs, fmt.Errorf("%T %q: %w", want, b.name, err)) }
+		if role, ok := prevRole[b.name]; ok && role == b.role {
+			if b.role != "" {
+				if aerr := a.apply(ctx, a.Client, want); aerr != nil { // converge drift cheaply
+					fail(aerr)
+				}
 			}
 			continue
 		}
 		// Read before writing or deleting: a Get needs no rights the delete
 		// would (the manager has no delete on ClusterRoleBindings without the ChartPolicy role).
-		cur, _ := b.obj.DeepCopyObject().(client.Object)
-		gerr := rd.Get(ctx, client.ObjectKeyFromObject(b.obj), cur)
+		cur := b.blank(ns)
+		gerr := rd.Get(ctx, client.ObjectKeyFromObject(cur), cur)
 		switch {
 		case apierrors.IsNotFound(gerr):
 			cur = nil
 		case gerr != nil:
-			errs = append(errs, fmt.Errorf("%T %q: %w", b.obj, b.obj.GetName(), gerr))
+			fail(gerr)
+			continue
+		case cur.GetLabels()[LabelEnvUID] != string(env.UID):
+			fail(ErrClusterObjectConflict)
 			continue
 		}
-		if cur != nil && (!want || bindingRole(cur) != b.role) {
+		if cur != nil && (b.role == "" || bindingRole(cur) != b.role) {
 			if derr := a.Client.Delete(ctx, cur, client.Preconditions{UID: ptrUID(cur)}); client.IgnoreNotFound(derr) != nil {
-				errs = append(errs, fmt.Errorf("%T %q: %w", b.obj, b.obj.GetName(), derr))
+				fail(derr)
 				continue
 			}
 		}
-		if want {
-			if aerr := a.apply(ctx, a.Client, b.obj); aerr != nil {
-				errs = append(errs, fmt.Errorf("%T %q: %w", b.obj, b.obj.GetName(), aerr))
+		if b.role != "" {
+			if aerr := a.apply(ctx, a.Client, want); aerr != nil {
+				fail(aerr)
 			}
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// RevokeClusterGrants deletes the environment's cluster-scoped grant bindings
+// (those carrying its label). EnsureGrants does this too, but only while the
+// workload namespace exists; these outlive a namespace that is gone or terminating.
+func (a *Applier) RevokeClusterGrants(ctx context.Context, env *v1.Environment, ns string) error {
+	rd, err := a.reader()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, b := range (Grants{}).bindings(ns) {
+		if !b.cluster {
+			continue
+		}
+		cur := b.blank(ns)
+		switch gerr := rd.Get(ctx, client.ObjectKeyFromObject(cur), cur); {
+		case apierrors.IsNotFound(gerr):
+		case gerr != nil:
+			errs = append(errs, fmt.Errorf("%T %q: %w", cur, b.name, gerr))
+		case cur.GetLabels()[LabelEnvUID] != string(env.UID): // not ours
+		default:
+			if derr := a.Client.Delete(ctx, cur, client.Preconditions{UID: ptrUID(cur)}); client.IgnoreNotFound(derr) != nil {
+				errs = append(errs, fmt.Errorf("%T %q: %w", cur, b.name, derr))
+			}
+		}
+	}
+	a.mu.Lock()
+	delete(a.grants, env.UID) // unknown now: the next converge checks everything
+	a.mu.Unlock()
 	return errors.Join(errs...)
 }
 
@@ -231,11 +302,10 @@ func (a *Applier) checkClusterObject(ctx context.Context, env *v1.Environment, o
 }
 
 // RevokeKinds deletes the inventory's RBAC objects of kinds no longer allowed
-// (allowed: v1.ChartKind names) and returns what was deleted and the inventory
-// without them. Namespaced ones go through the environment's apply identity,
+// and returns what was deleted and the inventory without them. Namespaced ones go through the environment's apply identity,
 // so call it before its grants are narrowed; cluster-scoped ones are deleted
 // by the manager. Only objects carrying the environment's label and UID go.
-func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []string) (revoked, remaining []v1.InventoryRef, err error) {
+func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []v1.ChartKind) (revoked, remaining []v1.InventoryRef, err error) {
 	var errs []error
 	for _, r := range inv {
 		kind, isRBAC := RBACKind(r)
@@ -285,19 +355,15 @@ func (a *Applier) DeleteClusterObjects(ctx context.Context, env *v1.Environment,
 	var roles rbacv1.ClusterRoleList
 	var bindings rbacv1.ClusterRoleBindingList
 	errs = append(errs, rd.List(ctx, &roles, sel), rd.List(ctx, &bindings, sel))
-	var swept []client.Object
-	for i := range roles.Items {
-		swept = append(swept, &roles.Items[i])
-	}
-	for i := range bindings.Items {
-		swept = append(swept, &bindings.Items[i])
-	}
-	for _, o := range swept {
-		uid := o.GetUID()
-		if err := a.Client.Delete(ctx, o, client.Preconditions{UID: &uid}); !apierrors.IsNotFound(err) {
+	del := func(o runtime.Object) error {
+		co := o.(client.Object)
+		uid := co.GetUID()
+		if err := a.Client.Delete(ctx, co, client.Preconditions{UID: &uid}); !apierrors.IsNotFound(err) {
 			errs = append(errs, err)
 		}
+		return nil
 	}
+	errs = append(errs, meta.EachListItem(&roles, del), meta.EachListItem(&bindings, del))
 	a.mu.Lock()
 	delete(a.grants, env.UID) // the environment is going away
 	a.mu.Unlock()

@@ -91,6 +91,8 @@ func (a *Applier) Apply(ctx context.Context, env *v1.Environment, ns string, obj
 	if err != nil {
 		return prev, err
 	}
+	objs = slices.Clone(objs)
+	slices.SortStableFunc(objs, func(a, b *unstructured.Unstructured) int { return installRank(a.GetKind()) - installRank(b.GetKind()) })
 	inv := make([]v1.InventoryRef, 0, len(objs))
 	seen := map[v1.InventoryRef]bool{}
 	for _, o := range objs {
@@ -142,6 +144,23 @@ func (a *Applier) Apply(ctx context.Context, env *v1.Environment, ns string, obj
 		}
 	}
 	return inv, pruneErr
+}
+
+// installOrder is Helm's install order restricted to the kinds a chart may
+// render: a binding needs its role (RBAC escalation checks the referenced
+// role), and workloads need the config, ServiceAccounts and Secrets they use.
+var installOrder = []string{
+	"PodDisruptionBudget", "ServiceAccount", "Secret", "ConfigMap", "PersistentVolumeClaim",
+	"ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding",
+	"Service", "Deployment", "HorizontalPodAutoscaler", "StatefulSet", "Job", "CronJob",
+}
+
+// installRank orders kinds for Apply; unknown kinds go last (render refuses them anyway).
+func installRank(kind string) int {
+	if i := slices.Index(installOrder, kind); i >= 0 {
+		return i
+	}
+	return len(installOrder)
 }
 
 // prune deletes r from ns if it still exists and carries this environment's

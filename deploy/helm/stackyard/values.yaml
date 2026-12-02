@@ -26,9 +26,10 @@ serviceAccount:
 crds:
   install: true
 
-# The two ValidatingAdmissionPolicies that confine the manager (it may only
-# touch sy-* namespaces, and only sy-<12 hex>-password Secrets). Turning them
-# off removes a security boundary; see docs/security.md.
+# The four ValidatingAdmissionPolicies (manager-scope, manager-secrets,
+# manager-rbac, apply-scope) and the stackyard-manager-chartpolicy ClusterRole
+# that ChartPolicy needs. false removes that security boundary and ChartPolicy
+# grants; see docs/security.md.
 policies:
   install: true
 

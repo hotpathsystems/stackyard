@@ -37,7 +37,14 @@ type ChartPolicySpec struct {
 	// CeilingClusterRole is the most any environment of the selected Systems
 	// can grant: its apply identity holds exactly this role, so Kubernetes'
 	// RBAC escalation check refuses anything larger.
+	//
+	// The ClusterRole must carry the label stackyard.dev/ceiling=true and must
+	// not have an aggregationRule, a `*` in apiGroups, resources or verbs, the
+	// verbs escalate, bind or impersonate, or any nonResourceURLs. Otherwise the
+	// System is Resolved=False/PolicyCeilingInvalid and its grants are removed.
+	// +kubebuilder:validation:MinLength=19
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +kubebuilder:validation:XValidation:rule="self.startsWith('stackyard-ceiling-')",message="must start with stackyard-ceiling-"
 	// +optional
 	CeilingClusterRole string `json:"ceilingClusterRole,omitempty"`
