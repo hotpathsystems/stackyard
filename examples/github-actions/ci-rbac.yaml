@@ -1,0 +1,27 @@
+# The CI identity's only rights: manage Environments in the previews namespace.
+# Namespaces, workloads, databases and RBAC are created by the stackyard
+# manager, so a leaked CI credential cannot reach anything else.
+# Bind it to whatever identity your kubeconfig or OIDC login maps to.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stackyard-preview-ci
+  namespace: previews
+rules:
+  - apiGroups: [stackyard.dev]
+    resources: [environments]
+    verbs: [get, list, watch, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stackyard-preview-ci
+  namespace: previews
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stackyard-preview-ci
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: github-actions-previews   # replace with your CI identity

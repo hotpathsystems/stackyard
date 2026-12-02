@@ -1,0 +1,41 @@
+# Deletes the pull request's stackyard Environment when the PR is closed
+# (merged or not) or the "preview" label is removed. stackyard then tears down
+# the namespace, workloads and dependencies (databases, roles, bindings).
+# Copy to .github/workflows/ next to preview-create.yml.
+name: preview-delete
+
+on:
+  pull_request:
+    types: [closed, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.event.number }}
+
+env:
+  NAMESPACE: previews       # keep in sync with preview-create.yml
+  SYSTEM: shop
+
+jobs:
+  delete:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'closed' || github.event.label.name == 'preview')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure cluster access
+        env:
+          KUBECONFIG_DATA: ${{ secrets.STACKYARD_KUBECONFIG }}
+        run: |
+          install -m 600 /dev/null "$RUNNER_TEMP/kubeconfig"
+          printf '%s' "$KUBECONFIG_DATA" > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      # --wait=false: teardown (dependency deprovisioning, namespace deletion)
+      # runs in the cluster; the job does not need to sit through it.
+      - name: Delete Environment
+        env:
+          PR: ${{ github.event.number }}
+        run: kubectl delete -n "$NAMESPACE" "environment/${SYSTEM}-pr-${PR}" --ignore-not-found --wait=false
