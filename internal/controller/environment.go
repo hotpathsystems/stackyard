@@ -616,6 +616,9 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 			r.now().Sub(c.LastTransitionTime.Time) > cmp.Or(r.ResolutionTimeout, DefaultResolutionTimeout) {
 			reason, res.RequeueAfter = ReasonResolutionTimedOut, refRetry
 		}
+	case errors.Is(err, resolve.ErrUnknownOverride):
+		// Fixed by editing the Environment or System, both of which are watched.
+		reason, msg, res.RequeueAfter = ReasonUnknownOverride, err.Error(), resolveRetry
 	case errors.As(err, &ce):
 		reason, msg, res.RequeueAfter = ce.Reason, err.Error(), resolveRetry
 	default:

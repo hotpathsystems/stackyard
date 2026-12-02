@@ -13,5 +13,5 @@ spec:
   systemName: shop
   ttl: 72h                           # deletes forgotten previews
   components:
-    api:
-      commit: "${SHA}"               # this repo's component runs the PR head
+    checkout-api:                    # the System component this repo builds
+      commit: "${SHA}"               # runs the PR head; the others run their defaultRef

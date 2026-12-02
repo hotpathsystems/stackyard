@@ -283,3 +283,23 @@ func TestRevisionName(t *testing.T) {
 		t.Errorf("len %d", len(got))
 	}
 }
+
+// An override or binding the System doesn't define would otherwise be dropped
+// silently: the Environment would run the default instead of the pin.
+func TestResolveRejectsUnknownOverrides(t *testing.T) {
+	ok := map[string]v1.ComponentOverride{"web": {Commit: c1, ImageDigest: d1}, "api": {Commit: c2, ImageDigest: d2}}
+	typo := env(map[string]v1.ComponentOverride{"web": ok["web"], "api": ok["api"], "checkout-api": {Commit: c3}})
+	dep := env(ok)
+	dep.Spec.Dependencies = map[string]v1.DependencyBinding{"redis": {ClassName: "x"}}
+	for name, e := range map[string]*v1.Environment{"component": typo, "dependency": dep} {
+		t.Run(name, func(t *testing.T) {
+			spec, err := Resolve(t.Context(), e, system(), nil, Deps{})
+			if !errors.Is(err, ErrUnknownOverride) {
+				t.Fatalf("err = %v, want ErrUnknownOverride", err)
+			}
+			if spec.Hash != "" {
+				t.Error("failed resolution must return no spec")
+			}
+		})
+	}
+}

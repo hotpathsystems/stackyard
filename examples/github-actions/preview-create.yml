@@ -18,9 +18,11 @@ env:
 jobs:
   create:
     # Open, labelled, same-repo PRs only (stackyard refuses forks anyway).
+    # Adding some other label must not cancel and restart a running create.
     if: >-
       github.event.pull_request.state == 'open' &&
       contains(github.event.pull_request.labels.*.name, 'preview') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # Job-level, so skipped events never take the slot: a newer push or the

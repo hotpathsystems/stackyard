@@ -533,6 +533,9 @@ func TestStatusReasons(t *testing.T) {
 		}, CondDependenciesReady, metav1.ConditionFalse, "DependencyFailed", requeue},
 		{"unpinned without github client", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Components = nil },
 			CondResolved, metav1.ConditionFalse, "ResolveFailed", retry},
+		{"override names no component", commitGood, func(_ *v1.System, e *v1.Environment) {
+			e.Spec.Components["nope"] = v1.ComponentOverride{Commit: commitGood}
+		}, CondResolved, metav1.ConditionFalse, "UnknownOverride", requeue},
 		{"missing system", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.SystemName = "nope" },
 			CondResolved, metav1.ConditionFalse, "SystemNotFound", requeue},
 		{"chart commit not found", "4444444444444444444444444444444444444444", nil,
