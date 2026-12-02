@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -30,6 +31,14 @@ var AllowedKinds = map[string]bool{
 	"policy/v1/PodDisruptionBudget":          true,
 	"autoscaling/v2/HorizontalPodAutoscaler": true,
 }
+
+// PreviewIngressKind is allowed only when the cluster turns preview Ingress on
+// (Input.Preview.Host), and then only within validateIngress's fence.
+const PreviewIngressKind = "networking.k8s.io/v1/Ingress"
+
+// previewPathRE is the path charset a preview Ingress may route: no regex,
+// quoting or config syntax for the ingress controller to interpret.
+var previewPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~/%-]*$`)
 
 // rbacKinds are the kinds a ChartPolicy can allow, by "apiVersion/Kind".
 var rbacKinds = map[string]v1.ChartKind{
@@ -99,6 +108,14 @@ const (
 	RuleRoleRef               Rule = "role-ref"
 	RuleReservedName          Rule = "reserved-name"
 	RuleSubject               Rule = "subject"
+	RuleIngressInvalid        Rule = "ingress-invalid"
+	RuleIngressClass          Rule = "ingress-class"
+	RuleIngressDefaultBackend Rule = "ingress-default-backend"
+	RuleIngressHost           Rule = "ingress-host"
+	RuleIngressTLSHost        Rule = "ingress-tls-host"
+	RuleIngressBackend        Rule = "ingress-backend"
+	RuleIngressPath           Rule = "ingress-path"
+	RuleIngressAnnotation     Rule = "ingress-annotation"
 )
 
 // Violation is one guardrail an object broke. Rule is a stable identifier,
@@ -140,11 +157,15 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 		add(RuleHelmHook, "helm hooks are not allowed")
 	}
 	rbac, isRBAC := rbacKinds[key]
+	isIngress := key == PreviewIngressKind
 	switch {
+	case isIngress && in.Preview.Host == "":
+		add(RuleKindNotAllowed, "Ingress is not allowed: preview Ingress is not enabled on this cluster")
+		return v
 	case isRBAC && !slices.Contains(in.AllowRBAC, rbac):
 		add(RuleKindNotAllowed, "%s not allowed for System %s; ask your platform admin to add it to a ChartPolicy", rbac, in.System)
 		return v
-	case !isRBAC && !AllowedKinds[key]:
+	case !isRBAC && !isIngress && !AllowedKinds[key]:
 		add(RuleKindNotAllowed, "kind is not allowed (not on the allowlist, or cluster-scoped)")
 		return v
 	}
@@ -187,6 +208,9 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 			}
 		}
 	}
+	if isIngress {
+		v = append(v, validateIngress(o, key, in.Preview)...)
+	}
 	if path, ok := podSpecPath[key]; ok {
 		m, found, err := unstructured.NestedMap(o.Object, path...)
 		var ps corev1.PodSpec
@@ -197,6 +221,63 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 			add(RulePodSpec, "invalid pod spec: %v", err)
 		} else {
 			v = append(v, validatePodSpec(key, o.GetName(), &ps)...)
+		}
+	}
+	return v
+}
+
+// validateIngress fences a preview Ingress to the environment's one host and
+// the cluster's class: no catch-all, no other host, and no controller-specific
+// annotation or path syntax beyond the allowlist.
+func validateIngress(o *unstructured.Unstructured, kind string, p PreviewInput) []Violation {
+	var v []Violation
+	add := func(rule Rule, format string, a ...any) {
+		v = append(v, Violation{Rule: rule, Kind: kind, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})
+	}
+	for k := range o.GetAnnotations() {
+		if !slices.Contains(p.Annotations, k) {
+			add(RuleIngressAnnotation, "annotation %q is not allowed on a preview Ingress (allowed: %q)", k, p.Annotations)
+		}
+	}
+	var ing networkingv1.Ingress
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(o.Object, &ing); err != nil {
+		add(RuleIngressInvalid, "invalid Ingress: %v", err)
+		return v
+	}
+	s := ing.Spec
+	if s.IngressClassName == nil || *s.IngressClassName != p.Class {
+		add(RuleIngressClass, "spec.ingressClassName must be %q", p.Class)
+	}
+	if s.DefaultBackend != nil {
+		add(RuleIngressDefaultBackend, "spec.defaultBackend is not allowed (it catches every host)")
+	}
+	if len(s.Rules) == 0 {
+		add(RuleIngressHost, "needs a rule for host %q", p.Host)
+	}
+	for _, r := range s.Rules {
+		if r.Host != p.Host {
+			add(RuleIngressHost, "host %q is not this environment's preview host %q", r.Host, p.Host)
+		}
+		if r.HTTP == nil {
+			continue
+		}
+		for _, path := range r.HTTP.Paths {
+			if path.Backend.Service == nil || path.Backend.Resource != nil {
+				add(RuleIngressBackend, "path %q must route to a Service", path.Path)
+			}
+			if path.PathType == nil || (*path.PathType != networkingv1.PathTypePrefix && *path.PathType != networkingv1.PathTypeExact) {
+				add(RuleIngressPath, "path %q needs pathType Prefix or Exact", path.Path)
+			}
+			if !previewPathRE.MatchString(path.Path) {
+				add(RuleIngressPath, "path %q must match %s", path.Path, previewPathRE)
+			}
+		}
+	}
+	for _, t := range s.TLS {
+		for _, h := range t.Hosts {
+			if h != p.Host {
+				add(RuleIngressTLSHost, "tls host %q is not this environment's preview host %q", h, p.Host)
+			}
 		}
 	}
 	return v

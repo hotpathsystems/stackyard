@@ -41,6 +41,15 @@ type Input struct {
 	// kinds the System's ChartPolicies allow (none: the v0.1 allowlist only).
 	System    string
 	AllowRBAC []v1.ChartKind
+	// Preview allows one Ingress host per environment; zero means no Ingress.
+	Preview PreviewInput
+}
+
+// PreviewInput is the cluster's preview Ingress fence for one environment.
+type PreviewInput struct {
+	Host        string   // the only host the environment may claim; "" turns Ingress off
+	Class       string   // required spec.ingressClassName
+	Annotations []string // the exact annotation keys an Ingress may carry
 }
 
 // maxShownViolations bounds Error() so a condition message stays far below
@@ -90,6 +99,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 		"namespace":   in.Namespace,
 		"image":       in.Image,
 		"bindings":    bindings,
+		"host":        in.Preview.Host, // "" when preview Ingress is off: guard ingress.yaml on it
 		// Charts name cluster-scoped objects {{ .Values.stackyard.clusterPrefix | default "" }}<name>.
 		"clusterPrefix": in.Namespace + "-",
 	}}
