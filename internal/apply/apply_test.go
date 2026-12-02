@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,6 +55,10 @@ func run(m *testing.M) int {
 		return 1
 	}
 	if err := rbacv1.AddToScheme(scheme); err != nil {
+		fmt.Fprintln(os.Stderr, "scheme:", err)
+		return 1
+	}
+	if err := networkingv1.AddToScheme(scheme); err != nil {
 		fmt.Fprintln(os.Stderr, "scheme:", err)
 		return 1
 	}
