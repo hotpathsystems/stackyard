@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -373,6 +374,42 @@ func TestE2E(t *testing.T) {
 			if comp.ChartSource.Commit != want {
 				t.Errorf("%s commit = %s, want %s (never the ref)", comp.Name, comp.ChartSource.Commit, want)
 			}
+		}
+	})
+
+	// Real GitHub answers an unknown ref with 422; that must be RefNotFound
+	// (retried every refRetry), not an error retried with backoff.
+	t.Run("UnknownRefIsRefNotFound", func(t *testing.T) {
+		env := &v1.Environment{}
+		load(t, "shop/environment.yaml", env)
+		env.Name, env.Namespace = "shop-badref", teamNS
+		for name, o := range env.Spec.Components {
+			env.Spec.Components[name] = v1.ComponentOverride{Ref: "does-not-exist-xyz", ImageDigest: o.ImageDigest}
+		}
+		if err := c.Create(ctx, env); err != nil {
+			t.Fatal(err)
+		}
+		waitEnv(t, "shop-badref", 2*time.Minute, "Resolved=False/RefNotFound", func(e *v1.Environment) bool {
+			rc := cond(e, "Resolved")
+			return rc != nil && rc.Status == metav1.ConditionFalse && rc.Reason == "RefNotFound"
+		})
+		time.Sleep(60 * time.Second) // backoff retries would pile up here
+		b, err := cs.CoreV1().Services("stackyard-system").ProxyGet("http", "fakegithub", "80", "/_hits", nil).DoRaw(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hits map[string]int
+		if err := json.Unmarshal(b, &hits); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for path, h := range hits {
+			if strings.HasSuffix(path, "/commits/does-not-exist-xyz") {
+				n += h
+			}
+		}
+		if n == 0 || n > 2 {
+			t.Errorf("fakegithub saw %d commit calls for the unknown ref in ~60s (%v), want 1..2", n, hits)
 		}
 	})
 

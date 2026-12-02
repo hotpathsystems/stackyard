@@ -806,14 +806,17 @@ func TestPolicyFailsClosed(t *testing.T) {
 	if !granted() {
 		t.Fatal("the cluster grants must exist before the policy turns bad")
 	}
-	for name, tc := range map[string]struct {
+	// Ordered: "invalid ceiling" leaves policy a pointing at the bad ceiling, so
+	// the "grants again" step after "conflict" only holds if conflict runs first.
+	for _, tc := range []struct {
+		name  string
 		setup func() (reason, contains string)
 	}{
-		"conflict": {setup: func() (string, string) {
+		{name: "conflict", setup: func() (string, string) {
 			policyForShop(t, "b", env.Namespace, "stackyard-ceiling-other", allKinds()...)
 			return "PolicyConflict", "stackyard-ceiling-other"
 		}},
-		"invalid ceiling": {setup: func() (string, string) {
+		{name: "invalid ceiling", setup: func() (string, string) {
 			ceilingRole(t, "stackyard-ceiling-wild-"+env.Namespace, map[string]string{v1.LabelCeiling: "true"},
 				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"*"}, Verbs: []string{"get"}})
 			p := policyOf("c-"+env.Namespace, []string{env.Namespace}, []string{"shop"}, "stackyard-ceiling-wild-"+env.Namespace, "Role")
@@ -829,6 +832,7 @@ func TestPolicyFailsClosed(t *testing.T) {
 			return "PolicyCeilingInvalid", "wildcard"
 		}},
 	} {
+		name := tc.name
 		t.Run(name, func(t *testing.T) {
 			reason, contains := tc.setup()
 			cur := reconcileUntil(t, r, env, name, func(e *v1.Environment) bool {

@@ -110,7 +110,7 @@ func (c *RefClient) CommitSHA(ctx context.Context, repo, ref string) (string, er
 	for i, s := range segs {
 		segs[i] = url.PathEscape(s)
 	}
-	res, err := c.get(ctx, "/repos/"+repo+"/commits/"+strings.Join(segs, "/"), "application/vnd.github.sha", func(body []byte) (result, error) {
+	res, err := c.get(ctx, "/repos/"+repo+"/commits/"+strings.Join(segs, "/"), "application/vnd.github.sha", true, func(body []byte) (result, error) {
 		sha := strings.TrimSpace(string(body))
 		if !commitRE.MatchString(sha) {
 			return result{}, errors.New("response is not a commit SHA")
@@ -128,7 +128,7 @@ func (c *RefClient) PullRequestHead(ctx context.Context, repo string, n int32) (
 	if !ValidRepo(repo) || n < 1 {
 		return PRHead{}, fmt.Errorf("%w: repo %q or pull request %d", ErrInvalidRef, repo, n)
 	}
-	res, err := c.get(ctx, "/repos/"+repo+"/pulls/"+strconv.Itoa(int(n)), "application/vnd.github+json", func(body []byte) (result, error) {
+	res, err := c.get(ctx, "/repos/"+repo+"/pulls/"+strconv.Itoa(int(n)), "application/vnd.github+json", false, func(body []byte) (result, error) {
 		var pr struct {
 			Head struct {
 				SHA  string `json:"sha"`
@@ -159,7 +159,7 @@ func (c *RefClient) PullRequestHead(ctx context.Context, repo string, n int32) (
 // get returns the parsed response for apiPath. Concurrent calls for the same
 // request share one round trip, which outlives a cancelled caller (the HTTP
 // client's Timeout bounds it); each caller still returns on its own ctx.
-func (c *RefClient) get(ctx context.Context, apiPath, accept string, parse func([]byte) (result, error)) (result, error) {
+func (c *RefClient) get(ctx context.Context, apiPath, accept string, commits bool, parse func([]byte) (result, error)) (result, error) {
 	if c.HTTP == nil || c.HTTP.Timeout <= 0 {
 		return result{}, errors.New("github: RefClient.HTTP must be set with a Timeout")
 	}
@@ -171,7 +171,7 @@ func (c *RefClient) get(ctx context.Context, apiPath, accept string, parse func(
 		return e.res, nil
 	}
 	ch := c.group.DoChan(key, func() (any, error) {
-		return c.fetch(context.WithoutCancel(ctx), key, apiPath, accept, parse)
+		return c.fetch(context.WithoutCancel(ctx), key, apiPath, accept, commits, parse)
 	})
 	select {
 	case r := <-ch:
@@ -184,7 +184,7 @@ func (c *RefClient) get(ctx context.Context, apiPath, accept string, parse func(
 	}
 }
 
-func (c *RefClient) fetch(ctx context.Context, key, apiPath, accept string, parse func([]byte) (result, error)) (result, error) {
+func (c *RefClient) fetch(ctx context.Context, key, apiPath, accept string, commits bool, parse func([]byte) (result, error)) (result, error) {
 	c.mu.Lock()
 	cached, have := c.cache[key]
 	c.mu.Unlock()
@@ -211,6 +211,13 @@ func (c *RefClient) fetch(ctx context.Context, key, apiPath, accept string, pars
 	case resp.StatusCode == http.StatusNotFound:
 		return result{}, ErrNotFound
 	default:
+		if commits && resp.StatusCode == http.StatusUnprocessableEntity {
+			// The commits endpoint answers an unknown ref with 422 "No commit found for SHA: <ref>".
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+			if strings.Contains(string(b), "No commit found") {
+				return result{}, ErrNotFound
+			}
+		}
 		se := statusError(resp, c.now())
 		if !se.RateLimited && resp.StatusCode == http.StatusForbidden {
 			// Secondary limits answer 403 with the reason in the body only.

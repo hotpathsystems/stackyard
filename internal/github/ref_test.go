@@ -169,3 +169,40 @@ func TestPullRequestHead(t *testing.T) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
 }
+
+// Real GitHub answers an unknown ref on the commits endpoint with 422, not 404.
+func TestCommitSHAUnknownRef422(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"message":"No commit found for SHA: nope","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit"}`))
+	}))
+	defer srv.Close()
+	c := &RefClient{BaseURL: srv.URL, HTTP: testHTTP}
+	if _, err := c.CommitSHA(t.Context(), "acme/web", "nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("commits 422: err = %v, want ErrNotFound", err)
+	}
+	var se *StatusError
+	if _, err := c.PullRequestHead(t.Context(), "acme/web", 1); !errors.As(err, &se) || se.Code != 422 || errors.Is(err, ErrNotFound) {
+		t.Errorf("pulls 422: err = %v, want a 422 StatusError", err)
+	}
+}
+
+func TestCommitSHAOther422AndRefNamedCommits(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/web/commits/x/commits/y" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"message":"Validation Failed"}`))
+	}))
+	defer srv.Close()
+	c := &RefClient{BaseURL: srv.URL, HTTP: testHTTP}
+	var se *StatusError
+	if _, err := c.CommitSHA(t.Context(), "acme/web", "v1"); errors.Is(err, ErrNotFound) || !errors.As(err, &se) || se.Code != 422 {
+		t.Errorf("other 422: err = %v, want a 422 StatusError", err)
+	}
+	if _, err := c.CommitSHA(t.Context(), "acme/web", "x/commits/y"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("404 for ref x/commits/y: err = %v, want ErrNotFound", err)
+	}
+}

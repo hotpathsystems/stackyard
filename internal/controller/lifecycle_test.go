@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
@@ -804,4 +805,22 @@ func errCount(reason string) float64 {
 	var d dto.Metric
 	_ = reconcileErrors.WithLabelValues(reason).Write(&d)
 	return d.Counter.GetValue()
+}
+
+// A lost optimistic-lock race on the final status patch is routine under load:
+// requeue quietly, no error, no metric.
+func TestStatusPatchConflictRequeuesQuietly(t *testing.T) {
+	l := newLC(t, ttlEnv(72*time.Hour))
+	l.patchErr = apierrors.NewConflict(schema.GroupResource{Group: "stackyard.dev", Resource: "environments"}, "alice", errors.New("the object has been modified"))
+	before := errCount("StatusPatch")
+	res, err := l.r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "team", Name: "alice"}})
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Error("no requeue set")
+	}
+	if got := errCount("StatusPatch") - before; got != 0 {
+		t.Errorf("StatusPatch moved by %v, want 0", got)
+	}
 }

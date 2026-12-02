@@ -18,6 +18,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+)
+
+// hits counts requests per URL path, served by GET /_hits (test-only).
+var (
+	hitsMu sync.Mutex
+	hits   = map[string]int{}
 )
 
 func main() {
@@ -39,6 +47,16 @@ func main() {
 	// Every ref of every repo resolves to fakeSHA(owner, repo, ref); the ETag
 	// is that SHA, so conditional requests get a 304.
 	http.HandleFunc("GET /repos/{owner}/{repo}/commits/{ref...}", func(w http.ResponseWriter, r *http.Request) {
+		hitsMu.Lock()
+		hits[r.URL.Path]++
+		hitsMu.Unlock()
+		// Like real GitHub, an unknown ref (here: any starting with "does-not-exist") is a 422.
+		if ref := r.PathValue("ref"); strings.HasPrefix(ref, "does-not-exist") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "No commit found for SHA: " + ref})
+			return
+		}
 		sha := fakeSHA(r.PathValue("owner"), r.PathValue("repo"), r.PathValue("ref"))
 		w.Header().Set("ETag", `"`+sha+`"`)
 		if r.Header.Get("If-None-Match") == `"`+sha+`"` {
@@ -47,6 +65,11 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte(sha))
+	})
+	http.HandleFunc("GET /_hits", func(w http.ResponseWriter, r *http.Request) {
+		hitsMu.Lock()
+		defer hitsMu.Unlock()
+		_ = json.NewEncoder(w).Encode(hits)
 	})
 	// Pull request n of a repo has its head in the same repo, except n == 9999 (a fork).
 	http.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}", func(w http.ResponseWriter, r *http.Request) {

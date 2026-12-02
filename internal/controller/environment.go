@@ -269,6 +269,9 @@ func (r *EnvironmentReconciler) envsForClass(ctx context.Context, o client.Objec
 	return reqs
 }
 
+// conflictRetry is the base delay (plus equal jitter) after a lost status-patch race.
+const conflictRetry = 100 * time.Millisecond
+
 func (r *EnvironmentReconciler) log() *slog.Logger {
 	if r.Log != nil {
 		return r.Log
@@ -328,6 +331,10 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	env.Status.ObservedGeneration = env.Generation
 	if !equality.Semantic.DeepEqual(orig.Status, env.Status) {
 		if perr := r.Status().Patch(ctx, &env, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
+			if apierrors.IsConflict(perr) { // lost an optimistic-lock race: routine under load
+				r.log().Debug("status patch conflict, requeueing", "environment", env.Name)
+				return ctrl.Result{RequeueAfter: conflictRetry + rand.N(conflictRetry)}, nil
+			}
 			failed("StatusPatch")
 			if err != nil {
 				r.log().Error("reconcile failed and status patch failed", "environment", env.Name, "err", err)
