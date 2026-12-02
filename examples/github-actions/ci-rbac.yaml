@@ -1,0 +1,25 @@
+# The CI identity may only manage Environments in the previews namespace; the
+# stackyard manager does the rest, so a leaked CI credential reaches nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stackyard-preview-ci
+  namespace: previews
+rules:
+  - apiGroups: [stackyard.dev]
+    resources: [environments]
+    verbs: [get, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stackyard-preview-ci
+  namespace: previews
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stackyard-preview-ci
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: github-actions-previews   # replace with your CI identity

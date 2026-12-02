@@ -32,6 +32,7 @@ const (
 	ReasonApplied               = "Applied"
 	ReasonRegistryNotAllowed    = "RegistryNotAllowed"
 	ReasonInvalidRef            = "InvalidRef"
+	ReasonUnknownOverride       = "UnknownOverride"
 	ReasonRefNotFound           = "RefNotFound"
 	ReasonImageNotFound         = "ImageNotFound"
 	ReasonResolutionTimedOut    = "ResolutionTimedOut"

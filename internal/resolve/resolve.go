@@ -35,6 +35,22 @@ var commitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // ErrFork means a pull request's head lives in another repository.
 var ErrFork = errors.New("pull request head is in a fork")
 
+// ErrUnknownOverride means an Environment pins a component or binds a
+// dependency its System doesn't define (usually a typo).
+var ErrUnknownOverride = errors.New("not defined by the System")
+
+// unknown returns the keys of m not named in defined, sorted.
+func unknown[V any](m map[string]V, defined []string) []string {
+	var out []string
+	for k := range m {
+		if !slices.Contains(defined, k) {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // ClassError is a dependency whose DependencyClass cannot be used; Reason is
 // one of the v1alpha1 ClassNotAllowed, ClassNotFound, ClassTypeMismatch.
 type ClassError struct {
@@ -98,6 +114,19 @@ func renderTag(t *template.Template, commit string) (string, error) {
 // client's typed error, ErrFork or a *ClassError) and there is no spec, so a
 // branch or tag can never reach a Revision.
 func Resolve(ctx context.Context, env *v1.Environment, sys *v1.System, classes map[string]v1.DependencyClass, deps Deps) (v1.EnvironmentRevisionSpec, error) {
+	var compNames, depNames []string
+	for _, c := range sys.Spec.Components {
+		compNames = append(compNames, c.Name)
+	}
+	for _, d := range sys.Spec.Dependencies {
+		depNames = append(depNames, d.Name)
+	}
+	if u := unknown(env.Spec.Components, compNames); u != nil {
+		return v1.EnvironmentRevisionSpec{}, fmt.Errorf("components %q: %w (it has %q)", u, ErrUnknownOverride, compNames)
+	}
+	if u := unknown(env.Spec.Dependencies, depNames); u != nil {
+		return v1.EnvironmentRevisionSpec{}, fmt.Errorf("dependencies %q: %w (it has %q)", u, ErrUnknownOverride, depNames)
+	}
 	spec := v1.EnvironmentRevisionSpec{EnvironmentName: env.Name, Trust: env.Spec.Trust}
 	for _, d := range sys.Spec.Dependencies {
 		rd, err := resolveDependency(d, env.Spec.Dependencies[d.Name], classes)

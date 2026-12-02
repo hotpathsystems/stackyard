@@ -335,6 +335,16 @@ func (u untrusted) Update(ctx context.Context, obj client.Object, opts ...client
 	return err
 }
 
+// Patch keeps the caller's copy Untrusted after the server's response (the
+// finalizer is added with a metadata patch).
+func (u untrusted) Patch(ctx context.Context, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+	err := u.Client.Patch(ctx, obj, p, opts...)
+	if e, ok := obj.(*v1.Environment); ok {
+		e.Spec.Trust = v1.TrustUntrusted
+	}
+	return err
+}
+
 func isTerminal(err error) bool { return errors.Is(err, reconcile.TerminalError(nil)) }
 
 func TestDeploy(t *testing.T) {
@@ -523,6 +533,9 @@ func TestStatusReasons(t *testing.T) {
 		}, CondDependenciesReady, metav1.ConditionFalse, "DependencyFailed", requeue},
 		{"unpinned without github client", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.Components = nil },
 			CondResolved, metav1.ConditionFalse, "ResolveFailed", retry},
+		{"override names no component", commitGood, func(_ *v1.System, e *v1.Environment) {
+			e.Spec.Components["nope"] = v1.ComponentOverride{Commit: commitGood}
+		}, CondResolved, metav1.ConditionFalse, "UnknownOverride", requeue},
 		{"missing system", commitGood, func(_ *v1.System, e *v1.Environment) { e.Spec.SystemName = "nope" },
 			CondResolved, metav1.ConditionFalse, "SystemNotFound", requeue},
 		{"chart commit not found", "4444444444444444444444444444444444444444", nil,

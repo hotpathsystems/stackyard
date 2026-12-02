@@ -1,0 +1,17 @@
+# The preview Environment for one pull request. Copy to
+# .github/preview/environment.yaml in the app repo and edit it like any
+# Environment (dependencies, more component pins). The workflows substitute
+# ${PR} and ${SHA} only; preview-create applies it, preview-delete deletes it.
+apiVersion: stackyard.dev/v1alpha1
+kind: Environment
+metadata:
+  name: shop-pr-${PR}
+  namespace: previews
+  annotations:
+    stackyard.dev/extend: "${SHA}"   # every push restarts the TTL clock
+spec:
+  systemName: shop
+  ttl: 72h                           # deletes forgotten previews
+  components:
+    checkout-api:                    # the System component this repo builds
+      commit: "${SHA}"               # runs the PR head; the others run their defaultRef

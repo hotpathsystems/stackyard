@@ -299,9 +299,10 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if !env.DeletionTimestamp.IsZero() {
 		return r.teardown(ctx, &env)
 	}
-	if controllerutil.AddFinalizer(&env, Finalizer) {
-		// A metadata change does not bump generation, so carry on instead of waiting for an event.
-		if err := r.Update(ctx, &env); err != nil {
+	if before := env.DeepCopy(); controllerutil.AddFinalizer(&env, Finalizer) {
+		// Patch only metadata: an Update re-serialises the spec (ttl "72h" →
+		// "72h0m0s") and bumps generation. Carry on instead of waiting for an event.
+		if err := r.Patch(ctx, &env, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			failed("Finalizer")
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
@@ -615,6 +616,9 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 			r.now().Sub(c.LastTransitionTime.Time) > cmp.Or(r.ResolutionTimeout, DefaultResolutionTimeout) {
 			reason, res.RequeueAfter = ReasonResolutionTimedOut, refRetry
 		}
+	case errors.Is(err, resolve.ErrUnknownOverride):
+		// Fixed by editing the Environment or System, both of which are watched.
+		reason, msg, res.RequeueAfter = ReasonUnknownOverride, err.Error(), resolveRetry
 	case errors.As(err, &ce):
 		reason, msg, res.RequeueAfter = ce.Reason, err.Error(), resolveRetry
 	default:
@@ -1019,8 +1023,9 @@ func (r *EnvironmentReconciler) teardown(ctx context.Context, env *v1.Environmen
 
 func (r *EnvironmentReconciler) release(ctx context.Context, env *v1.Environment) (ctrl.Result, error) {
 	r.Applier.Forget(client.ObjectKeyFromObject(env))
+	before := env.DeepCopy()
 	controllerutil.RemoveFinalizer(env, Finalizer)
-	if err := r.Update(ctx, env); client.IgnoreNotFound(err) != nil {
+	if err := r.Patch(ctx, env, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); client.IgnoreNotFound(err) != nil {
 		failed("Finalizer")
 		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
 	}
