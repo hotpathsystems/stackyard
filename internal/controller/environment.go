@@ -123,6 +123,50 @@ type EnvironmentReconciler struct {
 	DependencyTimeout time.Duration
 	// MaxEnvironments caps Environments across all namespaces; DefaultMaxEnvironments when zero.
 	MaxEnvironments int
+	// Preview turns on preview Ingresses; nil refuses them.
+	Preview *Preview
+}
+
+// Preview is the preview Ingress fence: each environment may claim only
+// <apply.PreviewLabel(namespace)>.<Domain> on Class, with Annotations (exact keys).
+type Preview struct {
+	Domain      string
+	Class       string
+	Annotations []string
+}
+
+// previewHost is the host an environment in ns may claim; "" when previews are off.
+func (r *EnvironmentReconciler) previewHost(ns string) string {
+	if r.Preview == nil || ns == "" {
+		return ""
+	}
+	return apply.PreviewLabel(ns) + "." + r.Preview.Domain
+}
+
+func (r *EnvironmentReconciler) previewInput(ns string) render.PreviewInput {
+	if r.Preview == nil {
+		return render.PreviewInput{}
+	}
+	return render.PreviewInput{Host: r.previewHost(ns), Class: r.Preview.Class, Annotations: r.Preview.Annotations}
+}
+
+// dropStaleIngresses deletes the applied Ingresses when the host they were
+// rendered for is no longer this environment's preview host (domain changed,
+// or previews switched off), and reports whether it did: the caller re-renders.
+func (r *EnvironmentReconciler) dropStaleIngresses(ctx context.Context, env *v1.Environment, ns string) (bool, error) {
+	if env.Status.Host == r.previewHost(ns) || !slices.ContainsFunc(env.Status.Inventory, apply.IsIngress) {
+		return false, nil
+	}
+	gone, rest, err := r.Applier.DropIngresses(ctx, env, ns, env.Status.Inventory)
+	if err != nil {
+		r.log().Error("delete Ingresses for a stale preview host", "environment", env.Name, "err", err)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonApplyFailed, "deleting Ingresses for a stale preview host failed (details in the manager log)")
+		failed("PreviewDrop")
+		return false, fmt.Errorf("drop stale Ingresses: %w", err)
+	}
+	env.Status.Inventory, env.Status.Host = rest, ""
+	r.event(env, corev1.EventTypeNormal, ReasonPreviewHostChanged, fmt.Sprintf("deleted %d Ingress(es) for the old preview host; re-rendering", len(gone)))
+	return true, nil
 }
 
 func (r *EnvironmentReconciler) now() time.Time {
@@ -412,6 +456,11 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 			if revoked, err = r.revokeKinds(ctx, env, ns, policy); err != nil {
 				return ctrl.Result{}, err
 			}
+			dropped, err := r.dropStaleIngresses(ctx, env, ns)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			revoked = revoked || dropped
 			if res, err := r.ensureGrants(ctx, env, ns, policy); res != (ctrl.Result{}) || err != nil {
 				return res, err
 			}
@@ -535,6 +584,10 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 			return ctrl.Result{}, fmt.Errorf("apply: %w", err)
 		}
 		env.Status.AppliedRevision = rev.Name
+		env.Status.Host = ""
+		if slices.ContainsFunc(inv, apply.IsIngress) {
+			env.Status.Host = r.previewHost(ns)
+		}
 		setCond(env, CondDeployed, metav1.ConditionTrue, ReasonApplied, "revision "+rev.Name+" applied")
 	}
 
@@ -756,6 +809,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 		objs, err := render.Render(ctx, files, render.Input{
 			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings,
 			System: env.Namespace + "/" + env.Spec.SystemName, AllowRBAC: policy.Kinds,
+			Preview: r.previewInput(ns),
 		})
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {

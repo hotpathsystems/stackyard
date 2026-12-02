@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -91,6 +92,57 @@ func loadToken(path string) (string, error) {
 	return token, nil
 }
 
+// parsePreview checks the --preview-* flags. An empty domain turns previews off.
+// Annotations are exact keys teams may set on their Ingress; keys that let an
+// Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
+func parsePreview(domain, class, annotations, controllerNS, podLabels string) (*controller.Preview, *apply.PreviewConfig, error) {
+	if domain == "" {
+		return nil, nil, nil
+	}
+	if errs := validation.IsDNS1123Subdomain(domain); len(errs) > 0 || !strings.Contains(domain, ".") {
+		return nil, nil, fmt.Errorf("preview-domain %q must be a lowercase DNS name with at least two labels and no leading or trailing dot", domain)
+	}
+	if class == "" || controllerNS == "" || podLabels == "" {
+		return nil, nil, errors.New("preview-domain needs preview-ingress-class, preview-controller-namespace and preview-controller-pod-labels")
+	}
+	pods, err := labels.ConvertSelectorToLabelsMap(podLabels)
+	if err != nil {
+		return nil, nil, fmt.Errorf("preview-controller-pod-labels: %w", err)
+	}
+	var keys []string
+	if annotations != "" {
+		for k := range strings.SplitSeq(annotations, ",") {
+			if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+				return nil, nil, fmt.Errorf("preview-ingress-annotations: %q: %s", k, strings.Join(errs, "; "))
+			}
+			if dangerousAnnotation(k) {
+				return nil, nil, fmt.Errorf("preview-ingress-annotations: %q lets a team's Ingress escape its host or inject proxy config", k)
+			}
+			keys = append(keys, k)
+		}
+	}
+	return &controller.Preview{Domain: domain, Class: class, Annotations: keys},
+		&apply.PreviewConfig{ControllerNamespace: controllerNS, ControllerPodLabels: pods}, nil
+}
+
+// dangerousAnnotation reports ingress-nginx and Traefik annotations that break
+// the per-environment host fence. ponytail: a denylist of known keys; the
+// allowlist in values is the real control, this only catches obvious mistakes.
+func dangerousAnnotation(key string) bool {
+	_, name, _ := strings.Cut(key, "/")
+	switch {
+	case strings.Contains(key, "snippet"), key == "kubernetes.io/ingress.class",
+		strings.HasPrefix(key, "traefik.") && strings.Contains(name, "router"),
+		strings.HasPrefix(name, "mirror"):
+		return true
+	}
+	switch name {
+	case "server-alias", "auth-url", "auth-tls-secret", "proxy-ssl-secret", "use-regex":
+		return true
+	}
+	return false
+}
+
 func run() error {
 	var (
 		metricsAddr   = flag.String("metrics-bind-address", ":8443", "address the (TLS, authenticated) metrics endpoint binds to")
@@ -110,8 +162,17 @@ func run() error {
 		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
 		maxEnvs       = flag.Int("max-environments", controller.DefaultMaxEnvironments, "maximum Environments across all namespaces; later ones report CapacityExceeded")
 		depTimeout    = flag.Duration("dependency-timeout", postgres.DefaultTimeout, "how long a dependency may take to provision before DependenciesReady reports DependencyFailed")
+		pvDomain      = flag.String("preview-domain", "", "wildcard DNS domain for preview Ingresses (<hash>.<domain>); empty turns previews off")
+		pvClass       = flag.String("preview-ingress-class", "", "ingressClassName preview Ingresses must use")
+		pvAnnotations = flag.String("preview-ingress-annotations", "", "comma-separated annotation keys preview Ingresses may set")
+		pvCtrlNS      = flag.String("preview-controller-namespace", "", "namespace of the ingress controller allowed to reach environment pods")
+		pvCtrlPods    = flag.String("preview-controller-pod-labels", "", "k=v,... labels selecting the ingress controller pods")
 	)
 	flag.Parse()
+	preview, previewNet, err := parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods)
+	if err != nil {
+		return err
+	}
 	if *maxConcurrent < 1 {
 		return fmt.Errorf("max-concurrent-reconciles (%d) must be >= 1", *maxConcurrent)
 	}
@@ -238,7 +299,8 @@ func run() error {
 		Images:            images,
 		Tag:               tag,
 		ResolutionTimeout: *resolveWait,
-		Applier:           &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: cfg, Scheme: scheme, Quota: quota},
+		Applier:           &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: cfg, Scheme: scheme, Quota: quota, Preview: previewNet},
+		Preview:           preview,
 		Providers: deps.Registry{
 			v1.DependencyTypePostgres: &postgres.Provider{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Timeout: *depTimeout},
 			v1.DependencyTypeExternal: &external.Provider{Reader: mgr.GetAPIReader()},

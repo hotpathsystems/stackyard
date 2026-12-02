@@ -37,10 +37,15 @@
       "properties": {
         "domain": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)?$"},
         "ingressClass": {"type": "string"},
-        "ingressAnnotations": {"type": "array", "items": {"type": "string", "pattern": "^[^,]+$"}}
+        "ingressAnnotations": {"type": "array", "items": {"type": "string", "pattern": "^[^,]+$"}},
+        "controllerNamespace": {"type": "string"},
+        "controllerPodLabels": {"type": "object", "additionalProperties": {"type": "string"}}
       },
       "if": {"properties": {"domain": {"minLength": 1}}, "required": ["domain"]},
-      "then": {"properties": {"ingressClass": {"minLength": 1}}, "required": ["ingressClass"]}
+      "then": {
+        "properties": {"ingressClass": {"minLength": 1}, "controllerNamespace": {"minLength": 1}, "controllerPodLabels": {"minProperties": 1}},
+        "required": ["ingressClass", "controllerNamespace", "controllerPodLabels"]
+      }
     },
     "github": {
       "type": "object",
