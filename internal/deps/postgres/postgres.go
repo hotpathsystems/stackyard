@@ -299,7 +299,7 @@ func (p *Provider) Provision(ctx context.Context, req deps.Request) (map[string]
 	}
 	name := Name(req.Env.UID)
 
-	pw, err := p.password(ctx, s.ClusterNamespace, name, req.Env)
+	pw, _, err := p.password(ctx, s.ClusterNamespace, name, req.Env)
 	if err != nil {
 		return nil, err
 	}
@@ -380,15 +380,16 @@ func (p *Provider) waiting(u *unstructured.Unstructured, what, msg string) error
 	return &deps.PendingError{Message: what + ": " + msg}
 }
 
-// password returns the role's password, generating the Secret on first use.
-func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Environment) (string, error) {
+// password returns the role's password, generating the Secret on first use
+// (created reports that it did).
+func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Environment) (pw string, created bool, err error) {
 	key := types.NamespacedName{Namespace: ns, Name: passwordSecretName(name)}
 	var s corev1.Secret
-	err := p.Reader.Get(ctx, key, &s)
+	err = p.Reader.Get(ctx, key, &s)
 	if apierrors.IsNotFound(err) {
 		b := make([]byte, 24)
 		if _, err := rand.Read(b); err != nil {
-			return "", deps.Errorf(v1.ReasonDependencyFailed, "generating password: %v", err)
+			return "", false, deps.Errorf(v1.ReasonDependencyFailed, "generating password: %v", err)
 		}
 		s = corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: ns, Labels: labels(env)},
@@ -396,17 +397,18 @@ func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Enviro
 			Data:       map[string][]byte{"username": []byte(name), "password": []byte(hex.EncodeToString(b))},
 		}
 		err = p.Client.Create(ctx, &s)
+		created = err == nil
 		if apierrors.IsAlreadyExists(err) { // another reconcile won the race: use its password
 			err = p.Reader.Get(ctx, key, &s)
 		}
 	}
 	if err != nil {
-		return "", deps.Errorf(v1.ReasonDependencyFailed, "password Secret %s: %v", key, err)
+		return "", false, deps.Errorf(v1.ReasonDependencyFailed, "password Secret %s: %v", key, err)
 	}
 	if s.Labels[labelEnvUID] != string(env.UID) || len(s.Data["password"]) == 0 {
-		return "", deps.Errorf(v1.ReasonDependencyFailed, "Secret %s exists but is not this environment's role password", key)
+		return "", false, deps.Errorf(v1.ReasonDependencyFailed, "Secret %s exists but is not this environment's role password", key)
 	}
-	return string(s.Data["password"]), nil
+	return string(s.Data["password"]), created, nil
 }
 
 func newObj(gvk schema.GroupVersionKind, ns, name string, env *v1.Environment, spec map[string]any) *unstructured.Unstructured {

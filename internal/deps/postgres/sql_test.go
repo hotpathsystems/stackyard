@@ -1,6 +1,10 @@
 package postgres
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -92,5 +96,70 @@ func TestMsRoundsUpAndRejectsNonPositive(t *testing.T) {
 	s.StatementTimeout = &metav1.Duration{}
 	if _, err := hardenStatements("d", "r", s); err == nil {
 		t.Error("a zero timeout must be refused, not rendered as 0 (off)")
+	}
+}
+
+// RFC 7677 section 3 (SCRAM-SHA-256): password "pencil", salt W22Z..., 4096
+// iterations. The verifier's StoredKey and ServerKey must validate the
+// ClientProof and ServerSignature of the RFC's exchange.
+func TestScramVerifierMatchesRFC7677(t *testing.T) {
+	const (
+		saltB64    = "W22ZaJ0SNY7soEsUEjb6gQ=="
+		clientBare = "n=user,r=rOprNGfwEbeRWgbNEkqO"
+		serverRes  = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=" + saltB64 + ",i=4096"
+		finalNoPrf = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
+		clientProf = "dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
+		serverSig  = "6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="
+	)
+	salt, _ := base64.StdEncoding.DecodeString(saltB64)
+	v, err := scramVerifier("pencil", salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var iter int
+	var vs, vstored, vserver string
+	if _, err := fmt.Sscanf(strings.NewReplacer("$", " ", ":", " ").Replace(v), "SCRAM-SHA-256 %d %s %s %s", &iter, &vs, &vstored, &vserver); err != nil {
+		t.Fatalf("verifier %q: %v", v, err)
+	}
+	if iter != 4096 || vs != saltB64 {
+		t.Fatalf("verifier %q: iterations %d salt %s", v, iter, vs)
+	}
+	stored, _ := base64.StdEncoding.DecodeString(vstored)
+	server, _ := base64.StdEncoding.DecodeString(vserver)
+	msg := clientBare + "," + serverRes + "," + finalNoPrf
+	mac := func(key []byte) []byte {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte(msg))
+		return h.Sum(nil)
+	}
+	// ClientKey = ClientProof XOR HMAC(StoredKey, AuthMessage); H(ClientKey) must be StoredKey.
+	proof, _ := base64.StdEncoding.DecodeString(clientProf)
+	sig := mac(stored)
+	key := make([]byte, len(proof))
+	for i := range proof {
+		key[i] = proof[i] ^ sig[i]
+	}
+	if h := sha256.Sum256(key); string(h[:]) != string(stored) {
+		t.Error("StoredKey does not validate the RFC 7677 ClientProof")
+	}
+	if got := base64.StdEncoding.EncodeToString(mac(server)); got != serverSig {
+		t.Errorf("ServerSignature = %s, want %s", got, serverSig)
+	}
+}
+
+// The admin's SQL runs in databases whose owner controls search_path and may
+// create objects in public: nothing may resolve through it.
+func TestAdminSQLIsSchemaQualified(t *testing.T) {
+	all := []string{reassignStatement("d", "r", "o"), qWho, qRoleInfo, qDBInfo, qAdmission, qPublicConnect, qDatabaseExists, qRoleExists, qTemplateOwner}
+	all = append(all, dropStatements("d")...)
+	for _, q := range all {
+		for _, bad := range []string{"format(", "pg_database", "pg_roles", "pg_tablespace", "pg_stat_activity", "pg_terminate_backend(", "pg_backend_pid(",
+			"current_setting(", "shobj_description(", "has_database_privilege(", "sum(", "array_agg("} {
+			for i := 0; i+len(bad) <= len(q); i++ {
+				if strings.HasPrefix(q[i:], bad) && (i == 0 || q[i-1] != '\'') && (i < 11 || q[i-11:i] != "pg_catalog.") {
+					t.Errorf("unqualified %q in:\n%s", bad, q)
+				}
+			}
+		}
 	}
 }

@@ -46,21 +46,37 @@ const (
 )
 
 const (
-	qWho = `SELECT current_user::text, r.rolsuper, r.rolcreaterole, r.rolcreatedb, current_setting('server_version_num')::int
-FROM pg_roles r WHERE r.rolname = current_user`
-	qRoleInfo = `SELECT coalesce(shobj_description(r.oid, 'pg_authid'), ''), r.rolconnlimit::bigint FROM pg_roles r WHERE r.rolname = $1`
-	qDBInfo   = `SELECT o.rolname::text, coalesce(shobj_description(d.oid, 'pg_database'), '')
-FROM pg_database d JOIN pg_roles o ON o.oid = d.datdba WHERE d.datname = $1`
-	// qAdmission reads max_connections, superuser_reserved_connections and the
-	// connection limits already handed out to other stackyard roles.
-	qAdmission = `SELECT current_setting('max_connections')::bigint, current_setting('superuser_reserved_connections')::bigint,
-coalesce((SELECT sum(r.rolconnlimit) FROM pg_roles r
-  WHERE r.rolname <> $1 AND r.rolconnlimit > 0 AND shobj_description(r.oid, 'pg_authid') LIKE 'stackyard:%'), 0)::bigint`
-	qPublicConnect = `SELECT has_database_privilege($1, 'postgres', 'CONNECT') OR has_database_privilege($1, 'template1', 'CONNECT')`
+	// Everything is schema-qualified: see adminSearchPath.
+	qWho = `SELECT current_user::text, r.rolsuper, r.rolcreaterole, r.rolcreatedb, pg_catalog.current_setting('server_version_num')::int
+FROM pg_catalog.pg_roles r WHERE r.rolname = current_user`
+	qRoleInfo = `SELECT coalesce(pg_catalog.shobj_description(r.oid, 'pg_authid'), ''), r.rolconnlimit::bigint FROM pg_catalog.pg_roles r WHERE r.rolname = $1`
+	qDBInfo   = `SELECT o.rolname::text, coalesce(pg_catalog.shobj_description(d.oid, 'pg_database'), '')
+FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles o ON o.oid = d.datdba WHERE d.datname = $1`
+	// qAdmission reads max_connections, superuser_reserved_connections,
+	// reserved_connections (PostgreSQL 16+, 0 below) and the connection limits
+	// already handed out to other stackyard roles.
+	qAdmission = `SELECT pg_catalog.current_setting('max_connections')::bigint, pg_catalog.current_setting('superuser_reserved_connections')::bigint,
+coalesce(pg_catalog.current_setting('reserved_connections', true), '0')::bigint,
+coalesce((SELECT pg_catalog.sum(r.rolconnlimit) FROM pg_catalog.pg_roles r
+  WHERE r.rolname <> $1 AND r.rolconnlimit > 0 AND pg_catalog.shobj_description(r.oid, 'pg_authid') LIKE 'stackyard:%'), 0)::bigint`
+	// qPublicConnect lists the other databases the role can still CONNECT to.
+	qPublicConnect = `SELECT coalesce(pg_catalog.array_agg(datname::text ORDER BY datname), '{}') FROM pg_catalog.pg_database
+WHERE pg_catalog.has_database_privilege($1, oid, 'CONNECT') AND datname <> $1`
+
+	// minDirectVersion: before PostgreSQL 15 PUBLIC may create in the public
+	// schema of every existing database, which a non-owner admin cannot revoke.
+	minDirectVersion = 150000
 )
 
-const publicConnectNotice = "PUBLIC can still CONNECT to the postgres and template1 databases on the instance (the environment's own database is closed to it); " +
-	"revoke that as the instance owner (REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC)"
+// publicConnectNotice names the databases PUBLIC still lets the role CONNECT to.
+func publicConnectNotice(dbs []string) string {
+	more := ""
+	if len(dbs) > 10 {
+		dbs, more = dbs[:10], " and more"
+	}
+	return "PUBLIC can still CONNECT to databases on the instance besides the environment's own (" + strings.Join(dbs, ", ") + more + "); " +
+		"revoke that as the instance owner (REVOKE CONNECT ON DATABASE <name> FROM PUBLIC)"
+}
 
 // admin is the parsed admin connection Secret.
 type admin struct {
@@ -108,7 +124,7 @@ func (a *admin) session(p *Provider) *session {
 		dsn: func(db string) string {
 			// CREATE DATABASE copies a template: give it more room than the other statements.
 			q := url.Values{"sslmode": {a.sslmode}, "connect_timeout": {"10"}, "application_name": {"stackyard"},
-				"statement_timeout": {"300s"}, "lock_timeout": {"10s"}}
+				"statement_timeout": {"300s"}, "lock_timeout": {"10s"}, "search_path": {adminSearchPath}}
 			return (&url.URL{Scheme: "postgres", User: url.UserPassword(a.user, a.password), Host: net.JoinHostPort(a.host, a.port), Path: "/" + db, RawQuery: q.Encode()}).String()
 		}}
 }
@@ -220,7 +236,7 @@ func (p *Provider) failSQL(what string, err error) error {
 }
 
 // Notice returns a warning to show next to a ready dependency: PUBLIC can
-// still connect to the instance's postgres database, which a non-superuser
+// still connect to other databases of the instance, which a non-superuser
 // admin cannot revoke. It does no I/O.
 func (p *Provider) Notice(req deps.Request) string {
 	n, _ := p.notices.Load(req.Env.UID)
@@ -240,28 +256,33 @@ func egressDirect(class v1.DependencyClass) []networkingv1.NetworkPolicyEgressRu
 // admit checks that a role with the class's connection limit fits next to the
 // stackyard roles already on the instance and the reserves.
 func admitDirect(ctx context.Context, c conn, s *v1.PostgresClassSpec, self string) error {
-	var maxConns, super, used int64
-	if err := c.QueryRow(ctx, qAdmission, self).Scan(&maxConns, &super, &used); err != nil {
+	var maxConns, super, reserved, used int64
+	if err := c.QueryRow(ctx, qAdmission, self).Scan(&maxConns, &super, &reserved, &used); err != nil {
 		return deps.Errorf(v1.ReasonDependencyFailed, "reading connection budget: %v", err)
 	}
-	return Admit(maxConns, super+classReserve(s), used, connLimit(s))
+	return Admit(maxConns, super+reserved+classReserve(s), used, connLimit(s))
 }
 
 func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[string][]byte, error) {
 	s := req.Class.Spec.Postgres
 	name, uid := Name(req.Env.UID), string(req.Env.UID)
 
-	pw, err := p.password(ctx, s.Connection.SecretNamespace, name, req.Env)
+	pw, fresh, err := p.password(ctx, s.Connection.SecretNamespace, name, req.Env)
 	if err != nil {
 		return nil, err
 	}
+	// A password Secret made now has to reach the role before this returns. If
+	// it does not, drop the Secret: the next reconcile would find it and never
+	// set the password (it is only written when the Secret is new).
+	set := false
+	defer func() {
+		if fresh && !set {
+			_ = p.deletePassword(context.WithoutCancel(ctx), s.Connection.SecretNamespace, name, req.Env)
+		}
+	}()
 	a, err := p.readAdmin(ctx, s.Connection)
 	if err != nil {
 		return nil, err
-	}
-	verifier, err := newVerifier(pw)
-	if err != nil {
-		return nil, deps.Errorf(v1.ReasonDependencyFailed, "hashing password: %v", err)
 	}
 	// One provisioner at a time per instance: admission and template copies
 	// must not interleave.
@@ -282,6 +303,9 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 	if !w.super && !(w.createRole && w.createDB) {
 		return nil, deps.Errorf(v1.ReasonDependencyFailed, "admin role %q needs SUPERUSER or both CREATEROLE and CREATEDB", w.user)
 	}
+	if w.version < minDirectVersion {
+		return nil, deps.Errorf(v1.ReasonDependencyFailed, "PostgreSQL %d is not supported in direct mode: before 15 PUBLIC can create in the public schema of every existing database and the admin role cannot revoke it (use PostgreSQL 15 or later)", w.version/10000)
+	}
 
 	ri, err := queryRole(ctx, c, name)
 	if err != nil {
@@ -297,18 +321,28 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 	if di.exists && di.owner != name {
 		return nil, deps.Errorf(v1.ReasonDependencyFailed, "database %s already exists on the instance and is owned by %q, not by this environment's role", name, di.owner)
 	}
-	if !ri.exists || ri.limit != connLimit(s) {
+	drift := ri.exists && ri.limit != connLimit(s)
+	if !ri.exists || drift {
 		if err := admitDirect(ctx, c, s, name); err != nil {
 			return nil, err
 		}
 	}
-	stmt := alterRoleStatement(name, verifier, connLimit(s)) // heals drift, rotation and a crash after CREATE
-	if !ri.exists {
-		stmt = createRoleStatement(name, uid, verifier, connLimit(s))
+	// The role is written only when it is new, its limit drifted or its
+	// password Secret is new (rotation, or a Secret lost): not on every reconcile.
+	if !ri.exists || drift || fresh {
+		verifier, err := newVerifier(pw)
+		if err != nil {
+			return nil, deps.Errorf(v1.ReasonDependencyFailed, "hashing password: %v", err)
+		}
+		stmt := alterRoleStatement(name, verifier, connLimit(s))
+		if !ri.exists {
+			stmt = createRoleStatement(name, uid, verifier, connLimit(s))
+		}
+		if _, err := c.Exec(ctx, stmt); err != nil {
+			return nil, p.failSQL("configuring role "+name, err)
+		}
 	}
-	if _, err := c.Exec(ctx, stmt); err != nil {
-		return nil, p.failSQL("configuring role "+name, err)
-	}
+	set = true
 	if !w.super {
 		if _, err := c.Exec(ctx, grantStatement(name, w.user, w.version)); err != nil {
 			return nil, p.failSQL("granting role "+name+" to the admin role", err)
@@ -342,12 +376,12 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 		}
 	}
 
-	// A non-superuser cannot revoke PUBLIC's access to postgres (REVOKE only
-	// warns): say so, but do not fail. Isolation between environments does not
+	// A non-superuser cannot revoke PUBLIC's access to databases it does not
+	// own (REVOKE only warns): say so, but do not fail. Isolation between environments does not
 	// depend on it.
-	var open bool
-	if err := c.QueryRow(ctx, qPublicConnect, name).Scan(&open); err == nil && open {
-		p.notices.Store(req.Env.UID, publicConnectNotice)
+	var open []string
+	if err := c.QueryRow(ctx, qPublicConnect, name).Scan(&open); err == nil && len(open) > 0 {
+		p.notices.Store(req.Env.UID, publicConnectNotice(open))
 	} else {
 		p.notices.Delete(req.Env.UID)
 	}
@@ -359,6 +393,7 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 func (p *Provider) deprovisionDirect(ctx context.Context, req deps.Request) error {
 	s := req.Class.Spec.Postgres
 	name, uid := Name(req.Env.UID), string(req.Env.UID)
+	defer p.notices.Delete(req.Env.UID)
 	a, err := p.readAdmin(ctx, s.Connection)
 	if err != nil {
 		return err // without the admin connection the role and database cannot be dropped
@@ -406,7 +441,6 @@ func (p *Provider) deprovisionDirect(ctx context.Context, req deps.Request) erro
 	}(); err != nil {
 		return err
 	}
-	p.notices.Delete(req.Env.UID)
 	return p.deletePassword(ctx, s.Connection.SecretNamespace, name, req.Env)
 }
 

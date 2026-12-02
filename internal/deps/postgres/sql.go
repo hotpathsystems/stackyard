@@ -23,6 +23,14 @@ import (
 // so databases hardened by an older stackyard are hardened again.
 const hardenVersion = "2"
 
+// adminSearchPath is the search_path startup parameter every admin connection
+// carries, in both modes. An environment's role owns its database, so it can
+// ALTER DATABASE ... SET search_path and plant objects in public; a startup
+// parameter outranks that setting, so nothing but pg_catalog (and the
+// session's own temp tables) resolves for the admin. The SQL is
+// schema-qualified as well.
+const adminSearchPath = "pg_catalog,pg_temp"
+
 // sslmode values a direct connection may use.
 const (
 	sslVerifyFull = "verify-full"
@@ -169,15 +177,15 @@ func reassignStatement(db, role, oldOwner string) string {
 DECLARE n text;
 BEGIN
   CREATE TEMP TABLE sy_keep_db ON COMMIT DROP AS
-    SELECT datname::text AS name FROM pg_database WHERE datdba = %[1]s::regrole AND datname <> %[3]s;
+    SELECT datname::text AS name FROM pg_catalog.pg_database WHERE datdba = %[1]s::pg_catalog.regrole AND datname <> %[3]s;
   CREATE TEMP TABLE sy_keep_ts ON COMMIT DROP AS
-    SELECT spcname::text AS name FROM pg_tablespace WHERE spcowner = %[1]s::regrole;
+    SELECT spcname::text AS name FROM pg_catalog.pg_tablespace WHERE spcowner = %[1]s::pg_catalog.regrole;
   REASSIGN OWNED BY %[2]s TO %[4]s;
-  FOR n IN SELECT name FROM sy_keep_db LOOP
-    EXECUTE format('ALTER DATABASE %%I OWNER TO %%I', n, %[5]s);
+  FOR n IN SELECT name FROM pg_temp.sy_keep_db LOOP
+    EXECUTE pg_catalog.format('ALTER DATABASE %%I OWNER TO %%I', n, %[5]s);
   END LOOP;
-  FOR n IN SELECT name FROM sy_keep_ts LOOP
-    EXECUTE format('ALTER TABLESPACE %%I OWNER TO %%I', n, %[5]s);
+  FOR n IN SELECT name FROM pg_temp.sy_keep_ts LOOP
+    EXECUTE pg_catalog.format('ALTER TABLESPACE %%I OWNER TO %%I', n, %[5]s);
   END LOOP;
 END
 $stackyard$`, literal(ident(oldOwner)), ident(oldOwner), literal(db), ident(role), literal(oldOwner))
@@ -200,7 +208,7 @@ func dropStatements(db string) []string {
 	return []string{
 		"ALTER DATABASE " + ident(db) + " WITH ALLOW_CONNECTIONS false",
 		"REVOKE CONNECT ON DATABASE " + ident(db) + " FROM PUBLIC",
-		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = " + literal(db) + " AND pid <> pg_backend_pid()",
+		"SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = " + literal(db) + " AND pid <> pg_catalog.pg_backend_pid()",
 		"DROP DATABASE IF EXISTS " + ident(db) + " WITH (FORCE)",
 	}
 }
@@ -215,8 +223,9 @@ func exists(ctx context.Context, c conn, query, name string) (bool, error) {
 }
 
 const (
-	qDatabaseExists = "SELECT 1 FROM pg_database WHERE datname = $1"
-	qRoleExists     = "SELECT 1 FROM pg_roles WHERE rolname = $1"
+	qDatabaseExists = "SELECT 1 FROM pg_catalog.pg_database WHERE datname = $1"
+	qRoleExists     = "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1"
+	qTemplateOwner  = "SELECT r.rolname, r.rolsuper FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid = d.datdba WHERE d.datname = $1"
 )
 
 func execAll(ctx context.Context, c conn, stmts ...string) error {
@@ -327,7 +336,7 @@ func (s *session) harden(ctx context.Context, db, role string, spec *v1.Postgres
 		super    bool
 	)
 	if spec.Template != "" {
-		err := c.QueryRow(ctx, "SELECT r.rolname, r.rolsuper FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = $1", spec.Template).Scan(&oldOwner, &super)
+		err := c.QueryRow(ctx, qTemplateOwner, spec.Template).Scan(&oldOwner, &super)
 		if err != nil {
 			return fmt.Errorf("owner of template %q: %w", spec.Template, err)
 		}

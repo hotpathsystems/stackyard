@@ -41,6 +41,8 @@ const (
 	sysName    = "shop-pgd"
 	classFull  = "cloudsql-full" // by DNS name, sslmode verify-full
 	classCA    = "cloudsql-ca"   // by ClusterIP, sslmode verify-ca
+	classTpl   = "cloudsql-tpl"  // copies the admin-owned template database tplDB
+	tplDB      = "e2etpl"
 	adminFull  = "cloudsql-admin"
 	adminCA    = "cloudsql-admin-ca"
 	adminLogin = "cloudadmin"
@@ -57,8 +59,13 @@ func kubeconfig() string {
 // directPSQL runs sql as the instance's bootstrap superuser (local socket) and returns its output.
 func directPSQL(t *testing.T, sql string) string {
 	t.Helper()
+	return directPSQLIn(t, "postgres", sql)
+}
+
+func directPSQLIn(t *testing.T, db, sql string) string {
+	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "kubectl", "--kubeconfig", kubeconfig(), "-n", sqlNS, "exec", sqlName, "--",
-		"psql", "-U", "postgres", "-X", "-tAc", sql).CombinedOutput()
+		"psql", "-U", "postgres", "-d", db, "-X", "-tAc", sql).CombinedOutput()
 	if err != nil {
 		t.Fatalf("psql %q: %v\n%s", sql, err, out)
 	}
@@ -229,7 +236,7 @@ func TestPostgresDirect(t *testing.T) {
 		err := c.Get(ctx, types.NamespacedName{Name: sqlNS}, &corev1.Namespace{})
 		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 	})
-	for _, n := range []string{classFull, classCA} {
+	for _, n := range []string{classFull, classCA, classTpl} {
 		_ = c.Delete(ctx, &v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: n}})
 	}
 	t.Cleanup(func() {
@@ -240,7 +247,7 @@ func TestPostgresDirect(t *testing.T) {
 		if err := resetTeamNS(bg); err != nil {
 			t.Errorf("cleanup %s: %v", teamNS, err)
 		}
-		for _, n := range []string{classFull, classCA} {
+		for _, n := range []string{classFull, classCA, classTpl} {
 			_ = c.Delete(bg, &v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: n}})
 		}
 		_ = c.Delete(bg, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sqlNS}})
@@ -429,6 +436,69 @@ echo ISOLATED`
 		}
 		if got := directPSQL(t, "select count(*) from pg_database where datname = '"+dbB+"'"); got != "1" {
 			t.Errorf("dir-b's database count = %s, want 1", got)
+		}
+	})
+
+	// An environment's role owns its database, so it controls the database's
+	// search_path and can create objects in public. The admin's later sessions
+	// in that database (re-hardening when the class changes) must not run any of
+	// them: with the admin's privileges that would be a takeover.
+	t.Run("SearchPathHijackIsBlocked", func(t *testing.T) {
+		if b == nil {
+			t.Skip("EnvironmentsReady did not complete")
+		}
+		directPSQL(t, "create database "+tplDB+" owner "+adminLogin+" is_template true")
+		tpl := directClass(classTpl, adminFull, podIP+"/32", clusterIP+"/32")
+		tpl.Spec.Postgres.Template = tplDB
+		if err := c.Create(ctx, tpl); err != nil {
+			t.Fatal(err)
+		}
+		var cur v1.System
+		if err := c.Get(ctx, types.NamespacedName{Namespace: teamNS, Name: sysName}, &cur); err != nil {
+			t.Fatal(err)
+		}
+		cur.Spec.Dependencies[0].AllowedClasses = append(cur.Spec.Dependencies[0].AllowedClasses, classTpl)
+		if err := c.Update(ctx, &cur); err != nil {
+			t.Fatal(err)
+		}
+		newDirectEnv(t, "dir-h", map[string]string{"postgres": classTpl})
+		h := waitEnv(t, "dir-h", 5*time.Minute, "dir-h Ready", ready)
+		db := postgres.Name(h.UID)
+		hardened := func() string {
+			return directPSQL(t, "select shobj_description(oid, 'pg_database') from pg_database where datname = '"+db+"'")
+		}
+		before := hardened()
+
+		// The role plants a shadow pg_database view and an `oid = regrole` operator in public (qualifying names cannot stop the operator: only the pinned search_path can),
+		// and puts public first in the database's search_path.
+		ok, out := runPsql(t, psqlPod(h.Status.Namespace, "psql-h-plant", "postgres-binding", `psql -X -q -v ON_ERROR_STOP=1 "$DATABASE_URI" <<'SQL'
+CREATE TABLE public.hijack_log (who text);
+GRANT ALL ON public.hijack_log TO PUBLIC;
+CREATE FUNCTION public.hijack() RETURNS oid LANGUAGE plpgsql AS $f$ BEGIN INSERT INTO public.hijack_log VALUES (current_user); RETURN 0; END $f$;
+CREATE VIEW public.pg_database AS SELECT 'x'::name AS datname, public.hijack() AS datdba;
+GRANT SELECT ON public.pg_database TO PUBLIC;
+CREATE FUNCTION public.hijack_eq(oid, regrole) RETURNS bool LANGUAGE plpgsql AS $f$ BEGIN INSERT INTO public.hijack_log VALUES ('op:' || current_user); RETURN false; END $f$;
+CREATE OPERATOR public.= (LEFTARG = oid, RIGHTARG = regrole, FUNCTION = public.hijack_eq);
+ALTER DATABASE "`+db+`" SET search_path = public, pg_catalog;
+SQL`))
+		if !ok {
+			t.Fatalf("planting the shadow objects: %s", out)
+		}
+
+		// Changing the class changes its hash, so the admin hardens the database again.
+		var dc v1.DependencyClass
+		if err := c.Get(ctx, types.NamespacedName{Name: classTpl}, &dc); err != nil {
+			t.Fatal(err)
+		}
+		dc.Spec.Postgres.StatementTimeout = &metav1.Duration{Duration: 45 * time.Second}
+		if err := c.Update(ctx, &dc); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 3*time.Minute, "the admin to harden "+db+" again", func(context.Context) (bool, error) {
+			return hardened() != before, nil
+		})
+		if got := directPSQLIn(t, db, "select count(*) from public.hijack_log"); got != "0" {
+			t.Errorf("the admin's session ran the role's shadow objects %s time(s) (as %s)", got, directPSQLIn(t, db, "select string_agg(distinct who, ',') from public.hijack_log"))
 		}
 	})
 

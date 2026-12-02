@@ -139,8 +139,12 @@ Admin Secret keys: `host`, `username`, `password`, `ca.crt` (required); `port` (
 - **Private IP with Cloud SQL's default per-instance CA:** `sslmode: verify-ca`. That certificate carries no name for the IP, so the chain is checked and the name is not.
 - **A DNS name with a shared or customer-managed CA:** leave `sslmode` unset (`verify-full`) and use the DNS name as `host`; set `tlsServerName` if the manager must check another name than `host`.
 - Pods connect with the same `host`, `port` and `ca.crt` (in the binding Secret) and the Secret's `sslmode`.
-- A non-superuser admin cannot close `postgres` and `template1` to PUBLIC; `DependenciesReady` then says so. Revoke it as the instance owner (`REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC`). Environments stay isolated from each other either way.
-- A `template` must be `IS_TEMPLATE true` or owned by the admin role. See [docs/security.md](docs/security.md) for the other limits.
+- PostgreSQL 15 or later: older servers are refused (`DependencyFailed`), because PUBLIC can create in the `public` schema of every existing database there and a non-owner admin cannot revoke it.
+- A non-superuser admin cannot close databases it does not own (`postgres`, `template1`, your own) to PUBLIC; `DependenciesReady` then names every database the environment's role can still `CONNECT` to. Revoke it as the instance owner (`REVOKE CONNECT ON DATABASE <name> FROM PUBLIC`). Environments stay isolated from each other either way.
+- `reserveConnections` must cover every connection that is not an environment role: your apps, the admin role and the provider's own (for example `cloudsqladmin`). `reserved_connections` (PostgreSQL 16+) is subtracted as well.
+- A `template` must be `IS_TEMPLATE true` or owned by the admin role, and its owner must be one the admin role is a member of (`REASSIGN OWNED` needs it) and not a superuser.
+- Keep `egress` CIDRs narrow: the database's address, never the pod or Service CIDR. Loopback and the IPv6 `::/80` block are rejected.
+- See [docs/security.md](docs/security.md) for the other limits.
 
 ## Install
 

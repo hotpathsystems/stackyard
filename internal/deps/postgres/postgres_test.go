@@ -63,7 +63,7 @@ func TestQuotingResistsInjection(t *testing.T) {
 
 func TestDropStatementsOrder(t *testing.T) {
 	got := dropStatements("sy_ab")
-	for i, prefix := range []string{"ALTER DATABASE", "REVOKE CONNECT", "SELECT pg_terminate_backend", "DROP DATABASE IF EXISTS"} {
+	for i, prefix := range []string{"ALTER DATABASE", "REVOKE CONNECT", "SELECT pg_catalog.pg_terminate_backend", "DROP DATABASE IF EXISTS"} {
 		if !strings.HasPrefix(got[i], prefix) {
 			t.Errorf("statement %d = %q, want prefix %q", i, got[i], prefix)
 		}
@@ -75,7 +75,7 @@ func TestDropStatementsOrder(t *testing.T) {
 
 func TestReassignStatementRestoresDatabaseOwners(t *testing.T) {
 	s := reassignStatement("sy_new", "sy_new", "seed_owner")
-	for _, want := range []string{`REASSIGN OWNED BY "seed_owner" TO "sy_new"`, `'"seed_owner"'::regrole`, `datname <> 'sy_new'`, "ALTER DATABASE %I OWNER TO %I", "ALTER TABLESPACE %I OWNER TO %I"} {
+	for _, want := range []string{`REASSIGN OWNED BY "seed_owner" TO "sy_new"`, `'"seed_owner"'::pg_catalog.regrole`, `datname <> 'sy_new'`, "ALTER DATABASE %I OWNER TO %I", "ALTER TABLESPACE %I OWNER TO %I"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}

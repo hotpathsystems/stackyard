@@ -200,7 +200,7 @@ func (p *Provider) session(ctx context.Context, s *v1.PostgresClassSpec) (*sessi
 	h := host(s.ClusterName, s.ClusterNamespace)
 	return &session{dial: p.dial(), ca: ca, dsn: func(db string) string {
 		q := url.Values{"sslmode": {"verify-full"}, "connect_timeout": {"10"}, "application_name": {"stackyard"},
-			"statement_timeout": {"60s"}, "lock_timeout": {"10s"}}
+			"statement_timeout": {"60s"}, "lock_timeout": {"10s"}, "search_path": {adminSearchPath}}
 		return (&url.URL{Scheme: "postgres", User: url.UserPassword(user, pw), Host: net.JoinHostPort(h, strconv.Itoa(port)), Path: "/" + db, RawQuery: q.Encode()}).String()
 	}}, nil
 }

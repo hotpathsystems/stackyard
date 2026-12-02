@@ -270,6 +270,7 @@ func TestRemovedDependencySharingATargetIsNotDeprovisioned(t *testing.T) {
 
 // Direct mode shares by admin Secret, not by cluster.
 func TestRemovedDependencySharingADirectTargetIsNotDeprovisioned(t *testing.T) {
+	needEnv(t)
 	c := &v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: "pg-direct-shared"}, Spec: v1.DependencyClassSpec{Type: v1.DependencyTypePostgres,
 		Postgres: &v1.PostgresClassSpec{Connection: &v1.PostgresConnection{SecretName: "admin", SecretNamespace: "n"}, Egress: []v1.ExternalEgress{{CIDR: "10.0.0.0/8", Ports: []int32{5432}}}}}}
 	if err := k8s.Create(t.Context(), c); client.IgnoreAlreadyExists(err) != nil {

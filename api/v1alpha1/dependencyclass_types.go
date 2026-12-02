@@ -106,6 +106,8 @@ type ExternalEgress struct {
 	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self).prefixLength() > 0",message="must not be a /0 (everything)"
 	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self).ip().family() != 4 || !(cidr(self).containsCIDR('169.254.0.0/16') || cidr('169.254.0.0/16').containsCIDR(self))",message="must not overlap link-local 169.254.0.0/16 (cloud metadata)"
 	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self).ip().family() != 6 || !(cidr(self).containsCIDR('fe80::/10') || cidr('fe80::/10').containsCIDR(self))",message="must not overlap link-local fe80::/10"
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self).ip().family() != 4 || !(cidr(self).containsCIDR('127.0.0.0/8') || cidr('127.0.0.0/8').containsCIDR(self))",message="must not overlap loopback 127.0.0.0/8"
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || cidr(self).ip().family() != 6 || !(cidr(self).containsCIDR('::/80') || cidr('::/80').containsCIDR(self))",message="must not overlap ::/80 (IPv6 loopback and the space containing IPv4-mapped ::ffff:0:0/96)"
 	CIDR string `json:"cidr"`
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=16

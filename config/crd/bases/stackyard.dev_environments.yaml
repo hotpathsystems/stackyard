@@ -267,6 +267,15 @@ spec:
                                       rule: '!isCIDR(self) || cidr(self).ip().family()
                                         != 6 || !(cidr(self).containsCIDR(''fe80::/10'')
                                         || cidr(''fe80::/10'').containsCIDR(self))'
+                                    - message: must not overlap loopback 127.0.0.0/8
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''127.0.0.0/8'')
+                                        || cidr(''127.0.0.0/8'').containsCIDR(self))'
+                                    - message: must not overlap ::/80 (IPv6 loopback
+                                        and the space containing IPv4-mapped ::ffff:0:0/96)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''::/80'')
+                                        || cidr(''::/80'').containsCIDR(self))'
                                   ports:
                                     items:
                                       format: int32
@@ -366,6 +375,15 @@ spec:
                                       rule: '!isCIDR(self) || cidr(self).ip().family()
                                         != 6 || !(cidr(self).containsCIDR(''fe80::/10'')
                                         || cidr(''fe80::/10'').containsCIDR(self))'
+                                    - message: must not overlap loopback 127.0.0.0/8
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 4 || !(cidr(self).containsCIDR(''127.0.0.0/8'')
+                                        || cidr(''127.0.0.0/8'').containsCIDR(self))'
+                                    - message: must not overlap ::/80 (IPv6 loopback
+                                        and the space containing IPv4-mapped ::ffff:0:0/96)
+                                      rule: '!isCIDR(self) || cidr(self).ip().family()
+                                        != 6 || !(cidr(self).containsCIDR(''::/80'')
+                                        || cidr(''::/80'').containsCIDR(self))'
                                   ports:
                                     items:
                                       format: int32

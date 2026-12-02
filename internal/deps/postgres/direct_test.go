@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -33,8 +34,9 @@ type server struct {
 	version                     int
 	super, createRole, createDB bool
 	maxConns, superReserved     int64
-	used                        int64 // connection limits of other stackyard roles
-	publicConnect               bool  // PUBLIC can still CONNECT to postgres after hardening
+	reserved                    int64    // reserved_connections (PostgreSQL 16+), 0 below
+	used                        int64    // connection limits of other stackyard roles
+	connectable                 []string // other databases the env role can still CONNECT to (PUBLIC grants)
 
 	roleExists  bool
 	roleComment string
@@ -121,6 +123,8 @@ func assign(dest []any, vals ...any) error {
 			*d = int(v.(int64))
 		case *int64:
 			*d = v.(int64)
+		case *[]string:
+			*d = v.([]string)
 		case *int32:
 			*d = int32(v.(int64))
 		default:
@@ -140,7 +144,7 @@ func (c *sconn) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 		case strings.Contains(sql, "server_version_num"):
 			return assign(dest, "postgres", s.super, s.createRole, s.createDB, int64(s.version))
 		case strings.Contains(sql, "max_connections"):
-			return assign(dest, s.maxConns, s.superReserved, s.used)
+			return assign(dest, s.maxConns, s.superReserved, s.reserved, s.used)
 		case strings.Contains(sql, "rolconnlimit") && strings.Contains(sql, "shobj_description"):
 			if !s.roleExists {
 				return pgx.ErrNoRows
@@ -152,7 +156,7 @@ func (c *sconn) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 			}
 			return assign(dest, s.dbOwner, s.dbComment)
 		case strings.Contains(sql, "has_database_privilege"):
-			return assign(dest, s.publicConnect)
+			return assign(dest, s.connectable)
 		case strings.Contains(sql, "rolsuper"): // owner of the template database
 			return assign(dest, "seed_owner", false)
 		case strings.Contains(sql, "FROM pg_roles") && !s.roleExists:
@@ -360,8 +364,8 @@ func TestDirectReprovisionAltersRoleAndSkipsConfiguredWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	alter := r.s.ran("ALTER ROLE")
-	if len(alter) == 0 || !strings.Contains(alter[0], "CONNECTION LIMIT 5 PASSWORD '") {
-		t.Errorf("ALTER ROLE = %q, want connection limit and password", alter)
+	if len(alter) != 1 || !strings.Contains(alter[0], "CONNECTION LIMIT 5") {
+		t.Errorf("ALTER ROLE = %q, want one carrying the new connection limit", alter)
 	}
 	if got := append(r.s.ran("CREATE ROLE"), r.s.ran("CREATE DATABASE")...); len(got) != 0 {
 		t.Errorf("re-provision created again: %q", got)
@@ -379,6 +383,140 @@ func TestDirectReprovisionAltersRoleAndSkipsConfiguredWork(t *testing.T) {
 		if strings.HasPrefix(e, "REVOKE") || strings.HasPrefix(e, "COMMENT ON DATABASE") {
 			t.Errorf("configured database hardened again: %s", e)
 		}
+	}
+}
+
+// A steady-state reconcile must not write pg_authid (and the instance's audit
+// log) again: the password is set when the role is created, when its Secret
+// was just (re)created, or never.
+func TestDirectPasswordIsSetOnlyWhenNeeded(t *testing.T) {
+	r := newDirect(t, nil)
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.s.ran("CREATE ROLE"); len(got) != 1 || !strings.Contains(got[0], "PASSWORD") {
+		t.Fatalf("CREATE ROLE = %q, want one with the password", got)
+	}
+	r.s.execs = nil
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.s.ran("ALTER ROLE"); len(got) != 0 {
+		t.Errorf("steady state altered the role: %q", got)
+	}
+
+	// Rotation: the Secret is gone, a new one is generated and applied.
+	old, _ := r.password(t, "uid-1")
+	if err := r.c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: passwordSecretName(Name("uid-1"))}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.s.ran("ALTER ROLE"); len(got) != 1 || !strings.Contains(got[0], "PASSWORD '") {
+		t.Errorf("rotation: ALTER ROLE = %q, want one with the new password", got)
+	}
+	if pw, _ := r.password(t, "uid-1"); pw == old {
+		t.Error("password Secret was not regenerated")
+	}
+
+	// A failed ALTER must not leave a Secret whose password the role never got.
+	if err := r.c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: passwordSecretName(Name("uid-1"))}}); err != nil {
+		t.Fatal(err)
+	}
+	r.s.failExec = func(sql string) error {
+		if strings.HasPrefix(sql, "ALTER ROLE") {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	if _, err := r.provision(t, "uid-1", nil); err == nil {
+		t.Fatal("want the ALTER failure")
+	}
+	if _, ok := r.password(t, "uid-1"); ok {
+		t.Error("the Secret survived a failed ALTER ROLE: the next reconcile would never apply it")
+	}
+}
+
+func TestDirectRefusesPostgres14AndOlder(t *testing.T) {
+	for _, tc := range []struct {
+		version int
+		ok      bool
+	}{{140013, false}, {149999, false}, {150000, true}, {170000, true}} {
+		r := newDirect(t, nil)
+		r.s.version = tc.version
+		_, err := r.provision(t, "uid-1", nil)
+		if tc.ok != (err == nil) || (err != nil && (reason(err) != v1.ReasonDependencyFailed || !strings.Contains(err.Error(), "15"))) {
+			t.Errorf("version %d: err = %v, want ok=%t (DependencyFailed naming PostgreSQL 15 otherwise)", tc.version, err, tc.ok)
+		}
+		if !tc.ok && len(r.s.execs) != 0 {
+			t.Errorf("version %d: refused instance must not be touched: %q", tc.version, r.s.execs)
+		}
+	}
+}
+
+func TestDirectAdmissionSubtractsReservedConnections(t *testing.T) {
+	// budget = 100 - (3 + 10 default reserve + 5 reserved_connections) = 82
+	for _, tc := range []struct {
+		used int64
+		ok   bool
+	}{{72, true}, {73, false}} {
+		r := newDirect(t, nil)
+		r.s.reserved, r.s.used = 5, tc.used
+		_, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.ReserveConnections = nil })
+		if tc.ok != (err == nil) {
+			t.Errorf("used %d: err = %v, want ok=%t", tc.used, err, tc.ok)
+		}
+	}
+}
+
+// Every admin connection, in both modes, pins search_path: an environment's
+// role owns its database and can ALTER DATABASE ... SET search_path.
+func TestAdminConnectionsPinSearchPath(t *testing.T) {
+	const want = "search_path=pg_catalog%2Cpg_temp"
+	r := newDirect(t, nil)
+	if _, err := r.provision(t, "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.provision(t, "uid-1", func(s *v1.PostgresClassSpec) { s.StatementTimeout.Duration = time.Minute }); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.s.dsns) < 3 { // maintenance database and the environment's database
+		t.Fatalf("only %d connections", len(r.s.dsns))
+	}
+	for _, dsn := range r.s.dsns {
+		if !strings.Contains(dsn, want) {
+			t.Errorf("direct dsn lacks %q: %s", want, dsn)
+		}
+	}
+
+	c := newRig(t, cluster("", true, true), superuserSecret())
+	c.provisioned(t, "uid-1", nil)
+	if _, err := c.p.Provision(t.Context(), req("uid-1", func(s *v1.PostgresClassSpec) { s.StatementTimeout.Duration = time.Minute })); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.dsns) == 0 {
+		t.Fatal("no CNPG connection made")
+	}
+	for _, dsn := range c.dsns {
+		if !strings.Contains(dsn, want) {
+			t.Errorf("CNPG dsn lacks %q: %s", want, dsn)
+		}
+	}
+}
+
+func TestDirectDeprovisionForgetsTheNotice(t *testing.T) {
+	r := newDirect(t, nil)
+	r.s.connectable = []string{"postgres"}
+	rq := dreq("uid-1", nil)
+	if _, err := r.p.Provision(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.p.Deprovision(t.Context(), rq); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.p.Notice(rq); n != "" {
+		t.Errorf("notice %q outlived the environment", n)
 	}
 }
 
@@ -544,14 +682,16 @@ func TestDirectAdmission(t *testing.T) {
 
 func TestDirectErrorsNeverContainThePassword(t *testing.T) {
 	r := newDirect(t, nil)
+	var pw string
+	var ok bool
 	r.s.failExec = func(sql string) error {
 		if strings.HasPrefix(sql, "CREATE ROLE") {
+			pw, ok = r.password(t, "uid-1")              // the Secret is removed again after the failure
 			return errors.New("syntax error in: " + sql) // the worst case: the driver echoes the statement
 		}
 		return nil
 	}
 	_, err := r.provision(t, "uid-1", nil)
-	pw, ok := r.password(t, "uid-1")
 	if err == nil || !ok || pw == "" {
 		t.Fatalf("err = %v, password present = %t", err, ok)
 	}
@@ -579,15 +719,15 @@ func TestDirectTemplateBusyIsPending(t *testing.T) {
 
 func TestDirectNoticeWhenPublicCanStillConnect(t *testing.T) {
 	r := newDirect(t, nil)
-	r.s.publicConnect = true
+	r.s.connectable = []string{"postgres", "template1", "other_app"}
 	if _, err := r.provision(t, "uid-1", nil); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.p.Notice(dreq("uid-1", nil)); !strings.Contains(n, "PUBLIC") || !strings.Contains(n, "instance owner") {
+	if n := r.p.Notice(dreq("uid-1", nil)); !strings.Contains(n, "PUBLIC") || !strings.Contains(n, "instance owner") || !strings.Contains(n, "other_app") || !strings.Contains(n, "postgres") {
 		t.Errorf("notice = %q", n)
 	}
 	// Fixed later: the notice goes away.
-	r.s.publicConnect = false
+	r.s.connectable = nil
 	if _, err := r.provision(t, "uid-1", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +753,7 @@ func TestDirectDeprovisionOrder(t *testing.T) {
 	if err := r.p.Deprovision(t.Context(), rq); err != nil {
 		t.Fatal(err)
 	}
-	r.s.order(t, "GRANT", "ALTER DATABASE", "REVOKE CONNECT", "SELECT pg_terminate_backend", "DROP DATABASE", "DROP OWNED", "DROP ROLE")
+	r.s.order(t, "GRANT", "ALTER DATABASE", "REVOKE CONNECT", "SELECT pg_catalog.pg_terminate_backend", "DROP DATABASE", "DROP OWNED", "DROP ROLE")
 	if got := r.s.ran("DROP OWNED"); len(got) != 1 {
 		t.Errorf("DROP OWNED ran %d times, want once (the admin database only): %q", len(got), got)
 	}
