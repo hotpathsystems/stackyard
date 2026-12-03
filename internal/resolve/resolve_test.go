@@ -10,9 +10,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/github"
-	"github.com/Jacobbrewer1/stackyard/internal/registry"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/github"
+	"github.com/hotpathsystems/stackyard/internal/registry"
 )
 
 const (

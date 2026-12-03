@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
 )
 
 var allRBAC = []v1.ChartKind{"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}

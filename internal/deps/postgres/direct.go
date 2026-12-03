@@ -30,8 +30,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/deps"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/deps"
 )
 
 const (

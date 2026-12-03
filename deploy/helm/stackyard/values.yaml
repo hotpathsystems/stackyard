@@ -6,7 +6,7 @@
 # One release per cluster: the ClusterRoles, CRDs and policies have fixed names.
 
 image:
-  repository: ghcr.io/jacobbrewer1/stackyard
+  repository: ghcr.io/hotpathsystems/stackyard
   # Defaults to v<appVersion>. Ignored when digest is set.
   tag: ""
   # sha256:<64 hex>. Wins over tag; release charts ship with it set.

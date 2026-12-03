@@ -13,8 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/deps"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/deps"
 )
 
 // provisioned brings uid's database fully up and clears the recorded SQL.

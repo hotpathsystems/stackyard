@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/Jacobbrewer1/stackyard/internal/apply"
+	"github.com/hotpathsystems/stackyard/internal/apply"
 )
 
 const (

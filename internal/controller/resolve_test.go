@@ -17,10 +17,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/apply"
-	"github.com/Jacobbrewer1/stackyard/internal/github"
-	"github.com/Jacobbrewer1/stackyard/internal/registry"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/apply"
+	"github.com/hotpathsystems/stackyard/internal/github"
+	"github.com/hotpathsystems/stackyard/internal/registry"
 )
 
 // fakeRefs answers every ref with one movable commit.

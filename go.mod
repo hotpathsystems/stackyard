@@ -1,4 +1,4 @@
-module github.com/Jacobbrewer1/stackyard
+module github.com/hotpathsystems/stackyard
 
 go 1.27.4
 

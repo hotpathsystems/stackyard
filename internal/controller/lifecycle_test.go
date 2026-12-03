@@ -24,7 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
 )
 
 var t0 = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)

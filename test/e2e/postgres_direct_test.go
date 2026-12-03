@@ -28,8 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/deps/postgres"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/deps/postgres"
 )
 
 // The "managed" instance: a plain postgres:17 with TLS from a test CA and a

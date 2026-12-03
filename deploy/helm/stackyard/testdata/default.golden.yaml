@@ -1884,7 +1884,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: manager
-          image: "ghcr.io/jacobbrewer1/stackyard:v0.1.0"
+          image: "ghcr.io/hotpathsystems/stackyard:v0.1.0"
           imagePullPolicy: IfNotPresent
           args:
             - --leader-elect

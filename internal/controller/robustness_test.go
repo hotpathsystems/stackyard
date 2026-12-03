@@ -19,9 +19,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/apply"
-	"github.com/Jacobbrewer1/stackyard/internal/deps"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/apply"
+	"github.com/hotpathsystems/stackyard/internal/deps"
 )
 
 func (l *lc) reconcileErr(name string) (ctrl.Result, error) {

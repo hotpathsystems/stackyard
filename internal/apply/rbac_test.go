@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
 )
 
 func TestGrantsFor(t *testing.T) {

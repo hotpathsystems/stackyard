@@ -31,15 +31,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/apply"
-	"github.com/Jacobbrewer1/stackyard/internal/controller"
-	"github.com/Jacobbrewer1/stackyard/internal/deps"
-	"github.com/Jacobbrewer1/stackyard/internal/deps/external"
-	"github.com/Jacobbrewer1/stackyard/internal/deps/postgres"
-	"github.com/Jacobbrewer1/stackyard/internal/github"
-	"github.com/Jacobbrewer1/stackyard/internal/registry"
-	"github.com/Jacobbrewer1/stackyard/internal/resolve"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/apply"
+	"github.com/hotpathsystems/stackyard/internal/controller"
+	"github.com/hotpathsystems/stackyard/internal/deps"
+	"github.com/hotpathsystems/stackyard/internal/deps/external"
+	"github.com/hotpathsystems/stackyard/internal/deps/postgres"
+	"github.com/hotpathsystems/stackyard/internal/github"
+	"github.com/hotpathsystems/stackyard/internal/registry"
+	"github.com/hotpathsystems/stackyard/internal/resolve"
 )
 
 // RBAC the manager needs for secure metrics. Leader election Lease access is a

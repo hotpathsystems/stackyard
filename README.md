@@ -199,7 +199,7 @@ Admin Secret keys: `host`, `username`, `password`, `ca.crt` (required); `port` (
 ```sh
 kubectl create ns stackyard-system
 kubectl label ns stackyard-system pod-security.kubernetes.io/enforce=restricted
-helm install stackyard oci://ghcr.io/jacobbrewer1/charts/stackyard --version 0.1.0 -n stackyard-system
+helm install stackyard oci://ghcr.io/hotpathsystems/charts/stackyard --version 0.1.0 -n stackyard-system
 ```
 
 Create and label the namespace first so the manager never runs unrestricted. The chart is the only supported install path. It installs the CRDs (kept on uninstall), the manager and its RBAC, and the admission policies that confine the manager. The manager image is pinned by digest in released charts. See `deploy/helm/stackyard/values.yaml` for every setting: GitHub token Secret (`github.tokenSecret`), allowed registries, caps, quotas, timeouts, replicas and leader election.

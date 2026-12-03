@@ -7,7 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
 )
 
 // A key the System doesn't define is refused on every retry while it was not

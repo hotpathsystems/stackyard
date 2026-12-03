@@ -6,9 +6,9 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/deps"
-	"github.com/Jacobbrewer1/stackyard/internal/deps/postgres"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/deps"
+	"github.com/hotpathsystems/stackyard/internal/deps/postgres"
 )
 
 // With the real postgres provider and no CloudNativePG CRDs in the cluster

@@ -10,7 +10,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
 )
 
 // TestPresetCeilingRoles checks each examples/chartpolicy preset: its ceiling

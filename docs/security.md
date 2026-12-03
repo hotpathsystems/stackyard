@@ -77,11 +77,11 @@ Released images and charts are signed keylessly (cosign, GitHub OIDC) by the rel
 ```sh
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github.com/Jacobbrewer1/stackyard/\.github/workflows/release\.yml@refs/tags/v' \
-  ghcr.io/jacobbrewer1/stackyard@sha256:<digest>
+  --certificate-identity-regexp '^https://github.com/hotpathsystems/stackyard/\.github/workflows/release\.yml@refs/heads/main$' \
+  ghcr.io/hotpathsystems/stackyard@sha256:<digest>
 ```
 
-The same works for `ghcr.io/jacobbrewer1/charts/stackyard@sha256:<digest>`. The digests are in the release notes.
+The same works for `ghcr.io/hotpathsystems/charts/stackyard@sha256:<digest>`. The digests are in the release notes.
 
 ## Install-time guards
 

@@ -79,12 +79,12 @@ check "default: ChartPolicy RBAC roles" test "$(grep -c -e 'name: stackyard-env-
 check "default: manager ChartPolicy role and binding" test "$(grep -c 'name: stackyard-manager-chartpolicy$' <<<"$out")" = 3
 check "default: manager bind is narrow in its base role" has 'stackyard-env-apply' <<<"$out"
 check "default: apply-scope VAP" has 'name: stackyard-apply-scope' <<<"$out"
-check "default: image tag v<appVersion>" has 'image: "ghcr.io/jacobbrewer1/stackyard:v0.1.0"' <<<"$out"
+check "default: image tag v<appVersion>" has 'image: "ghcr.io/hotpathsystems/stackyard:v0.1.0"' <<<"$out"
 check "default: all three manager VAPs match the manager SA" test "$(grep -c "endsWith(':stackyard-manager')" <<<"$out")" = 3
 check "default: no token mount" lacks github-token-file <<<"$out"
 
 out=$(tpl --set image.tag=foo --set image.digest="$DIGEST")
-check "digest overrides tag" has "image: \"ghcr.io/jacobbrewer1/stackyard@$DIGEST\"" <<<"$out"
+check "digest overrides tag" has "image: \"ghcr.io/hotpathsystems/stackyard@$DIGEST\"" <<<"$out"
 check "digest overrides tag (no :foo)" lacks ':foo' <<<"$out"
 
 out=$(tpl --set image.tag=foo)

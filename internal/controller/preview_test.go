@@ -12,7 +12,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/Jacobbrewer1/stackyard/internal/apply"
+	"github.com/hotpathsystems/stackyard/internal/apply"
 )
 
 // A chart that ships its Ingress only when stackyard gives it a host.

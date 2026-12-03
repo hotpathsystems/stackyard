@@ -38,11 +38,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/apply"
-	"github.com/Jacobbrewer1/stackyard/internal/github"
-	"github.com/Jacobbrewer1/stackyard/internal/render"
-	"github.com/Jacobbrewer1/stackyard/internal/resolve"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/apply"
+	"github.com/hotpathsystems/stackyard/internal/github"
+	"github.com/hotpathsystems/stackyard/internal/render"
+	"github.com/hotpathsystems/stackyard/internal/resolve"
 )
 
 const (

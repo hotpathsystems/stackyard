@@ -39,13 +39,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
-	"github.com/Jacobbrewer1/stackyard/internal/apply"
-	"github.com/Jacobbrewer1/stackyard/internal/deps"
-	"github.com/Jacobbrewer1/stackyard/internal/github"
-	"github.com/Jacobbrewer1/stackyard/internal/registry"
-	"github.com/Jacobbrewer1/stackyard/internal/render"
-	"github.com/Jacobbrewer1/stackyard/internal/resolve"
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/apply"
+	"github.com/hotpathsystems/stackyard/internal/deps"
+	"github.com/hotpathsystems/stackyard/internal/github"
+	"github.com/hotpathsystems/stackyard/internal/registry"
+	"github.com/hotpathsystems/stackyard/internal/render"
+	"github.com/hotpathsystems/stackyard/internal/resolve"
 )
 
 const (
