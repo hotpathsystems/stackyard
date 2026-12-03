@@ -95,8 +95,11 @@ func loadToken(path string) (string, error) {
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
 // Annotations are exact keys teams may set on their Ingress; keys that let an
 // Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
-func parsePreview(domain, class, annotations, controllerNS, podLabels string) (*apply.Preview, error) {
+func parsePreview(domain, class, annotations, controllerNS, podLabels string, subdomains bool) (*apply.Preview, error) {
 	if domain == "" {
+		if subdomains {
+			return nil, errors.New("preview-subdomains needs preview-domain")
+		}
 		return nil, nil
 	}
 	if errs := validation.IsDNS1123Subdomain(domain); len(errs) > 0 || !strings.Contains(domain, ".") {
@@ -121,7 +124,7 @@ func parsePreview(domain, class, annotations, controllerNS, podLabels string) (*
 			keys = append(keys, k)
 		}
 	}
-	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods}, nil
+	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods, Subdomains: subdomains}, nil
 }
 
 // dangerousAnnotation reports ingress-nginx and Traefik annotations that break
@@ -166,9 +169,10 @@ func run() error {
 		pvAnnotations = flag.String("preview-ingress-annotations", "", "comma-separated annotation keys preview Ingresses may set")
 		pvCtrlNS      = flag.String("preview-controller-namespace", "", "namespace of the ingress controller allowed to reach environment pods")
 		pvCtrlPods    = flag.String("preview-controller-pod-labels", "", "k=v,... labels selecting the ingress controller pods")
+		pvSubdomains  = flag.Bool("preview-subdomains", false, "also allow preview Ingress hosts of one DNS label in front of the preview host (<label>.<hash>.<domain>)")
 	)
 	flag.Parse()
-	preview, err := parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods)
+	preview, err := parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods, *pvSubdomains)
 	if err != nil {
 		return err
 	}

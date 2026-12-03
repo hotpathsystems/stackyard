@@ -39,7 +39,8 @@
         "ingressClass": {"type": "string"},
         "ingressAnnotations": {"type": "array", "items": {"type": "string", "pattern": "^[^,]+$"}},
         "controllerNamespace": {"type": "string"},
-        "controllerPodLabels": {"type": "object", "additionalProperties": {"type": "string"}}
+        "controllerPodLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+        "subdomains": {"type": "boolean"}
       },
       "if": {"properties": {"domain": {"minLength": 1}}, "required": ["domain"]},
       "then": {

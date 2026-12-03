@@ -53,6 +53,7 @@ type PreviewInput struct {
 	Class       string   // required spec.ingressClassName
 	Annotations []string // the exact annotation keys an Ingress may carry
 	Domain      string   // the preview domain; "" when previews are off
+	Subdomains  bool     // also allow <one DNS label>.Host
 }
 
 // maxShownViolations bounds Error() so a condition message stays far below

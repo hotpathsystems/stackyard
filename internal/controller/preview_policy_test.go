@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	"github.com/Jacobbrewer1/stackyard/internal/apply"
@@ -108,6 +109,16 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	hostIs := func(h string) func(*networkingv1.Ingress) {
 		return func(i *networkingv1.Ingress) { i.Spec.Rules[0].Host = h }
 	}
+	tlsIs := func(h string) func(*networkingv1.Ingress) {
+		return func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{h} }
+	}
+	setCM := func(k, v string) {
+		t.Helper()
+		cm.Data[k] = v
+		if err := k8s.Update(ctx, cm); err != nil {
+			t.Fatal(err)
+		}
+	}
 	denied := map[string]func(*networkingv1.Ingress){
 		"foreign host":          hostIs("evil.example.com"),
 		"another env's host":    hostIs("fedcba9876543210." + previewDomain),
@@ -117,7 +128,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		"no host (catch-all)":   hostIs(""),
 		"wrong class":           func(i *networkingv1.Ingress) { i.Spec.IngressClassName = ptr.To("traefik") },
 		"no class":              func(i *networkingv1.Ingress) { i.Spec.IngressClassName = nil },
-		"tls for another host":  func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{"evil.example.com"} },
+		"tls for another host":  tlsIs("evil.example.com"),
 		"implementation paths": path(func(p *networkingv1.HTTPIngressPath) {
 			p.PathType = ptr.To(networkingv1.PathTypeImplementationSpecific)
 		}),
@@ -160,11 +171,87 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		t.Errorf("non-environment namespace: %v, want allowed", err)
 	}
 
-	// Turning the feature off (empty domain) refuses every Ingress, and so does a missing ConfigMap.
-	cm.Data["domain"] = ""
-	if err := k8s.Update(ctx, cm); err != nil {
+	// subdomains "true" also admits exactly one DNS label in front of the host
+	// (Agones-style per-GameServer Ingresses); anything else stays refused.
+	setCM("subdomains", "true")
+	sub := func(h string) func(*networkingv1.Ingress) {
+		return func(i *networkingv1.Ingress) { hostIs(h)(i); tlsIs(h)(i) }
+	}
+	waitFor(t, "subdomains to take effect", func() bool { return k8s.Create(ctx, ing(ns, sub("gs-1."+host))) == nil })
+	// Stranded by turning subdomains off below: it carries a controller finalizer (GKE Ingress does).
+	stranded := ing(ns, sub("gs-keep."+host))
+	stranded.Finalizers = []string{"example.com/ingress-controller"}
+	if err := k8s.Create(ctx, stranded); err != nil {
 		t.Fatal(err)
 	}
+	for name, mutate := range map[string]func(*networkingv1.Ingress){
+		"the host itself":  nil,
+		"63-char label":    sub(strings.Repeat("a", 63) + "." + host),
+		"tls on the label": tlsIs("gs-2." + host),
+	} {
+		if err := k8s.Create(ctx, ing(ns, mutate)); err != nil {
+			t.Errorf("subdomains on, %s: %v, want allowed", name, err)
+		}
+	}
+	for name, mutate := range map[string]func(*networkingv1.Ingress){
+		"two labels":                 hostIs("a.b." + host),
+		"wildcard":                   hostIs("*." + host),
+		"no dot (suffix trick)":      hostIs("evil" + host),
+		"64-char label":              hostIs(strings.Repeat("a", 64) + "." + host),
+		"another env's host":         hostIs("fedcba9876543210." + previewDomain),
+		"under another env's host":   hostIs("gs.fedcba9876543210." + previewDomain),
+		"host as a prefix":           hostIs("gs." + host + ".evil.com"),
+		"bare domain":                hostIs(previewDomain),
+		"tls two labels":             tlsIs("a.b." + host),
+		"tls wildcard":               tlsIs("*." + host),
+		"label on a foreign host":    hostIs("gs.evil.example.com"),
+		"wrong class on a subdomain": func(i *networkingv1.Ingress) { sub("gs." + host)(i); i.Spec.IngressClassName = ptr.To("traefik") },
+	} {
+		if err := k8s.Create(ctx, ing(ns, mutate)); !deniedByPolicy(err) {
+			t.Errorf("subdomains on, %s: err = %v, want denied by %s", name, err, previewPolicy)
+		}
+	}
+	// The apiserver's own host validation refuses these before the policy runs;
+	// the render tests cover them against the same regex.
+	for _, h := range []string{"GS." + host, "." + host, "-gs." + host} {
+		if err := k8s.Create(ctx, ing(ns, hostIs(h))); err == nil {
+			t.Errorf("subdomains on, host %q: allowed, want refused", h)
+		}
+	}
+	// Any other value is off.
+	setCM("subdomains", "True")
+	waitFor(t, "a non-\"true\" subdomains to refuse", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, sub("gs-1."+host)))) })
+
+	// The now-nonconforming Ingress can still be labelled, deleted and have its
+	// finalizer removed (UPDATEs that change neither spec nor annotations), so
+	// teardown does not hang; changing what the fence checks is still judged.
+	stranded.Labels = map[string]string{"touched": "yes"}
+	if err := k8s.Update(ctx, stranded); err != nil {
+		t.Errorf("label-only update of a stranded Ingress: %v, want allowed", err)
+	}
+	respec := stranded.DeepCopy()
+	respec.Spec.Rules[0].HTTP.Paths[0].Path = "/other"
+	if err := k8s.Update(ctx, respec); !deniedByPolicy(err) {
+		t.Errorf("spec update of a stranded Ingress: err = %v, want denied by %s", err, previewPolicy)
+	}
+	reannotate := stranded.DeepCopy()
+	reannotate.Annotations = map[string]string{"cert-manager.io/cluster-issuer": "letsencrypt"}
+	if err := k8s.Update(ctx, reannotate); !deniedByPolicy(err) {
+		t.Errorf("annotation update of a stranded Ingress: err = %v, want denied by %s", err, previewPolicy)
+	}
+	if err := k8s.Delete(ctx, stranded); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(stranded), stranded); err != nil {
+		t.Fatal(err)
+	}
+	stranded.Finalizers = nil
+	if err := k8s.Update(ctx, stranded); err != nil {
+		t.Errorf("finalizer removal from a stranded Ingress: %v, want allowed", err)
+	}
+
+	// Turning the feature off (empty domain) refuses every Ingress, and so does a missing ConfigMap.
+	setCM("domain", "")
 	waitFor(t, "an empty domain to refuse the preview host", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, nil))) })
 	if err := k8s.Delete(ctx, cm); err != nil {
 		t.Fatal(err)
