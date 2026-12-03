@@ -1,8 +1,10 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -137,22 +139,13 @@ func TestBindingData(t *testing.T) {
 		}
 	}
 	if _, ok := d["pooler-uri"]; ok || len(d) != len(want) {
-		t.Errorf("keys = %v, want exactly %d without pooler-uri", keys(d), len(want))
+		t.Errorf("keys = %v, want exactly %d without pooler-uri", slices.Sorted(maps.Keys(d)), len(want))
 	}
 	s.PoolerServiceName = "shared-pg-pooler-rw"
 	d = BindingData(s, "sy_ab", "pw", []byte("CA"))
 	if got := string(d["pooler-uri"]); got != "postgres://sy_ab:pw@shared-pg-pooler-rw.databases.svc:5432/sy_ab?sslmode=verify-full" {
 		t.Errorf("pooler-uri = %q", got)
 	}
-}
-
-func keys(m map[string][]byte) []string {
-	var k []string
-	for x := range m {
-		k = append(k, x)
-	}
-	slices.Sort(k)
-	return k
 }
 
 func TestEgress(t *testing.T) {
@@ -255,7 +248,7 @@ func newRig(t *testing.T, objs ...client.Object) *rig {
 	return r
 }
 
-func cluster(maxConns string, superuser bool, ready bool) *unstructured.Unstructured {
+func cluster(maxConns string, superuser, ready bool) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"enableSuperuserAccess": superuser}}}
 	u.SetGroupVersionKind(gvkCluster)
 	u.SetNamespace("databases")
@@ -314,8 +307,15 @@ func (r *rig) markApplied(t *testing.T, gvk interface{ String() string }, kind, 
 	}
 }
 
-func (r *rig) markRole(t *testing.T, name string)     { r.markApplied(t, nil, "DatabaseRole", name) }
-func (r *rig) markDatabase(t *testing.T, name string) { r.markApplied(t, nil, "Database", name) }
+func (r *rig) markRole(t *testing.T, name string) {
+	t.Helper()
+	r.markApplied(t, nil, "DatabaseRole", name)
+}
+
+func (r *rig) markDatabase(t *testing.T, name string) {
+	t.Helper()
+	r.markApplied(t, nil, "Database", name)
+}
 
 func (r *rig) cr(t *testing.T, kind, name string) *unstructured.Unstructured {
 	t.Helper()
@@ -403,13 +403,13 @@ func TestProvisionFlow(t *testing.T) {
 		t.Errorf("username = %q", got)
 	}
 	if !strings.Contains(string(b["uri"]), string(b["password"])) || len(b["password"]) < 32 {
-		t.Errorf("binding = %v", keys(b))
+		t.Errorf("binding = %v", slices.Sorted(maps.Keys(b)))
 	}
 
 	// Pass 4: nothing to do, no SQL, same password.
 	dials := r.dbs
 	b2, err := r.p.Provision(t.Context(), rq)
-	if err != nil || r.dbs != dials || string(b2["password"]) != string(b["password"]) {
+	if err != nil || r.dbs != dials || !bytes.Equal(b2["password"], b["password"]) {
 		t.Errorf("pass 4 = %v (dials %d -> %d)", err, dials, r.dbs)
 	}
 

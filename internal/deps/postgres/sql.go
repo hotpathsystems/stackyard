@@ -65,7 +65,7 @@ func dial(ctx context.Context, dsn string, caPEM []byte, serverName string) (con
 			// The chain is checked, the name is not (a Cloud SQL server
 			// certificate carries no usable name or IP).
 			cfg.TLSConfig.InsecureSkipVerify = true
-			cfg.TLSConfig.VerifyPeerCertificate = verifyChain(pool)
+			cfg.TLSConfig.VerifyConnection = verifyChain(pool)
 		}
 	}
 	c, err := pgx.ConnectConfig(ctx, cfg)
@@ -75,26 +75,19 @@ func dial(ctx context.Context, dsn string, caPEM []byte, serverName string) (con
 	return c, nil
 }
 
-// verifyChain checks the server's certificate chain against roots and nothing else.
-func verifyChain(roots *x509.CertPool) func([][]byte, [][]*x509.Certificate) error {
-	return func(raw [][]byte, _ [][]*x509.Certificate) error {
-		if len(raw) == 0 {
+// verifyChain checks the server's certificate chain against roots and nothing
+// else. It is a VerifyConnection hook so that it also runs on resumed sessions,
+// which skip VerifyPeerCertificate.
+func verifyChain(roots *x509.CertPool) func(tls.ConnectionState) error {
+	return func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) == 0 {
 			return errors.New("the server sent no certificate")
 		}
 		opts := x509.VerifyOptions{Roots: roots, Intermediates: x509.NewCertPool(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-		var leaf *x509.Certificate
-		for i, r := range raw {
-			c, err := x509.ParseCertificate(r)
-			if err != nil {
-				return err
-			}
-			if i == 0 {
-				leaf = c
-			} else {
-				opts.Intermediates.AddCert(c)
-			}
+		for _, c := range cs.PeerCertificates[1:] {
+			opts.Intermediates.AddCert(c)
 		}
-		_, err := leaf.Verify(opts)
+		_, err := cs.PeerCertificates[0].Verify(opts)
 		return err
 	}
 }

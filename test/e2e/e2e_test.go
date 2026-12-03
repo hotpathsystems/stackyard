@@ -86,7 +86,7 @@ func TestMain(m *testing.M) {
 // load reads one of the examples/ manifests into obj.
 func load(t *testing.T, file string, obj client.Object) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("../../examples", file))
+	b, err := os.ReadFile(filepath.Join("..", "..", "examples", file))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +109,7 @@ func eventually(t *testing.T, timeout time.Duration, what string, f func(context
 // status in the environments' namespaces, and manager and fakegithub logs.
 // Register it before any cleanup that deletes what it reads.
 func dumpOnFailure(t *testing.T) {
+	t.Helper()
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -695,7 +696,7 @@ func TestE2E(t *testing.T) {
 		// Cluster-scoped, so they outlive the team namespace: always remove them.
 		// Ceilings are never merged, so each preset selects only its own Systems.
 		loadPreset := func(file string, systems ...string) *v1.ChartPolicy {
-			b, err := os.ReadFile(filepath.Join("../../examples/chartpolicy", file))
+			b, err := os.ReadFile(filepath.Join("..", "..", "examples", "chartpolicy", file))
 			if err != nil {
 				t.Fatal(err)
 			}

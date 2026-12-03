@@ -230,6 +230,7 @@ func useRef2(_ *v1.System, e *v1.Environment) { useRef(e) }
 // (allowing only pg-stub and ext-stub) and binds override when set. Classes
 // pg-stub and ext-stub exist; pg-absent does not.
 func withDep(t *testing.T, def, override string) func(*v1.System, *v1.Environment) {
+	t.Helper()
 	return func(s *v1.System, e *v1.Environment) {
 		ensureClass(t, "pg-stub", v1.DependencyTypePostgres)
 		ensureClass(t, "ext-stub", v1.DependencyTypeExternal)
@@ -308,7 +309,12 @@ func TestManagerWakesOnDependencyClass(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
-	defer func() { cancel(); <-done }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("manager: %v", err)
+		}
+	}()
 
 	ns := newNS(t)
 	class := "pg-late-" + ns

@@ -87,7 +87,8 @@ func run(m *testing.M) int {
 	}
 	for _, doc := range strings.Split(string(b), "\n---\n") {
 		var r rbacv1.ClusterRole
-		if err := yaml.UnmarshalStrict([]byte(doc), &r); err == nil {
+		err := yaml.UnmarshalStrict([]byte(doc), &r)
+		if err == nil {
 			err = k8s.Create(context.Background(), &r)
 		}
 		if err != nil {

@@ -51,7 +51,7 @@ func (ca *testCA) serverCert(t *testing.T, san string) tls.Certificate {
 // handshake's outcome.
 func pgTLSServer(t *testing.T, cert tls.Certificate) (addr string, results <-chan error) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func pgTLSServer(t *testing.T, cert tls.Certificate) (addr string, results <-cha
 				}
 				_, _ = c.Write([]byte("S"))
 				tc := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
-				out <- tc.Handshake()
+				out <- tc.HandshakeContext(t.Context())
 			}()
 		}
 	}()
@@ -180,7 +180,7 @@ func TestDialVerifyCAChecksTheChain(t *testing.T) {
 // Certificate message before calling the verifier), so the empty case is
 // checked on the verifier itself.
 func TestVerifyChainRejectsNoCertificate(t *testing.T) {
-	if err := verifyChain(x509.NewCertPool())(nil, nil); err == nil {
+	if err := verifyChain(x509.NewCertPool())(tls.ConnectionState{}); err == nil {
 		t.Error("an empty chain was accepted")
 	}
 }

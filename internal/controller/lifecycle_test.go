@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -557,7 +557,7 @@ func TestMetrics(t *testing.T) {
 			e.Finalizers = []string{Finalizer}
 		}),
 	)
-	var cl client.Client = l.c
+	cl := l.c
 	c := &envCollector{now: func() time.Time { return t0 }}
 	c.reader.Store(&cl)
 
@@ -786,7 +786,7 @@ func TestCollectorSurfacesListFailure(t *testing.T) {
 
 func TestCollectorConcurrentScrapes(t *testing.T) {
 	l := newLC(t, capEnv("a", 0, nil), capEnv("b", 1, nil))
-	var cl client.Client = l.c
+	cl := l.c
 	c := &envCollector{now: time.Now}
 	c.reader.Store(&cl)
 	reg := prometheus.NewPedanticRegistry()
