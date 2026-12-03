@@ -97,7 +97,7 @@ Edit the Go markers or the hand-written sources instead (`config/policy/`, the o
 
 - PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/), for example `fix(render): reject hostPort`. The **Lint PR Title** workflow fails otherwise.
 - PRs are squash-merged, so the PR title becomes the commit message on `main`.
-- CI runs `fmt-check`, `vet`, `verify-generate`, `test`, `helm-test`, `e2e`, the image build and `govulncheck` on each change. Run the first few locally before pushing.
+- CI runs `fmt-check`, `vet` (plus `actionlint`), `verify-generate`, `test`, `helm-test`, the image build and `govulncheck` on each pull request. `e2e` is slow, so it runs on pushes to `main` and on pull requests labelled `e2e`. Run the first few locally before pushing.
 
 ## Releases
 

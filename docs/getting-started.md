@@ -65,7 +65,7 @@ kubectl -n shop-demo get environment alice-shop \
   -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason} {.message}{"\n"}{end}'
 ```
 
-Every reason and what to do about it is listed in [operations](operations.md#conditions-and-reasons).
+Every reason and what to do about it is listed in [operations](operations.md#conditions).
 
 ## Find the workload namespace and preview host
 
@@ -102,7 +102,7 @@ What happens after you save:
 - A `pullRequest` pin follows the pull request's head commit. Fork pull requests are refused with `Resolved=False/UntrustedNotSupported`.
 - A change that resolves to different commits or image digests produces a new `EnvironmentRevision`, and the charts are applied again. The workloads roll to the new images. Each Environment keeps its last five revisions.
 
-If the commit or the image cannot be found, the reason tells you which: see the `Resolved` row in [operations](operations.md#conditions-and-reasons).
+If the commit or the image cannot be found, the reason tells you which: see the `Resolved` row in [operations](operations.md#conditions).
 
 ## Set a TTL, extend it, or pin it
 
@@ -120,7 +120,7 @@ Three annotations control the clock:
 | `stackyard.dev/pinned="true"` | Keeps the Environment after it expires. |
 | `stackyard.dev/orphan-on-delete="true"` | Leaves resources behind when the Environment is deleted. See [Delete an Environment](#delete-an-environment). |
 
-stackyard warns with a `Warning ExpiringSoon` event 24 hours and 1 hour before expiry, and an expired Environment is deleted with a `Normal Expired` event. If you clear `spec.ttl`, the `Expired` condition is removed.
+stackyard warns with a `Warning ExpiringSoon` event 24 hours and 1 hour before expiry (a warning is skipped when the `ttl` is not longer than its threshold), and an expired Environment is deleted with a `Normal Expired` event. If you clear `spec.ttl`, the `Expired` condition is removed.
 
 ## Delete an Environment
 
@@ -181,7 +181,14 @@ spec:
       pullRequest: 123
 ```
 
-Apply them with `kubectl apply -f`. Use `ghcr.io/acme/checkout` (or your own registry) as `image`, and the registry must be in the allowlist (`registry.allowedRegistries`, see [install](install.md)).
+Create the namespace first (a System must be in the same namespace as the Environments that use it), then apply both:
+
+```sh
+kubectl create namespace team-a
+kubectl apply -f system-and-environment.yaml
+```
+
+Use `ghcr.io/acme/checkout` (or your own registry) as `image`, and the registry must be in the allowlist (`registry.allowedRegistries`, see [install](install.md)).
 
 ### The GitHub token
 

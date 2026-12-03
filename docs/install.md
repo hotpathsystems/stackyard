@@ -53,7 +53,7 @@ Before you install, verify the image and chart signatures (see [Verify signature
 | ClusterRole `stackyard-manager-chartpolicy` and its ClusterRoleBinding | Only with `policies.install: true`. Lets the manager bind ChartPolicy ceilings. |
 | Five ValidatingAdmissionPolicies and their bindings | Only with `policies.install: true`: `stackyard-manager-scope`, `stackyard-manager-secrets`, `stackyard-manager-rbac`, `stackyard-apply-scope`, `stackyard-preview-ingress`. |
 | ConfigMap `stackyard-preview` | Only with `policies.install: true`. Carries the preview settings to the Ingress policy. |
-| Service `stackyard-manager-metrics` | Exposes the metrics port (see [Metrics](#metrics)). |
+| Service `stackyard-manager-metrics` | Exposes the metrics port (see [Metrics and health](#metrics-and-health)). |
 | PodDisruptionBudget `stackyard-manager` | Only when `replicas` is greater than 1. `minAvailable: 1`. |
 | ClusterRole `stackyard-metrics-reader` | Only when `metrics.readerClusterRole` is true. It is not bound to anything. |
 | `extraObjects` | Whatever you list there (see [Extra objects](#extra-objects)). |
@@ -144,7 +144,7 @@ These limits are fixed in the code and are not configurable: `limits.cpu` 16, `l
 | Value | Default | Meaning |
 |---|---|---|
 | `resolutionTimeout` | `15m` | After this long in `ImageNotFound`, the reason changes to `ResolutionTimedOut`. The manager keeps polling, every 5 minutes. |
-| `dependencyTimeout` | `5m` | How long a dependency may take to apply and to tear down before teardown reports `DependencyStuck`. |
+| `dependencyTimeout` | `5m` | How long CloudNativePG resources may take to be applied (then `DependencyFailed`), and how long teardown may wait on a dependency (then `DependencyStuck`). |
 
 Values are Go durations, such as `90s` or `15m`.
 

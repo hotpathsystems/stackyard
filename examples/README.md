@@ -46,7 +46,7 @@ kubectl -n examples apply -f examples/shop/system.yaml -f examples/shop/environm
 kubectl -n examples get environment alice-shop
 ```
 
-A `System` must be in the same namespace as the `Environment` that uses it. Check the result with the conditions in [operations](../docs/operations.md#conditions-and-reasons).
+A `System` must be in the same namespace as the `Environment` that uses it. Check the result with the conditions in [operations](../docs/operations.md#conditions).
 
 Cluster-scoped objects (`DependencyClass`, `ChartPolicy` and ceiling ClusterRoles) are not namespaced. Apply them without `-n`.
 

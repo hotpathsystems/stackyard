@@ -68,7 +68,7 @@ Status fields:
 | Field path | Type | Description |
 | --- | --- | --- |
 | `status.observedGeneration` | integer | `metadata.generation` the status was computed from. |
-| `status.conditions` | list of conditions, keyed by `type` | `Resolved`, `DependenciesReady`, `Deployed`, `Ready`, `Expired`, and `Deprovisioned` on deleting Environments. See [operations](operations.md#conditions-and-reasons). |
+| `status.conditions` | list of conditions, keyed by `type` | `Resolved`, `DependenciesReady`, `Deployed`, `Ready`, `Expired`, and `Deprovisioned` on deleting Environments. See [operations](operations.md#conditions). |
 | `status.knownOverrides` | set of strings, max 48 | Keys (`components/<name>`, `dependencies/<name>`) present at the last successful resolve. A listed key that the `System` no longer defines is ignored. An unlisted unknown key fails with `UnknownOverride`. |
 | `status.namespace` | string | The workload namespace (`sy-<8hex>-<name>`). |
 | `status.host` | string | The preview host. Set only when an Ingress is in the inventory. Empty when previews are off. |
@@ -192,7 +192,7 @@ Ceiling ClusterRole requirements (otherwise the System gets `Resolved=False/Poli
 
 ## Conditions and reasons
 
-The full table of condition types, reasons and the action for each is in [operations](operations.md#conditions-and-reasons). Reason constants are defined in `api/v1alpha1/groupversion_info.go` and `internal/controller/reasons.go`.
+The full table of condition types, reasons and the action for each is in [operations](operations.md#conditions). Reason constants are defined in `api/v1alpha1/groupversion_info.go` and `internal/controller/reasons.go`.
 
 ## Annotations
 
@@ -299,7 +299,7 @@ Source: `deploy/helm/stackyard/values.yaml`. Unknown keys are rejected by `value
 | `registry.authSecret` | `""` | Existing Secret with key `config.json` (Docker config JSON). Only static `auths` are used. |
 | `imageTagTemplate` | `""` | Go template over `.Commit` and `.ShortCommit` that gives the image tag for a commit. Empty uses `sha-{{.Commit}}`. |
 | `resolutionTimeout` | `15m` | Go duration. How long an image may be missing before `ResolutionTimedOut`. |
-| `dependencyTimeout` | `5m` | Go duration. How long a dependency may take before `DependencyFailed`. |
+| `dependencyTimeout` | `5m` | Go duration. How long CloudNativePG resources may take to be applied (`DependencyFailed`), and how long teardown may wait (`DependencyStuck`). |
 | `maxConcurrentReconciles` | `4` | Concurrent Environment reconciles. |
 | `maxEnvironments` | `400` | Environments across all namespaces. |
 | `envQuota.pods` | `"50"` | ResourceQuota `pods` in each environment namespace. |

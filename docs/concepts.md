@@ -68,9 +68,9 @@ An Environment moves through four conditions, in order. Each one waits for the o
 3. **`Deployed`**: the charts are rendered, checked against the rules, and applied.
 4. **`Ready`**: the workloads are Available.
 
-A failure at one stage marks the later stages as waiting. The [operations](operations.md#conditions-and-reasons) page lists every reason.
+A failure at one stage marks the later stages as waiting. The [operations](operations.md#conditions) page lists every reason.
 
-**TTL.** An Environment with a `ttl` expires that long after it was first reconciled. You can restart the clock by changing the `stackyard.dev/extend` annotation. When it expires, the Environment is deleted, unless it carries `stackyard.dev/pinned="true"`. Warnings are emitted 24 hours and 1 hour before expiry. The maximum `ttl` is 720 hours.
+**TTL.** An Environment with a `ttl` expires that long after it was first reconciled. You can restart the clock by changing the `stackyard.dev/extend` annotation. When it expires, the Environment is deleted, unless it carries `stackyard.dev/pinned="true"`. Warnings are emitted 24 hours and 1 hour before expiry, each only when the `ttl` is longer than that threshold. The maximum `ttl` is 720 hours.
 
 **Capacity.** The controller admits at most 400 Environments across the cluster by default. A DependencyClass can also set its own `maxEnvironments`. When a limit is reached, new Environments wait with `Resolved=False/CapacityExceeded` and are admitted oldest first. An Environment that is already admitted is never evicted to make room.
 

@@ -2,9 +2,9 @@
 
 All notable changes are listed here. The API (`stackyard.dev/v1alpha1`) may change incompatibly between releases.
 
-## v0.1.0
+## v0.1.0 (unreleased)
 
-Unreleased: this is the first alpha, and it is not tagged yet.
+The first alpha.
 
 ### Environments and resolution
 

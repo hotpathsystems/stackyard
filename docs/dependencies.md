@@ -10,7 +10,7 @@ A dependency is something an environment needs that is not part of its own chart
 - An **Environment** may pick a class for each dependency with `spec.dependencies.<name>.className`. If it picks none, the default applies.
 - A **DependencyClass** is cluster-scoped. It holds the provider settings: where the database lives, how many connections a role may use, and so on. Only admins create these.
 - For each environment, stackyard creates the binding Secret `<dependency name>-binding` in the environment's namespace. Charts read its name from `.Values.stackyard.bindings.<dependency name>`.
-- Within one environment, dependencies that use the same class share one database and role.
+- Within one environment, dependencies whose classes point at the same cluster or Secret share one database and role.
 
 ```yaml
 apiVersion: stackyard.dev/v1alpha1
@@ -146,7 +146,7 @@ If it does not fit, the dependency reports `DependenciesReady=False` with reason
 
 ### Timeouts
 
-`dependencyTimeout` (default `5m`) bounds two waits: how long the CloudNativePG resources may take to be applied, and how long teardown may wait for them to disappear. Past that, the condition reports `DependencyStuck`; see [Teardown and orphan-on-delete](#teardown-and-orphan-on-delete).
+`dependencyTimeout` (default `5m`) bounds two waits. If the CloudNativePG resources are not applied in time, `DependenciesReady` reports `DependencyFailed`. If teardown cannot remove them in time, `Deprovisioned` reports `DependencyStuck`; see [Teardown and orphan-on-delete](#teardown-and-orphan-on-delete).
 
 ### Template databases
 
@@ -166,7 +166,7 @@ Egress from environment pods is opened to the cluster's pods and, when a pooler 
 
 | Key | Value |
 |---|---|
-| `host` | Read-write Service of the cluster, `<cluster>-rw`. |
+| `host` | Read-write Service of the cluster, `<cluster>-rw.<clusterNamespace>.svc`. |
 | `port` | `5432`. |
 | `dbname` | The environment's database. |
 | `username` | The environment's role. |
@@ -237,7 +237,7 @@ spec:
     reserveConnections: 10
 ```
 
-Each egress entry is a CIDR with 1 to 16 TCP ports. The CIDR must not be `/0`, and it must not overlap link-local, loopback or other reserved ranges. Direct mode requires a non-empty `egress`. Use the address that pods can reach, which is the instance's private address when it has one.
+Each egress entry is a CIDR with 1 to 16 TCP ports. The CIDR must not be `/0` and must not overlap `169.254.0.0/16`, `fe80::/10`, `127.0.0.0/8` or `::/80`. Private ranges such as `10.0.0.0/8` are allowed. Direct mode requires a non-empty `egress`. Use the address that pods can reach, which is the instance's private address when it has one.
 
 ### What is created for each environment
 
@@ -270,7 +270,7 @@ stackyard provisions one environment at a time per instance, because admission c
 
 ### Connection budget
 
-Direct mode runs the same budget check as CloudNativePG mode, using the instance's `max_connections` and `superuser_reserved_connections`. A shortfall is reported as `CapacityExceeded`.
+Direct mode runs the same budget check as CloudNativePG mode, using the instance's `max_connections` and `superuser_reserved_connections`, and on PostgreSQL 16 or later also subtracting its `reserved_connections`. A shortfall is reported as `CapacityExceeded`.
 
 ### Binding keys
 

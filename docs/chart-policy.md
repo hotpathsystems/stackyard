@@ -42,7 +42,7 @@ spec:
 | `selector.namespaces` | Required, 1 to 64 entries. The namespaces of the Systems the policy applies to. |
 | `selector.systems` | Optional, up to 64 entries. When set, only these System names in those namespaces match. |
 | `allowKinds` | Any of `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole`, `ClusterRoleBinding`. Nothing else. |
-| `ceilingClusterRole` | Required if any kind except ServiceAccount is allowed. Must be rejected if only ServiceAccount is allowed. Must start with `stackyard-ceiling-`. |
+| `ceilingClusterRole` | Required if `customKinds` is set or any kind except ServiceAccount is allowed. Must not be set when only ServiceAccount is allowed. Must start with `stackyard-ceiling-`. |
 | `customKinds` | Covered below. Requires a ceiling. |
 
 The CRD rejects a policy that breaks these rules. CRDs, webhooks, and every other cluster-scoped kind cannot be allowed.
@@ -168,7 +168,7 @@ Custom kinds are written through the ceiling. The ceiling must grant the verbs s
 | CRD not installed | `RenderRejected`, polled every 30 seconds. |
 | A rule that is false | `RenderRejected`, showing the rule's `message`. |
 | A rule that does not compile, or does not return a boolean | `Resolved=False/PolicyRuleInvalid`. |
-| A chart Role or ClusterRole that grants a fenced group or `*` | `RenderRejected`. The rule is `custom-kind-grant`. |
+| A chart Role or ClusterRole that grants `*` or a custom kind's API group, when the policy allows custom kinds | `RenderRejected`. The rule is `custom-kind-grant`. |
 
 ## Presets
 

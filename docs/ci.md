@@ -83,7 +83,7 @@ kubectl get -f environment.yaml -o jsonpath="$q"
 
 The output is `generation/observedGeneration/status`. The wait is done when the first two numbers are equal and the status is `True`.
 
-Your normal CI must push `sha-<commit>` before this workflow runs, or the Environment waits. Until the tag exists, `Resolved` is `False/ImageNotFound` and is retried every 30 seconds. After `resolutionTimeout` (15 minutes by default), the reason becomes `ResolutionTimedOut`. The workflow then fails after its 15-minute wait. See [operations](operations.md#conditions-and-reasons) for the reasons.
+Your normal CI must push `sha-<commit>` before this workflow runs, or the Environment waits. Until the tag exists, `Resolved` is `False/ImageNotFound` and is retried every 30 seconds. After `resolutionTimeout` (15 minutes by default), the reason becomes `ResolutionTimedOut`. The workflow then fails after its 15-minute wait. See [operations](operations.md#conditions) for the reasons.
 
 ### `preview-delete.yml`
 
@@ -137,11 +137,11 @@ Before you copy the example, create the namespace and the System it names. An `E
 
 ```sh
 kubectl create namespace previews
-kubectl -n previews apply -f examples/shop/system.yaml
+kubectl -n previews apply -f system.yaml
 kubectl apply -f examples/github-actions/ci-rbac.yaml
 ```
 
-Use your own System in place of `examples/shop/system.yaml`. Its component names must match the keys under `components:` in `environment.yaml`.
+`system.yaml` is your own System, with `repo: <owner>/<name>` pointing at your repositories. Don't apply `examples/shop/system.yaml` here: its repo, `stackyard-examples/shop`, exists only on the e2e fake GitHub. Your System's component names must match the keys under `components:` in `environment.yaml`.
 
 ## Pinning by commit or by pull request
 
@@ -180,7 +180,7 @@ The annotation can hold any string. Use it for anything that changes when you wa
 - `ttl` deletes an Environment that is no longer pushed to. Keep it short enough for your cluster's capacity.
 - Set `stackyard.dev/pinned: "true"` on an Environment to keep it past its TTL. Remove the annotation to let it expire.
 - The cluster-wide limit `maxEnvironments` (400 by default) applies across all namespaces. Later Environments report `Resolved=False/CapacityExceeded`. See [operations](operations.md) for how to watch this.
-- Warnings come as `ExpiringSoon` events 24 hours and 1 hour before expiry. The message says to change the extend annotation to keep the preview.
+- Warnings come as `ExpiringSoon` events 24 hours and 1 hour before expiry, each only when the `ttl` is longer than that threshold: a 24h `ttl` gets only the 1-hour warning. The message says to change the extend annotation to keep the preview.
 
 ## Trust model
 

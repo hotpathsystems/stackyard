@@ -71,9 +71,9 @@ A **retry** entry says how often the manager re-checks. **Terminal** means the m
 | False | `GrantsFailed` | The environment's RBAC grant bindings could not be written. | Read the message. Retried. |
 | False | `RenderRejected` | The chart output breaks a render rule. | Terminal if the commit is pinned; otherwise polled every 5m. A missing CRD polls every 30s. See [RenderRejected](#renderrejected). |
 | False | `RenderTimeout` | Rendering took longer than 10 seconds. | Simplify the chart. |
-| False | `ChartNotFound` | Nothing is under `chartPath` at the resolved commit. | Fix `chartPath` or the pin. |
-| False | `ChartRejected` | The chart tarball breaks the limits: 20 MiB decompressed, 2000 files, 5 MiB per file, or it contains links, devices or nested archives. | Shrink the chart or remove the offending entries. |
-| False | `FetchUnauthorized` | GitHub returned 401 or 403 for the chart. | Give the manager's token read access to the repository. |
+| False | `ChartNotFound` | Nothing is under `chartPath` at the resolved commit. | Fix `chartPath` or the pin. Terminal if the commit is pinned; otherwise polled every 5m. |
+| False | `ChartRejected` | The chart tarball breaks the limits: 20 MiB decompressed, 2000 files, 5 MiB per file, or it contains links, devices or nested archives. | Shrink the chart or remove the offending entries. Terminal if the commit is pinned; otherwise polled every 5m. |
+| False | `FetchUnauthorized` | GitHub returned 401 or 403 for the chart. | Give the manager's token read access to the repository. Terminal if the commit is pinned; otherwise polled every 5m. |
 | False | `FetchFailed` | A generic fetch failure. | Read the message. Retried. |
 | False | `RateLimited` | GitHub rate limit reached while fetching. | Retry at the reset time. See [RateLimited](#ratelimited). |
 | False | `ResolveFailed` | Mapping a custom kind to its API resource failed. | Read the message. Check the kind's CRD and the matching `customKinds` entry in the ChartPolicy. |

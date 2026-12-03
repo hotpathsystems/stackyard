@@ -10,7 +10,7 @@ This page covers what stackyard does with your chart, the values it injects, wha
 2. It renders the chart client-side with the Helm v4 SDK, as a fresh install (`.Release.IsInstall` is true, `.Release.Revision` is 1). There is no cluster access, so `lookup` returns an empty result.
 3. Only outputs ending in `.yaml` or `.yml` count. `NOTES.txt` and other files are ignored.
 4. The output must be strict YAML. Duplicate keys are errors.
-5. Every object is checked against the guardrails in [the refusal table](#what-gets-refused). All violations are reported together in the Environment's `Deployed` condition, so you can fix them in one pass.
+5. Every object is checked against the guardrails in [the refusal table](#what-gets-refused). Violations are reported together in the Environment's `Deployed` condition (up to 20, then a count of the rest), so you can fix them in one pass.
 6. The objects are applied in Helm's install order, so a RoleBinding never lands before the Role it points at.
 
 Limits:
@@ -106,7 +106,12 @@ metadata:
 
 ## Keep the chart installable outside stackyard
 
-Use `default ""` on `clusterPrefix` (and on any other injected value your chart reads), so the same chart installs with plain `helm install` outside stackyard:
+Declare an empty `stackyard` map in your chart's `values.yaml`, then use `default ""` on each injected value your chart reads. Without the map, `.Values.stackyard.clusterPrefix` fails with a nil pointer error under plain `helm install`.
+
+```yaml
+# values.yaml
+stackyard: {}
+```
 
 ```yaml
 name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
@@ -168,7 +173,7 @@ Each row is one guardrail. The message in the condition names the object and the
 | A ClusterRole with `aggregationRule`, or an `rbac.authorization.k8s.io/aggregate-to-*` label | Would add rules to built-in roles such as `admin` and `edit`. | Remove them. |
 | A RoleBinding `roleRef` that is not a Role in the namespace or a prefixed ClusterRole | Binds to something you do not own. | Bind to a Role in the namespace or a prefixed ClusterRole. |
 | A RoleBinding or ClusterRoleBinding subject that is not a ServiceAccount in the environment namespace | Grants to users, groups or other namespaces. | Use a ServiceAccount in the environment namespace. |
-| A Role or ClusterRole rule that grants `*` or a fenced custom group | The apply identity's ceiling must bound it. | Remove the rule. See [chart-policy.md](chart-policy.md). |
+| A Role or ClusterRole rule that grants `*` or the API group of a custom kind, when the System's ChartPolicy allows custom kinds | Custom kinds are fenced by their CEL rules, which a broad grant would bypass. | Remove the rule. See [chart-policy.md](chart-policy.md). |
 | A custom resource that fails a ChartPolicy rule | The platform's CEL rules fence the kind. | Change the object to satisfy the rule. The rule's message says what it wants. |
 | A rendered manifest over the size limits, invalid YAML, or duplicate keys | Keeps rendering bounded and strict. | Fix the template output. |
 
@@ -264,6 +269,7 @@ While a Deployment is not ready, `Ready` is `False` with reason `WorkloadsNotAva
 | Message | Meaning |
 | --- | --- |
 | `<name> (missing)` | The Deployment is not in the namespace. |
+| `<Kind>/<name> (missing)` | A custom resource the chart renders is not in the namespace. |
 | `<name> (spec not yet observed)` | The controller has not seen the latest spec. |
 | `<name> (ProgressDeadlineExceeded: ...)` | The rollout timed out. The text after the colon is the Kubernetes message. |
 | `<name> (not Available)` | The Deployment has not reached Available. |
@@ -271,7 +277,7 @@ While a Deployment is not ready, `Ready` is `False` with reason `WorkloadsNotAva
 | `<Kind>/<name> (ready check failed: ...)` | The ready expression returned an error. |
 | `<Kind>/<name> (not ready)` | The ready expression returned false. |
 
-The check repeats every 10 seconds.
+While waiting, the check repeats every 10 seconds. Once Ready, it repeats about every 5 minutes.
 
 ## A complete minimal chart
 
@@ -363,7 +369,7 @@ spec:
 {{- end }}
 ```
 
-This chart needs no ChartPolicy, because it renders only allowed kinds. It installs outside stackyard too, because `.Values.stackyard.host` is then unset and the Ingress is skipped. The `image` value is the only one that would be empty outside stackyard; for a plain `helm install`, pass it yourself.
+This chart needs no ChartPolicy, because it renders only allowed kinds. It installs outside stackyard too, because `.Values.stackyard.host` is then unset and the Ingress is skipped. The `image` value is the only one that would be empty outside stackyard; for a plain `helm install`, pass it yourself with `--set stackyard.image=<repository>@sha256:<digest>`, which also creates the `stackyard` map the templates read.
 
 To look at the rendered output locally, run:
 
