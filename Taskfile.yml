@@ -1,0 +1,105 @@
+# Task (https://taskfile.dev) runs the dev and CI commands. `task --list` shows them.
+# Override a var on the command line, e.g. `task test ENVTEST_FLAGS=-i`, or from the environment.
+version: "3"
+
+vars:
+  K8S_VERSION: '{{.K8S_VERSION | default "1.37.0"}}'
+  GOLANGCI_LINT_VERSION: '{{.GOLANGCI_LINT_VERSION | default "v2.15.0"}}'
+  IMG: '{{.IMG | default "stackyard-manager:dev"}}'
+  # CI sets ENVTEST_FLAGS=-i (installed only) after prefetching the assets.
+  ENVTEST_FLAGS: '{{.ENVTEST_FLAGS | default ""}}'
+  E2E_CLUSTER: '{{.E2E_CLUSTER | default "stackyard-e2e"}}'
+
+tasks:
+  default:
+    silent: true
+    cmds:
+      - task --list
+
+  # test runs with envtest assets so the CRD validation tests execute.
+  # First run needs network (setup-envtest downloads kube-apiserver/etcd); -race needs gcc.
+  test:
+    desc: unit and envtest suite (-race)
+    cmds:
+      # Without assets the envtest suites skip and the run passes, so fail instead.
+      - |
+        assets="$(go tool setup-envtest use {{.ENVTEST_FLAGS}} -p path {{.K8S_VERSION}})"
+        test -n "$assets" || { echo "setup-envtest gave no assets path" >&2; exit 1; }
+        KUBEBUILDER_ASSETS="$assets" go test -race ./...
+
+  envtest:
+    desc: print the envtest assets path, for KUBEBUILDER_ASSETS
+    silent: true
+    cmds:
+      - go tool setup-envtest use {{.ENVTEST_FLAGS}} -p path {{.K8S_VERSION}}
+
+  fmt-check:
+    desc: fail if gofmt would change anything
+    cmds:
+      - test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+  vet:
+    desc: go vet
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: "golangci-lint (config: .golangci.yaml)"
+    cmds:
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}} run
+
+  generate:
+    desc: deepcopy, CRDs, RBAC, and their copy into the Helm chart
+    cmds:
+      - go tool controller-gen object paths=./api/...
+      - go tool controller-gen crd rbac:roleName=stackyard-manager paths=./... output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac
+      - hack/sync-chart.sh
+
+  verify-generate:
+    desc: fail if generated files are stale
+    deps: [generate]
+    cmds:
+      - test -z "$(git status --porcelain -- api config deploy)" || { git status --porcelain -- api config deploy; exit 1; }
+
+  build:
+    desc: build bin/stackyard-manager
+    cmds:
+      - CGO_ENABLED=0 go build -trimpath -o bin/stackyard-manager ./cmd/stackyard-manager
+
+  docker-build:
+    desc: build the manager image
+    cmds:
+      - docker build -t {{.IMG}} .
+
+  # helm-test lints the chart, compares the default render with its golden file
+  # and checks value combinations. helm-golden refreshes the golden file.
+  helm-test:
+    desc: lint and render-test the Helm chart
+    cmds:
+      - hack/helm-test.sh
+
+  helm-golden:
+    desc: refresh the chart's golden render
+    cmds:
+      - hack/helm-test.sh -update
+
+  quickstart:
+    desc: kind cluster + chart + examples/shop (see docs/getting-started.md)
+    cmds:
+      - hack/quickstart.sh
+
+  # e2e builds images, creates the kind cluster stackyard-e2e if missing and runs the
+  # suite. The cluster is left up for inspection; `task e2e-down` removes it.
+  e2e:
+    desc: kind e2e suite (cluster stays up; see e2e-down)
+    env:
+      E2E_CLUSTER: "{{.E2E_CLUSTER}}"
+    cmds:
+      - hack/e2e-setup.sh
+      - E2E_KUBECONFIG={{.ROOT_DIR}}/bin/e2e.kubeconfig go test -tags e2e ./test/e2e/... -count=1 -v -timeout 20m
+
+  e2e-down:
+    desc: delete the e2e kind cluster
+    cmds:
+      - kind delete cluster --name {{.E2E_CLUSTER}}
+      - rm -f bin/e2e.kubeconfig

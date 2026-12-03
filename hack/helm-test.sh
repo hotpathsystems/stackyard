@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Chart checks: lint, golden render of the defaults, and behaviour greps.
 #   hack/helm-test.sh            run the checks
-#   hack/helm-test.sh -update    refresh the golden file (make helm-golden)
+#   hack/helm-test.sh -update    refresh the golden file (task helm-golden)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -67,7 +67,7 @@ helm lint "$CHART" --strict --kube-version "$KV" >/dev/null
 echo "ok   helm lint --strict"
 
 if diff -u "$GOLDEN" <(printf '%s\n' "$default") >/dev/null; then echo "ok   golden default render"; else
-  echo "FAIL golden default render (make helm-golden to refresh):"
+  echo "FAIL golden default render (task helm-golden to refresh):"
   diff -u "$GOLDEN" <(printf '%s\n' "$default") | head -40 || true
   fail=1
 fi

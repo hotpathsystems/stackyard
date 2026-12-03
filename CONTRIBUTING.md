@@ -5,49 +5,54 @@
 ## Prerequisites
 
 - **Go**: the version in the `go` line of [go.mod](go.mod) (currently 1.27.4). Tools such as `controller-gen` and `setup-envtest` are pinned in the `tool` block of `go.mod` and run with `go tool`.
-- **gcc**: `make test` runs the race detector, which needs a C compiler.
-- **Docker**: builds the manager image (`make docker-build`) and the e2e images.
-- **kind**, **kubectl** and **Helm**: needed for `make e2e` and `make quickstart`. `make helm-test` needs only Go, because it installs the Helm version pinned in `go.mod`.
+- **Task**: runs the dev commands in [Taskfile.yml](Taskfile.yml). See [Task's installation guide](https://taskfile.dev/installation/), or install the version CI uses with Go: `go install github.com/go-task/task/v3/cmd/task@v3.54.0`.
+- **gcc**: `task test` runs the race detector, which needs a C compiler.
+- **Docker**: builds the manager image (`task docker-build`) and the e2e images.
+- **kind**, **kubectl** and **Helm**: needed for `task e2e` and `task quickstart`. `task helm-test` needs only Go, because it installs the Helm version pinned in `go.mod`.
 
-The first `make test` downloads the envtest assets (`kube-apiserver` and `etcd`) and needs network access. They are cached afterwards. The Kubernetes version is set by `K8S_VERSION` (default 1.37.0).
+The first `task test` downloads the envtest assets (`kube-apiserver` and `etcd`) and needs network access. They are cached afterwards. The Kubernetes version is set by `K8S_VERSION` (default 1.37.0).
 
-## Make targets
+## Tasks
 
-Run `make help` for the list. The useful ones:
+Run `task --list` for the list. The useful ones:
 
-| Target | What it does |
+| Task | What it does |
 |---|---|
-| `make fmt-check` | Fails if `gofmt` would change anything. |
-| `make vet` | Runs `go vet ./...`. |
-| `make test` | Runs the unit and envtest suite with `-race`. |
-| `make generate` | Regenerates deepcopy code, CRDs and RBAC, and copies them into the Helm chart. See [Generated files](#generated-files). |
-| `make verify-generate` | Runs `generate`, then fails if that changed anything under `api`, `config` or `deploy`. |
-| `make helm-test` | Lints the chart and compares its default render with the golden file. Also runs behaviour checks on value combinations. |
-| `make helm-golden` | Rewrites the chart's golden file. Use it only after an intended chart change. |
-| `make build` | Builds `bin/stackyard-manager`. |
-| `make docker-build` | Builds the manager image (`IMG`, default `stackyard-manager:dev`). |
-| `make e2e` | Builds the images, (re)creates the kind cluster `stackyard-e2e`, and runs the e2e suite. The cluster stays up afterwards. |
-| `make e2e-down` | Deletes the e2e kind cluster. Set `E2E_CLUSTER` to delete a different one. |
-| `make quickstart` | Creates a kind cluster, installs the chart and applies `examples/shop`. |
+| `task fmt-check` | Fails if `gofmt` would change anything. |
+| `task vet` | Runs `go vet ./...`. |
+| `task lint` | Runs golangci-lint (`GOLANGCI_LINT_VERSION`, default v2.15.0) with the config in `.golangci.yaml`. |
+| `task test` | Runs the unit and envtest suite with `-race`. |
+| `task envtest` | Prints the envtest assets path, for `KUBEBUILDER_ASSETS`. |
+| `task generate` | Regenerates deepcopy code, CRDs and RBAC, and copies them into the Helm chart. See [Generated files](#generated-files). |
+| `task verify-generate` | Runs `generate`, then fails if that changed anything under `api`, `config` or `deploy`. |
+| `task helm-test` | Lints the chart and compares its default render with the golden file. Also runs behaviour checks on value combinations. |
+| `task helm-golden` | Rewrites the chart's golden file. Use it only after an intended chart change. |
+| `task build` | Builds `bin/stackyard-manager`. |
+| `task docker-build` | Builds the manager image (`IMG`, default `stackyard-manager:dev`). |
+| `task e2e` | Builds the images, creates the kind cluster `stackyard-e2e` if it is missing, and runs the e2e suite. The cluster stays up afterwards. |
+| `task e2e-down` | Deletes the e2e kind cluster. Set `E2E_CLUSTER` to delete a different one. |
+| `task quickstart` | Creates a kind cluster, installs the chart and applies `examples/shop`. |
+
+Set variables on the command line, such as `task test K8S_VERSION=1.36.0`, or in the environment.
 
 Common checks before a PR:
 
 ```sh
-make fmt-check vet test helm-test
-make verify-generate
+task fmt-check vet lint test helm-test
+task verify-generate
 ```
 
 To run a single package's tests with the envtest assets:
 
 ```sh
-KUBEBUILDER_ASSETS="$(make -s envtest)" go test -race ./internal/render/
+KUBEBUILDER_ASSETS="$(task envtest)" go test -race ./internal/render/
 ```
 
 ### Golden files
 
 There are two kinds, and both are refreshed with an explicit update step:
 
-- **Chart render.** `deploy/helm/stackyard/testdata/default.golden.yaml`. If `make helm-test` reports a diff after an intended chart change, review the diff, then run `make helm-golden` and commit the file.
+- **Chart render.** `deploy/helm/stackyard/testdata/default.golden.yaml`. If `task helm-test` reports a diff after an intended chart change, review the diff, then run `task helm-golden` and commit the file.
 - **Go render tests.** Files under `internal/render/testdata/`, such as `good.golden.yaml`. Rewrite them with `go test ./internal/render/ -update`, and review the diff before committing.
 
 ## Repository layout
@@ -66,7 +71,7 @@ There are two kinds, and both are refreshed with an explicit update step:
 | `config/` | Sources for the chart: `crd/bases/` (generated), `rbac/` (`role.yaml` generated, the rest hand-written, `examples/` for admin Roles), and `policy/` (hand-written admission policies). |
 | `deploy/helm/stackyard/` | The Helm chart, the install path. `templates/crds`, `templates/rbac` and `templates/policy` are copies of `config/`. |
 | `examples/` | Sample Systems, Environments and charts: `shop`, `shop-pg`, `informer`, `custom-kinds`, `chartpolicy`, `bad` (must be refused), `github-actions`. |
-| `hack/` | Scripts run by make targets and CI, such as `helm-test.sh`, `sync-chart.sh`, `quickstart.sh` and `e2e-setup.sh`. `hack/e2e/` holds cluster manifests for the e2e suite. |
+| `hack/` | Scripts run by tasks and CI, such as `helm-test.sh`, `sync-chart.sh`, `quickstart.sh` and `e2e-setup.sh`. `hack/e2e/` holds cluster manifests for the e2e suite. |
 | `test/e2e/` | The kind-based e2e suite (build tag `e2e`). `test/e2e/fakegithub/` serves the examples as fake commits. |
 | `docs/` | User documentation. |
 
@@ -79,7 +84,7 @@ Never edit these by hand:
 - `config/rbac/role.yaml`
 - `deploy/helm/stackyard/templates/crds/`, `templates/rbac/` and `templates/policy/`
 
-Edit the Go markers or the hand-written sources instead (`config/policy/`, the other files in `config/rbac/`, and `config/rbac/examples/`), then run `make generate`. `hack/sync-chart.sh` copies the CRDs, RBAC and policies into the chart. It also adds the `crds.install` wrapper and `helm.sh/resource-policy: keep` to the CRDs, and sets the manager's ServiceAccount name in the policies. CI runs `verify-generate`, so a stale generated file fails the build.
+Edit the Go markers or the hand-written sources instead (`config/policy/`, the other files in `config/rbac/`, and `config/rbac/examples/`), then run `task generate`. `hack/sync-chart.sh` copies the CRDs, RBAC and policies into the chart. It also adds the `crds.install` wrapper and `helm.sh/resource-policy: keep` to the CRDs, and sets the manager's ServiceAccount name in the policies. CI runs `verify-generate`, so a stale generated file fails the build.
 
 ## Conventions
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies the generated CRDs, the manager/apply RBAC and the admission policies
-# from config/ into the Helm chart (run by `make generate`, so
-# `make verify-generate` catches drift). The chart files under templates/crds,
+# from config/ into the Helm chart (run by `task generate`, so
+# `task verify-generate` catches drift). The chart files under templates/crds,
 # templates/rbac and templates/policy are never edited by hand. Changes made on
 # the way:
 #   - CRDs: wrapped in `crds.install`, annotated helm.sh/resource-policy: keep

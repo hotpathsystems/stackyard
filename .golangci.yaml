@@ -1,4 +1,4 @@
-# golangci-lint v2. The version is pinned in the Makefile (GOLANGCI_LINT_VERSION).
+# golangci-lint v2. The version is pinned in Taskfile.yml (GOLANGCI_LINT_VERSION).
 version: "2"
 run:
   # Lint the kind e2e suite too.
