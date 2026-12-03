@@ -116,6 +116,8 @@ const (
 	RuleIngressBackend        Rule = "ingress-backend"
 	RuleIngressPath           Rule = "ingress-path"
 	RuleIngressAnnotation     Rule = "ingress-annotation"
+	RuleCustomKind            Rule = "custom-kind"
+	RuleCustomKindGrant       Rule = "custom-kind-grant"
 )
 
 // Violation is one guardrail an object broke. Rule is a stable identifier,
@@ -158,14 +160,18 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 	}
 	rbac, isRBAC := rbacKinds[key]
 	isIngress := key == PreviewIngressKind
+	custom, isCustom := in.Custom[key]
 	switch {
+	case isCustom && custom.Unusable != "":
+		add(RuleKindNotAllowed, "%s", custom.Unusable)
+		return v
 	case isIngress && in.Preview.Host == "":
 		add(RuleKindNotAllowed, "Ingress is not allowed: preview Ingress is not enabled on this cluster")
 		return v
 	case isRBAC && !slices.Contains(in.AllowRBAC, rbac):
 		add(RuleKindNotAllowed, "%s not allowed for System %s; ask your platform admin to add it to a ChartPolicy", rbac, in.System)
 		return v
-	case !isRBAC && !isIngress && !AllowedKinds[key]:
+	case !isRBAC && !isIngress && !isCustom && !AllowedKinds[key]:
 		add(RuleKindNotAllowed, "kind is not allowed (not on the allowlist, or cluster-scoped)")
 		return v
 	}
@@ -181,7 +187,10 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 		}
 	}
 	if isRBAC {
-		v = append(v, validateRBAC(o, key, rbac, ns)...)
+		v = append(v, validateRBAC(o, key, rbac, ns, in.Custom)...)
+	}
+	if isCustom {
+		v = append(v, validateCustom(o, key, custom, in)...)
 	}
 	switch key {
 	case "v1/Service":
@@ -339,10 +348,59 @@ func validatePodSpec(kind, name string, ps *corev1.PodSpec) []Violation {
 	return v
 }
 
+// validateCustom evaluates every rule of a custom kind against the object and
+// reports all that fail.
+func validateCustom(o *unstructured.Unstructured, key string, k CustomKind, in Input) []Violation {
+	vars := map[string]any{
+		"object": o.Object, "environment": in.Environment,
+		"system": in.System, "previewHost": in.Preview.Host, "previewDomain": in.Preview.Domain,
+	}
+	var v []Violation
+	for i, r := range k.Rules {
+		ok, err := evalBool(r.prog, vars)
+		switch {
+		case err != nil:
+			v = append(v, Violation{RuleCustomKind, key, o.GetName(), fmt.Sprintf("rule %d (%s) could not be evaluated: %v", i, r.Message, err)})
+		case !ok:
+			v = append(v, Violation{RuleCustomKind, key, o.GetName(), r.Message})
+		}
+	}
+	return v
+}
+
+// validateRoleGrants refuses a chart Role or ClusterRole that names the group
+// of a fenced custom kind (or "*"): the apply identity's ceiling must grant
+// those kinds, so such a role could hand pods unfenced write access to them.
+func validateRoleGrants(o *unstructured.Unstructured, key string, custom map[string]CustomKind) []Violation {
+	if len(custom) == 0 {
+		return nil
+	}
+	fenced := map[string]bool{}
+	for k := range custom {
+		g, _, _ := strings.Cut(k, "/")
+		fenced[g] = true
+	}
+	rules, _, _ := unstructured.NestedSlice(o.Object, "rules")
+	var v []Violation
+	seen := map[string]bool{}
+	for _, r := range rules {
+		m, _ := r.(map[string]any)
+		groups, _ := m["apiGroups"].([]any)
+		for _, g := range groups {
+			g, _ := g.(string)
+			if (g == "*" || fenced[g]) && !seen[g] {
+				seen[g] = true
+				v = append(v, Violation{RuleCustomKindGrant, key, o.GetName(), fmt.Sprintf("rules may not grant %s: its kinds are fenced by a ChartPolicy", g)})
+			}
+		}
+	}
+	return v
+}
+
 // validateRBAC applies the ChartPolicy rules (docs/design/chart-policy.md) to
 // one RBAC object. How much a Role may grant is not checked here: the apply
 // identity's ceiling bounds it when it is applied.
-func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, ns string) []Violation {
+func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, ns string, custom map[string]CustomKind) []Violation {
 	var v []Violation
 	add := func(rule Rule, format string, a ...any) {
 		v = append(v, Violation{Rule: rule, Kind: key, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})
@@ -353,7 +411,10 @@ func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, n
 		if o.GetName() == applyServiceAccount {
 			add(RuleApplyServiceAccount, "ServiceAccount may not be named %s", applyServiceAccount)
 		}
+	case v1.ChartKindRole:
+		v = append(v, validateRoleGrants(o, key, custom)...)
 	case v1.ChartKindClusterRole:
+		v = append(v, validateRoleGrants(o, key, custom)...)
 		if !strings.HasPrefix(o.GetName(), prefix) {
 			add(RuleClusterPrefix, "name must start with the environment's clusterPrefix %q", prefix)
 		}

@@ -43,6 +43,8 @@ type Input struct {
 	AllowRBAC []v1.ChartKind
 	// Preview allows one Ingress host per environment; zero means no Ingress.
 	Preview PreviewInput
+	// Custom are the ChartPolicy custom kinds, keyed by "group/version/Kind".
+	Custom map[string]CustomKind
 }
 
 // PreviewInput is the cluster's preview Ingress fence for one environment.
@@ -50,6 +52,7 @@ type PreviewInput struct {
 	Host        string   // the only host the environment may claim; "" turns Ingress off
 	Class       string   // required spec.ingressClassName
 	Annotations []string // the exact annotation keys an Ingress may carry
+	Domain      string   // the preview domain; "" when previews are off
 }
 
 // maxShownViolations bounds Error() so a condition message stays far below

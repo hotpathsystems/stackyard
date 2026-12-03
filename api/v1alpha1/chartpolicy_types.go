@@ -99,8 +99,9 @@ type CustomKind struct {
 	Kind string `json:"kind"`
 
 	// Rules must all evaluate to true for every object of this kind a chart
-	// renders. Each is a CEL expression over object (the rendered object),
-	// namespace, environment, system ("<namespace>/<name>"), previewHost and
+	// renders. Each is a CEL expression over object (the rendered object, its
+	// metadata.namespace already set to the environment namespace),
+	// environment, system ("<namespace>/<name>"), previewHost and
 	// previewDomain ("" when preview Ingress is off). A rule that errors fails.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=16
