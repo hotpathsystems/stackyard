@@ -94,7 +94,7 @@ func observeRateLimit(h http.Header, f func(int)) {
 
 // newRequest builds an authenticated GET for an API path.
 func newRequest(ctx context.Context, baseURL, token, apiPath, accept string) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+apiPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+apiPath, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}

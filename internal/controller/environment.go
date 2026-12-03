@@ -176,7 +176,7 @@ func jitter(d time.Duration) time.Duration {
 	if d < 10 {
 		return d
 	}
-	return d + rand.N(d/10)
+	return d + rand.N(d/10) //nolint:gosec // G404: jitter, not a secret
 }
 
 // SetupWithManager registers the reconciler. It watches Environments (spec
@@ -374,7 +374,7 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				if err != nil {
 					return res, err // a real deploy error is never dropped for a routine race
 				}
-				return ctrl.Result{RequeueAfter: conflictRetry + rand.N(conflictRetry)}, nil
+				return ctrl.Result{RequeueAfter: conflictRetry + rand.N(conflictRetry)}, nil //nolint:gosec // G404: jitter, not a secret
 			}
 			failed("StatusPatch")
 			if err != nil {
@@ -666,7 +666,7 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 		reason, msg, terminal = ReasonInvalidRef, err.Error(), true
 	case errors.As(err, &rl):
 		reason, msg = v1.ReasonRateLimited, err.Error()
-		res.RequeueAfter = max(rl.Reset.Sub(r.now()), time.Second) + rand.N(10*time.Second)
+		res.RequeueAfter = max(rl.Reset.Sub(r.now()), time.Second) + rand.N(10*time.Second) //nolint:gosec // G404: jitter, not a secret
 	case errors.Is(err, github.ErrNotFound):
 		reason, msg, res.RequeueAfter = ReasonRefNotFound, err.Error(), refRetry
 	case errors.Is(err, registry.ErrImageNotFound):
@@ -913,7 +913,7 @@ func chartFault(moving bool, err error) (ctrl.Result, error) {
 
 // inventoryDeployments reads, uncached, every Deployment in the applied
 // inventory. Missing ones are reported by name.
-func (r *EnvironmentReconciler) inventoryDeployments(ctx context.Context, env *v1.Environment) (deps []*appsv1.Deployment, missing []string, err error) {
+func (r *EnvironmentReconciler) inventoryDeployments(ctx context.Context, env *v1.Environment) (deploys []*appsv1.Deployment, missing []string, err error) {
 	if env.Status.Namespace == "" {
 		return nil, nil, nil
 	}
@@ -928,10 +928,10 @@ func (r *EnvironmentReconciler) inventoryDeployments(ctx context.Context, env *v
 		case err != nil:
 			return nil, nil, fmt.Errorf("get deployment %q: %w", ref.Name, err)
 		default:
-			deps = append(deps, &d)
+			deploys = append(deploys, &d)
 		}
 	}
-	return deps, missing, nil
+	return deploys, missing, nil
 }
 
 // missingCRD reports whether err refuses an object of a custom kind whose CRD is not installed.
@@ -973,7 +973,7 @@ func (r *EnvironmentReconciler) customInput(policy policyDecision) (map[string]r
 // objects of every custom kind the policy allows (a kind without a ready expression uses the default check).
 func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environment, policy policyDecision) (ctrl.Result, error) {
 	defer phase("readiness")()
-	deps, missing, err := r.inventoryDeployments(ctx, env)
+	deploys, missing, err := r.inventoryDeployments(ctx, env)
 	if err != nil {
 		failed("ListDeployments")
 		return ctrl.Result{}, err
@@ -982,7 +982,7 @@ func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environme
 	for _, m := range missing {
 		waiting = append(waiting, m+" (missing)")
 	}
-	for _, d := range deps {
+	for _, d := range deploys {
 		if reason := notAvailable(d); reason != "" {
 			waiting = append(waiting, d.Name+" ("+reason+")")
 		}

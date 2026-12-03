@@ -55,7 +55,7 @@ const (
 	labelEnvUID   = "stackyard.dev/environment-uid"
 	annConfigured = "stackyard.dev/configured"
 	// annPasswordApplied marks a direct-mode password Secret whose password the role has.
-	annPasswordApplied = "stackyard.dev/password-applied"
+	annPasswordApplied = "stackyard.dev/password-applied" //nolint:gosec // G101: an annotation name, not a credential
 )
 
 var (
@@ -75,8 +75,9 @@ type Provider struct {
 	// Timeout bounds the wait for the CNPG CRs; DefaultTimeout when zero.
 	Timeout time.Duration
 	Now     func() time.Time // time.Now when nil
-	// Dial opens an admin connection; pgx when nil. serverName, when set,
-	// replaces the DSN host in the certificate check.
+	// Dial opens an admin connection; pgx when nil. serverName, when set and
+	// caPEM is given, replaces the DSN host in the certificate check; without
+	// caPEM it is ignored.
 	Dial func(ctx context.Context, dsn string, caPEM []byte, serverName string) (conn, error)
 
 	locks   sync.Map // string -> *sync.Mutex
@@ -126,15 +127,15 @@ func connLimit(s *v1.PostgresClassSpec) int64 {
 }
 
 // intParam reads an integer cluster parameter, or def when it is unset. A
-// value that is not an integer >= min is an error.
-func intParam(cluster *unstructured.Unstructured, key string, def, min int64) (int64, error) {
+// value that is not an integer >= least is an error.
+func intParam(cluster *unstructured.Unstructured, key string, def, least int64) (int64, error) {
 	v, found, err := unstructured.NestedString(cluster.Object, "spec", "postgresql", "parameters", key)
 	if err != nil || !found {
 		return def, err
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n < min {
-		return 0, fmt.Errorf("cluster %s %q is not an integer >= %d", key, v, min)
+	if err != nil || n < least {
+		return 0, fmt.Errorf("cluster %s %q is not an integer >= %d", key, v, least)
 	}
 	return n, nil
 }

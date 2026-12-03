@@ -96,9 +96,9 @@ func (a *Applier) Apply(ctx context.Context, env *v1.Environment, ns string, obj
 	inv := make([]v1.InventoryRef, 0, len(objs))
 	seen := map[v1.InventoryRef]bool{}
 	for _, o := range objs {
-		if want := ns; IsClusterScoped(o.GroupVersionKind().Group, o.GetKind()) {
-			want = "" // cluster-scoped: render guarantees it has no namespace
-			if o.GetNamespace() != want {
+		if IsClusterScoped(o.GroupVersionKind().Group, o.GetKind()) {
+			// cluster-scoped: render guarantees it has no namespace
+			if o.GetNamespace() != "" {
 				return unionRefs(prev, inv), fmt.Errorf("%s %q is cluster-scoped but has namespace %q", o.GetKind(), o.GetName(), o.GetNamespace())
 			}
 		} else if o.GetNamespace() != ns {

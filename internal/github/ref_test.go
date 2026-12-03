@@ -172,7 +172,7 @@ func TestPullRequestHead(t *testing.T) {
 
 // Real GitHub answers an unknown ref on the commits endpoint with 422, not 404.
 func TestCommitSHAUnknownRef422(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = w.Write([]byte(`{"message":"No commit found for SHA: nope","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit"}`))
 	}))

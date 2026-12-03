@@ -1,0 +1,172 @@
+# golangci-lint v2. The version is pinned in the Makefile (GOLANGCI_LINT_VERSION).
+version: "2"
+run:
+  # Lint the kind e2e suite too.
+  build-tags:
+    - e2e
+linters:
+  # On top of the standard set (errcheck, govet, ineffassign, staticcheck, unused).
+  enable:
+    - errorlint
+    - exhaustive
+    - gocheckcompilerdirectives
+    - gocritic
+    - godox
+    - gosec
+    - iface
+    - importas
+    - intrange
+    - musttag
+    - noctx
+    - perfsprint
+    - revive
+    - sloglint
+    - tagliatelle
+    - thelper
+    - tparallel
+    - unconvert
+    - usestdlibvars
+    - usetesting
+  settings:
+    gocritic:
+      enable-all: true
+      disabled-checks:
+        - unnamedResult
+        # Perf-only, and reconciles are bound by API round trips, not copies.
+        - hugeParam
+        - rangeValCopy
+        # Flags `if err := f(); client.IgnoreNotFound(err) != nil`, the
+        # controller-runtime idiom.
+        - uncheckedInlineErr
+    iface:
+      enable:
+        - identical
+        # Not `unused`: it is per package, so it flags interfaces that other
+        # packages type-assert to (deps.Noter).
+    revive:
+      confidence: 0.1
+      # Listing rules replaces revive's defaults, so they are listed here.
+      # Left out: exported and package-comments (doc comments, as ST1000 and
+      # ST1020-22 above), and early-return: it wants the last check in a loop
+      # turned into `if !c { continue }`, so a check appended after it
+      # (validate.go's guardrail list) would silently be skipped.
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+          arguments:
+            - allowTypesBefore: '*testing.T'
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: filename-format
+          arguments:
+            - ^[_a-z][_a-z0-9]*\.go$
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: var-declaration
+        - name: var-naming
+    sloglint:
+      static-msg: true
+      key-naming-case: snake
+      forbidden-keys:
+        - time
+        - level
+        - msg
+        - source
+        - error
+    staticcheck:
+      checks:
+        # The golangci-lint defaults ...
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        # ... and De Morgan rewrites, which read worse here
+        # (`!(insecure && scheme == "http")`).
+        - -QF1001
+    usetesting:
+      os-temp-dir: true
+      # t.Context() is cancelled before t.Cleanup runs, and most of these
+      # contexts are the deletes inside cleanups.
+      context-background: false
+      context-todo: false
+    importas:
+      alias:
+        - pkg: k8s.io/api/core/v1
+          alias: corev1
+        - pkg: k8s.io/apimachinery/pkg/apis/meta/v1
+          alias: metav1
+        - pkg: k8s.io/api/apps/v1
+          alias: appsv1
+        - pkg: k8s.io/apimachinery/pkg/api/errors
+          alias: apierrors
+        - pkg: k8s.io/api/rbac/v1
+          alias: rbacv1
+        - pkg: k8s.io/api/networking/v1
+          alias: networkingv1
+        - pkg: k8s.io/api/authorization/v1
+          alias: authorizationv1
+        - pkg: k8s.io/client-go/kubernetes/scheme
+          alias: clientgoscheme
+        - pkg: sigs.k8s.io/controller-runtime
+          alias: ctrl
+        - pkg: github.com/hotpathsystems/stackyard/api/v1alpha1
+          alias: v1
+    tagliatelle:
+      case:
+        rules:
+          # Kubernetes API fields are lowerCamel.
+          json: goCamel
+          yaml: goCamel
+  exclusions:
+    presets:
+      - comments
+      - std-error-handling
+    rules:
+      # Test fixtures: fake credentials, small-int conversions, reading and walking testdata,
+      # the golden file's mode, and a fake DNS server that bounds-checks by hand.
+      - path: _test\.go$
+        linters:
+          - gosec
+        text: G101|G115|G122|G304|G306|G602
+      # The kind e2e harness and its fake GitHub server never ship. SHA-1 there
+      # is git's object id.
+      - path: ^test/e2e/
+        linters:
+          - gosec
+      # Migrations that change behaviour, not lint fixes: the events/v1 recorder
+      # needs new RBAC, typed Apply needs apply configurations, and
+      # scheme.Builder is still the kubebuilder scaffold.
+      - linters:
+          - staticcheck
+        text: 'SA1019: .*(GetEventRecorderFor|client\.Apply|scheme\.Builder) is deprecated'
+formatters:
+  enable:
+    - gofmt
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/hotpathsystems/stackyard)
+      custom-order: true
+    gofmt:
+      rewrite-rules:
+        - pattern: interface{}
+          replacement: any

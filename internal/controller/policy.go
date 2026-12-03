@@ -83,9 +83,7 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 		if !slices.Contains(s.Namespaces, ns) || len(s.Systems) > 0 && !slices.Contains(s.Systems, name) {
 			continue
 		}
-		for _, k := range p.Spec.AllowKinds {
-			d.Kinds = append(d.Kinds, k)
-		}
+		d.Kinds = append(d.Kinds, p.Spec.AllowKinds...)
 		for _, k := range p.Spec.CustomKinds {
 			gvk, ok := v1.ParseCustomKind(k.Kind)
 			if !ok {
@@ -102,7 +100,7 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 				ck.Ready, err = render.CompileReady(k.Ready)
 			}
 			if err != nil {
-				return policyDecision{}, fmt.Errorf("%w: ChartPolicy %s, custom kind %s: %v", errPolicyRuleInvalid, p.Name, k.Kind, err)
+				return policyDecision{}, fmt.Errorf("%w: ChartPolicy %s, custom kind %s: %v", errPolicyRuleInvalid, p.Name, k.Kind, err) //nolint:errorlint // only errPolicyRuleInvalid may classify this; the CEL error is text
 			}
 			customBy[gk] = p.Name
 			d.Custom = append(d.Custom, ck)

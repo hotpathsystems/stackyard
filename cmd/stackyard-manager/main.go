@@ -77,7 +77,7 @@ func loadToken(path string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator supplies this path by flag
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		slog.Warn("github token file does not exist; GitHub access is unauthenticated and rate limited", "file", path)
@@ -233,7 +233,7 @@ func run() error {
 			return err
 		}
 		for _, w := range warnings {
-			slog.Warn(w)
+			slog.Warn("registry auth file", "warning", w)
 		}
 	}
 	token, err := loadToken(*githubToken)
@@ -317,7 +317,7 @@ func run() error {
 	if err := rec.SetupWithManager(ctx, mgr); err != nil {
 		return fmt.Errorf("setup environment reconciler: %w", err)
 	}
-	log.Info("starting manager", "maxConcurrentReconciles", *maxConcurrent)
+	log.Info("starting manager", "max_concurrent_reconciles", *maxConcurrent)
 
 	return mgr.Start(ctx)
 }

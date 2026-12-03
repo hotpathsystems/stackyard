@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,8 +58,9 @@ func (f *fakeRefs) CommitSHA(_ context.Context, repo, ref string) (string, error
 }
 
 func (f *fakeRefs) PullRequestHead(_ context.Context, repo string, n int32) (github.PRHead, error) {
-	f.calls = append(f.calls, repo+"#"+string(rune('0'+n)))
-	if h, ok := f.prs[repo+"#"+string(rune('0'+n))]; ok {
+	key := repo + "#" + strconv.Itoa(int(n))
+	f.calls = append(f.calls, key)
+	if h, ok := f.prs[key]; ok {
 		return h, nil
 	}
 	return github.PRHead{}, github.ErrNotFound

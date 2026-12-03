@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/sha256"
@@ -151,7 +152,7 @@ func TestScramVerifierMatchesRFC7677(t *testing.T) {
 	for i := range proof {
 		key[i] = proof[i] ^ sig[i]
 	}
-	if h := sha256.Sum256(key); string(h[:]) != string(stored) {
+	if h := sha256.Sum256(key); !bytes.Equal(h[:], stored) {
 		t.Error("StoredKey does not validate the RFC 7677 ClientProof")
 	}
 	if got := base64.StdEncoding.EncodeToString(mac(server)); got != serverSig {
@@ -217,5 +218,5 @@ func verifierMatches(t *testing.T, verifier, password string) bool {
 		return h.Sum(nil)
 	}
 	clientKey := sha256.Sum256(mac("Client Key"))
-	return string(clientKey[:]) == string(stored) && hmac.Equal(mac("Server Key"), server)
+	return bytes.Equal(clientKey[:], stored) && hmac.Equal(mac("Server Key"), server)
 }

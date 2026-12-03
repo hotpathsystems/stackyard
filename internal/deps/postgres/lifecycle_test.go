@@ -1,8 +1,11 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -172,8 +175,8 @@ func TestTLSIsVerifiedWithTheClusterCA(t *testing.T) {
 			t.Errorf("connection %d got no CA", i)
 		}
 	}
-	if string(b["ca.crt"]) != string(caSecret().Data["ca.crt"]) || !strings.Contains(string(b["uri"]), "sslmode=verify-full") {
-		t.Errorf("binding does not carry the CA / verify-full: %v", keys(b))
+	if !bytes.Equal(b["ca.crt"], caSecret().Data["ca.crt"]) || !strings.Contains(string(b["uri"]), "sslmode=verify-full") {
+		t.Errorf("binding does not carry the CA / verify-full: %v", slices.Sorted(maps.Keys(b)))
 	}
 }
 

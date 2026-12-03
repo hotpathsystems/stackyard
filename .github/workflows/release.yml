@@ -49,7 +49,7 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
             --jq '.check_runs[] | [.name, .conclusion] | @tsv' >"$RUNNER_TEMP/checks.tsv"
           cat "$RUNNER_TEMP/checks.tsv"
-          for job in fmt-check vet verify-generate test helm-test e2e image govulncheck; do
+          for job in fmt-check vet lint verify-generate test helm-test e2e image govulncheck; do
             grep -qxP "$job\tsuccess" "$RUNNER_TEMP/checks.tsv" || { echo "CI job $job has not succeeded for $GITHUB_SHA" >&2; exit 1; }
           done
       # The lock: creating a ref fails if it exists, so a version already used,

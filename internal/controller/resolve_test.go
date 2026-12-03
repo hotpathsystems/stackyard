@@ -171,7 +171,7 @@ func TestResolveReasons(t *testing.T) {
 		{"rate limited", useRef2, func(f *fakeRefs) {
 			f.set("", &github.RateLimitedError{Reset: now.Add(2 * time.Minute)})
 		}, nil, "RateLimited", requeue, [2]time.Duration{2 * time.Minute, 2*time.Minute + 10*time.Second}},
-		{"github transport error", useRef2, func(f *fakeRefs) { f.set("", errors.New(`Get "http://internal.example/x": body {"secret":1}`)) }, nil, "ResolveFailed", retry, [2]time.Duration{}},
+		{"github transport error", useRef2, func(f *fakeRefs) { f.set("", errors.New(`Get "http://internal.example/x": body {"secret":1}`)) }, nil, "ResolveFailed", retry, [2]time.Duration{}}, //nolint:revive // net/http's own error text
 		{"invalid ref", useRef2, func(f *fakeRefs) { f.set("", fmt.Errorf("%w: ref", github.ErrInvalidRef)) }, nil, "InvalidRef", terminal, [2]time.Duration{}},
 		{"registry not allowed", func(_ *v1.System, e *v1.Environment) { e.Spec.Components["web"] = v1.ComponentOverride{Ref: "main"} },
 			func(f *fakeRefs) { f.set(commitGood, nil) }, registry.ErrRegistryNotAllowed, "RegistryNotAllowed", terminal, [2]time.Duration{}},
@@ -230,6 +230,7 @@ func useRef2(_ *v1.System, e *v1.Environment) { useRef(e) }
 // (allowing only pg-stub and ext-stub) and binds override when set. Classes
 // pg-stub and ext-stub exist; pg-absent does not.
 func withDep(t *testing.T, def, override string) func(*v1.System, *v1.Environment) {
+	t.Helper()
 	return func(s *v1.System, e *v1.Environment) {
 		ensureClass(t, "pg-stub", v1.DependencyTypePostgres)
 		ensureClass(t, "ext-stub", v1.DependencyTypeExternal)
@@ -308,7 +309,12 @@ func TestManagerWakesOnDependencyClass(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
-	defer func() { cancel(); <-done }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("manager: %v", err)
+		}
+	}()
 
 	ns := newNS(t)
 	class := "pg-late-" + ns

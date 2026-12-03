@@ -3,13 +3,13 @@ package controller
 import (
 	"errors"
 	"fmt"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -211,7 +211,7 @@ func TestRemovedDependencyIsDeprovisionedAndPruned(t *testing.T) {
 
 // Two dependencies of one System on the same cluster share the environment's
 // single database and role: removing one must not drop what the other uses.
-func testSharedTargetIsNotDeprovisioned(t *testing.T, class string) {
+func testSharedTargetIsNotDeprovisioned(t *testing.T, class string) { //nolint:thelper // a shared test body: failures should point here
 	f := newFake()
 	r, env := fixture(t, commitGood, func(s *v1.System, _ *v1.Environment) {
 		ensureClass(t, class, v1.DependencyTypePostgres)
@@ -287,7 +287,7 @@ func TestTargetOfDirectClassesIsPerAdminSecret(t *testing.T) {
 	if target(direct("n", "a")) == target(direct("n", "b")) || target(direct("n", "a")) == target(direct("m", "a")) {
 		t.Error("direct classes with different admin Secrets must have different targets")
 	}
-	if target(direct("n", "a")) != target(direct("n", "a")) {
+	if a, b := target(direct("n", "a")), target(direct("n", "a")); a != b {
 		t.Error("the same admin Secret must be the same target")
 	}
 	if target(direct("n", "a")) == target(cnpg) {

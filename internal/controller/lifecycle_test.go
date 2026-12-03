@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -428,8 +428,8 @@ func shopSystem(class string) *v1.System {
 
 func TestCapacity(t *testing.T) {
 	two := int32(2)
-	class := func(max *int32) map[string]v1.DependencyClass {
-		return map[string]v1.DependencyClass{"pg": {Spec: v1.DependencyClassSpec{MaxEnvironments: max}}}
+	class := func(limit *int32) map[string]v1.DependencyClass {
+		return map[string]v1.DependencyClass{"pg": {Spec: v1.DependencyClassSpec{MaxEnvironments: limit}}}
 	}
 	deployed := func(e *v1.Environment) { e.Status.AppliedRevision = "rev" }
 	deleting := func(e *v1.Environment) {
@@ -548,7 +548,7 @@ func TestMetrics(t *testing.T) {
 		mk("cap", "team", func(e *v1.Environment) {
 			e.Status.Conditions = []metav1.Condition{cond(CondReady, metav1.ConditionFalse, "CapacityExceeded")}
 		}),
-		mk("fresh", "team", func(e *v1.Environment) {}),
+		mk("fresh", "team", func(*v1.Environment) {}),
 		mk("term", "team", func(e *v1.Environment) { e.DeletionTimestamp = &deleting; e.Finalizers = []string{Finalizer} }),
 		mk("term-nofin", "other", func(e *v1.Environment) { e.DeletionTimestamp = &deleting; e.Finalizers = []string{"other.dev/f"} }),
 		mk("term-old", "team", func(e *v1.Environment) {
@@ -557,7 +557,7 @@ func TestMetrics(t *testing.T) {
 			e.Finalizers = []string{Finalizer}
 		}),
 	)
-	var cl client.Client = l.c
+	cl := l.c
 	c := &envCollector{now: func() time.Time { return t0 }}
 	c.reader.Store(&cl)
 
@@ -786,7 +786,7 @@ func TestCollectorSurfacesListFailure(t *testing.T) {
 
 func TestCollectorConcurrentScrapes(t *testing.T) {
 	l := newLC(t, capEnv("a", 0, nil), capEnv("b", 1, nil))
-	var cl client.Client = l.c
+	cl := l.c
 	c := &envCollector{now: time.Now}
 	c.reader.Store(&cl)
 	reg := prometheus.NewPedanticRegistry()
