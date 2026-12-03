@@ -1,0 +1,10 @@
+apiVersion: v2
+name: stackyard
+description: Isolated, short-lived environments for multi-repo systems on Kubernetes.
+type: application
+version: 0.1.0
+appVersion: 0.1.0
+kubeVersion: ">=1.32.0-0"
+home: https://github.com/hotpathsystems/stackyard
+sources:
+  - https://github.com/hotpathsystems/stackyard

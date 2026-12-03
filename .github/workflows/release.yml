@@ -1,0 +1,185 @@
+name: release
+
+# Run it from the Actions tab (Run workflow, on main) with a version vX.Y.Z or
+# vX.Y.Z-pre. Once its checks pass it creates the tag at the run's commit, so a
+# version is used once, then publishes, in order:
+#   1. the multi-arch manager image to GHCR, with SBOM and provenance attached
+#      and a keyless cosign signature on its digest;
+#   2. the Helm chart, packaged with image.digest set to that digest, to
+#      oci://ghcr.io/hotpathsystems/charts (also cosign-signed);
+#   3. a GitHub release for the tag.
+# If a later job fails, "Re-run failed jobs" finishes the release; "Re-run all
+# jobs" stops at verify, because the tag exists. Use a new version instead.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release: vX.Y.Z or vX.Y.Z-pre"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/hotpathsystems/stackyard
+  CHARTS: oci://ghcr.io/hotpathsystems/charts
+  TAG: ${{ inputs.version }}
+
+jobs:
+  # Nothing is published unless the run is on main, CI passed on the commit and
+  # the version's tag could be created (it did not exist).
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag
+      checks: read
+    steps:
+      - name: Check the version and branch
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "version $TAG is not vX.Y.Z[-pre]" >&2; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "run the release on main, not $GITHUB_REF" >&2; exit 1; }
+      - name: CI succeeded for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | [.name, .conclusion] | @tsv' >"$RUNNER_TEMP/checks.tsv"
+          cat "$RUNNER_TEMP/checks.tsv"
+          for job in fmt-check vet verify-generate test helm-test e2e govulncheck; do
+            grep -qxP "$job\tsuccess" "$RUNNER_TEMP/checks.tsv" || { echo "CI job $job has not succeeded for $GITHUB_SHA" >&2; exit 1; }
+          done
+      # The lock: creating a ref fails if it exists, so a version already used,
+      # even by a run that failed later, never publishes over its artifacts.
+      - name: Create the tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null \
+            || { echo "could not create tag $TAG (it may already exist; release a new version)" >&2; exit 1; }
+
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    # Add required reviewers to this environment to gate every release.
+    environment: release
+    permissions:
+      contents: read
+      packages: write # push the image
+      id-token: write # keyless cosign signing
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          # Pushed by digest only; the version tag is added after signing.
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
+          # Links the GHCR package to this repository.
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          annotations: index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the image digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - name: Tag the signed digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: docker buildx imagetools create -t "$IMAGE:$TAG" "$IMAGE@$DIGEST"
+
+  chart:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push the chart
+      id-token: write # keyless cosign signing
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # For cosign: it reads Docker's credentials, not helm registry login's.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pin the image digest into the chart
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "bad image digest '$DIGEST'" >&2; exit 1; }
+          sed -i "s|^  digest: \"\"|  digest: \"$DIGEST\"|" deploy/helm/stackyard/values.yaml
+          grep -q "^  digest: \"$DIGEST\"" deploy/helm/stackyard/values.yaml
+      - id: push
+        shell: bash # -eo pipefail: a failed helm push must not hide behind tee
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          version=${TAG#v}
+          echo "$TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+          helm package deploy/helm/stackyard --version "$version" --app-version "$version" --destination "$RUNNER_TEMP"
+          helm push "$RUNNER_TEMP/stackyard-$version.tgz" "$CHARTS" 2>&1 | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "could not read chart digest" >&2; exit 1; }
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+      - name: Sign the chart digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/hotpathsystems/charts/stackyard@$DIGEST"
+
+  release:
+    needs: [image, chart]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+        run: |
+          version=${TAG#v}
+          pre=()
+          [[ "$TAG" == *-* ]] && pre=(--prerelease)
+          {
+            echo '## Install'
+            echo
+            echo '```'
+            echo "kubectl create ns stackyard-system && kubectl label ns stackyard-system pod-security.kubernetes.io/enforce=restricted"
+            echo "helm install stackyard $CHARTS/stackyard --version $version -n stackyard-system"
+            echo '```'
+            echo
+            echo "- Image: \`$IMAGE@$IMAGE_DIGEST\` (linux/amd64, linux/arm64; SBOM and provenance attached)"
+            echo "- Chart: \`$CHARTS/stackyard@$CHART_DIGEST\`"
+            echo '- Both are signed keylessly with cosign. Verify before use:'
+            echo '```'
+            echo "cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
+            echo "  --certificate-identity-regexp '^https://github.com/hotpathsystems/stackyard/\.github/workflows/release\.yml@refs/heads/main$' \\"
+            echo "  $IMAGE@$IMAGE_DIGEST"
+            echo '```'
+            echo 'The same command verifies the chart at the chart reference above.'
+            echo
+            echo 'v1alpha1 APIs may change incompatibly between releases; see CHANGELOG.md.'
+            echo
+          } >"$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${pre[@]}"

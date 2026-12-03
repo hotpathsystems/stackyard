@@ -1,0 +1,313 @@
+{{- if .Values.policies.install }}
+# Confines the manager's ServiceAccount: it may only create, update or delete
+# namespaces, ServiceAccounts, RoleBindings, NetworkPolicies, ResourceQuotas and
+# LimitRanges that are (or live in) a stackyard workload namespace: named sy-*
+# AND labelled stackyard.dev/environment-uid (on UPDATE/DELETE the label must
+# already be on the existing namespace, so an unlabelled sy-* namespace made by
+# someone else is out of reach). Even a compromised manager therefore cannot
+# touch kube-system, other teams' namespaces, or cluster RBAC outside them.
+#
+# The manager is matched by ServiceAccount NAME in any namespace, so installing
+# the chart into another namespace cannot silently disable the policy. The name
+# is the chart's serviceAccount.name (stackyard-manager by default); the Helm
+# copy is made by hack/sync-chart.sh. Hand-written (not generated).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-manager-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [namespaces, serviceaccounts, resourcequotas, limitranges]
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings]
+      - apiGroups: [networking.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networkpolicies]
+  matchConditions:
+    - name: manager-only
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':{{ .Values.serviceAccount.name }}')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: scope
+      expression: "request.resource.resource == 'namespaces' ? variables.target.metadata.name : variables.target.metadata.namespace"
+    # The namespace that must carry the ownership label: the one being created
+    # or changed (as it is before the change), or the one an object lives in.
+    - name: owner
+      expression: "request.resource.resource == 'namespaces' ? (request.operation == 'CREATE' ? object : oldObject) : namespaceObject"
+  validations:
+    - expression: "variables.scope.startsWith('sy-')"
+      message: "the stackyard manager may only modify namespaces named sy-* and objects inside them"
+    - expression: "has(variables.owner.metadata.labels) && 'stackyard.dev/environment-uid' in variables.owner.metadata.labels"
+      message: "the stackyard manager may only modify namespaces it owns (label stackyard.dev/environment-uid) and objects inside them"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-manager-scope
+spec:
+  policyName: stackyard-manager-scope
+  validationActions: [Deny]
+---
+# The manager has no Secret permissions of its own; an admin Role in a CNPG
+# cluster's namespace, or in the namespace of a direct-mode admin Secret
+# (config/rbac/examples), lets it manage the generated role password Secrets there. That Role cannot name them in advance, so this policy
+# does: the manager may only create, update or delete Secrets called
+# sy-<12 hex>-password, whatever namespaces it was granted.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-manager-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: manager-only
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':{{ .Values.serviceAccount.name }}')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: "variables.target.metadata.name.matches('^sy-[0-9a-f]{12}-password$')"
+      message: "the stackyard manager may only modify Secrets named sy-<12 hex>-password"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-manager-secrets
+spec:
+  policyName: stackyard-manager-secrets
+  validationActions: [Deny]
+---
+# Confines the RBAC writes of ChartPolicy (docs/design/chart-policy.md). Hand-written.
+#
+# stackyard-manager-rbac: the manager holds `bind` on every ClusterRole (a
+# ceiling cannot be named in advance), so what it may bind is decided here: a
+# RoleBinding or ClusterRoleBinding it writes must point at a stackyard role
+# (never cluster-admin) and name exactly one subject, the stackyard-apply
+# ServiceAccount of the namespace the binding is for. Its ClusterRoleBindings
+# can only be <ns>-ceiling and <ns>-rbac-writer for an sy-* namespace and carry
+# the environment-uid label; it may only delete ClusterRoles of that shape.
+# (CEL cannot check that the namespace exists and is labelled: the apply
+# identity is the one that then holds the binding, and only in that namespace.)
+#
+# stackyard-apply-scope: an environment's apply ServiceAccount
+# (system:serviceaccount:sy-*:stackyard-apply) may only write ClusterRoles and
+# ClusterRoleBindings named with its own namespace prefix; a binding must point
+# at such a ClusterRole and name only ServiceAccounts of its own namespace. The
+# namespace is taken from the username, so one environment cannot touch another's.
+#
+# The manager is matched by ServiceAccount name in any namespace (the Helm copy
+# templates serviceAccount.name; hack/sync-chart.sh).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-manager-rbac
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings, clusterrolebindings, clusterroles]
+  matchConditions:
+    - name: manager-only
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':{{ .Values.serviceAccount.name }}')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: cluster
+      expression: "request.resource.resource != 'rolebindings'"
+    - name: owned
+      expression: "variables.target.metadata.name.startsWith('sy-') && has(variables.target.metadata.labels) && 'stackyard.dev/environment-uid' in variables.target.metadata.labels"
+    # The environment namespace a ClusterRoleBinding is for, from its name
+    # (<ns>-ceiling or <ns>-rbac-writer); "" for any other name.
+    - name: crbNS
+      expression: "variables.target.metadata.name.endsWith('-ceiling') ? variables.target.metadata.name.substring(0, size(variables.target.metadata.name) - 8) : (variables.target.metadata.name.endsWith('-rbac-writer') ? variables.target.metadata.name.substring(0, size(variables.target.metadata.name) - 12) : '')"
+  validations:
+    - expression: "request.resource.resource == 'clusterroles' || request.operation == 'DELETE' || (variables.target.roleRef.kind == 'ClusterRole' && (variables.target.roleRef.name in ['stackyard-env-apply', 'stackyard-env-sa', 'stackyard-env-rbac', 'stackyard-env-rbac-writer'] || variables.target.roleRef.name.startsWith('stackyard-ceiling-')))"
+      message: "the stackyard manager may only bind stackyard-env-apply, stackyard-env-sa, stackyard-env-rbac, stackyard-env-rbac-writer or a stackyard-ceiling-* ClusterRole"
+    # Whatever it binds, the only subject is the apply ServiceAccount of the namespace the binding is for.
+    - expression: "request.resource.resource == 'clusterroles' || request.operation == 'DELETE' || (has(variables.target.subjects) && size(variables.target.subjects) == 1 && variables.target.subjects[0].kind == 'ServiceAccount' && variables.target.subjects[0].name == 'stackyard-apply' && variables.target.subjects[0].namespace == (variables.cluster ? variables.crbNS : variables.target.metadata.namespace))"
+      message: "the stackyard manager may only bind the stackyard-apply ServiceAccount of the namespace the binding is for"
+    - expression: "request.resource.resource != 'clusterrolebindings' || request.operation == 'DELETE' || (variables.crbNS.startsWith('sy-') && variables.target.roleRef.kind == 'ClusterRole' && ((variables.target.metadata.name.endsWith('-ceiling') && variables.target.roleRef.name.startsWith('stackyard-ceiling-')) || (variables.target.metadata.name.endsWith('-rbac-writer') && variables.target.roleRef.name == 'stackyard-env-rbac-writer')))"
+      message: "the stackyard manager may only make ClusterRoleBindings <sy-namespace>-ceiling (to a stackyard-ceiling-* role) and <sy-namespace>-rbac-writer (to stackyard-env-rbac-writer)"
+    - expression: "!variables.cluster || variables.owned"
+      message: "the stackyard manager may only write cluster-scoped RBAC named sy-* and labelled stackyard.dev/environment-uid"
+    - expression: "request.operation != 'UPDATE' || !variables.cluster || (has(oldObject.metadata.labels) && 'stackyard.dev/environment-uid' in oldObject.metadata.labels)"
+      message: "the stackyard manager may only change cluster-scoped RBAC it already owns"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-manager-rbac
+spec:
+  policyName: stackyard-manager-rbac
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-apply-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [clusterroles, clusterrolebindings]
+  matchConditions:
+    - name: apply-sa-only
+      expression: "request.userInfo.username.matches('^system:serviceaccount:sy-[^:]+:stackyard-apply$')"
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: ns
+      expression: "request.userInfo.username.split(':')[2]"
+  validations:
+    - expression: "variables.target.metadata.name.startsWith(variables.ns + '-')"
+      message: "an environment may only write cluster-scoped RBAC named <environment namespace>-*"
+    - expression: "request.resource.resource != 'clusterrolebindings' || (variables.target.roleRef.kind == 'ClusterRole' && variables.target.roleRef.name.startsWith(variables.ns + '-'))"
+      message: "an environment's ClusterRoleBinding must bind a ClusterRole named <environment namespace>-*"
+    - expression: "request.resource.resource != 'clusterrolebindings' || !has(variables.target.subjects) || variables.target.subjects.all(s, s.kind == 'ServiceAccount' && s.namespace == variables.ns)"
+      message: "an environment's ClusterRoleBinding may only name ServiceAccounts of its own namespace"
+    # Rules injected into built-in roles, or bootstrap-protected roles, are never an environment's to make.
+    - expression: "request.resource.resource != 'clusterroles' || request.operation == 'DELETE' || (!has(variables.target.aggregationRule) && (!has(variables.target.metadata.labels) || variables.target.metadata.labels.all(k, !k.startsWith('rbac.authorization.k8s.io/aggregate-to-') && !k.startsWith('kubernetes.io/bootstrapping'))))"
+      message: "an environment's ClusterRole may not have an aggregationRule, aggregate-to-* labels or kubernetes.io/bootstrapping labels"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-apply-scope
+spec:
+  policyName: stackyard-apply-scope
+  validationActions: [Deny]
+---
+# Fences Ingresses in environment namespaces to the preview host. Hand-written.
+#
+# stackyard-preview-ingress: in any namespace labelled stackyard.dev/environment-uid
+# (an environment's workload namespace), an Ingress is admitted only if it claims
+# exactly <preview-label>.<domain>, where preview-label is the namespace label the
+# manager stamps (16 hex characters; CEL cannot hash). It must use the configured
+# class, carry only allowlisted annotations, have no default backend, route only to
+# Services, and use Prefix/Exact paths of plain characters. It applies to every
+# user, not only the apply identity: a ChartPolicy-granted workload, or a person
+# with namespace RBAC, is fenced the same way as a rendered chart.
+#
+# With subdomains "true" a host may also be one DNS label in front of that host
+# (docs/design/preview-subdomains.md).
+#
+# Settings come from the ConfigMap stackyard-preview (domain, ingressClass,
+# ingressAnnotations as a comma list, subdomains), rendered by the Helm chart
+# from preview.*. An empty domain, or a missing ConfigMap, refuses every Ingress there.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stackyard-preview-ingress
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: stackyard.dev/environment-uid
+          operator: Exists
+    resourceRules:
+      - apiGroups: [networking.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE]
+        resources: [ingresses]
+  # UPDATEs that change neither spec nor annotations are not judged, so stranded
+  # Ingresses can drop their finalizers (docs/design/preview-subdomains.md).
+  matchConditions:
+    - name: fenced-fields-changed
+      expression: >-
+        request.operation != 'UPDATE' || object.spec != oldObject.spec ||
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) !=
+        (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})
+  variables:
+    - name: setting
+      expression: "has(params.data) ? params.data : {}"
+    - name: domain
+      expression: "'domain' in variables.setting ? variables.setting['domain'] : ''"
+    - name: label
+      expression: >-
+        has(namespaceObject.metadata.labels) && 'stackyard.dev/preview-label' in namespaceObject.metadata.labels
+        ? namespaceObject.metadata.labels['stackyard.dev/preview-label'] : ''
+    - name: host
+      expression: "variables.label + '.' + variables.domain"
+    - name: subdomains
+      expression: "'subdomains' in variables.setting && variables.setting['subdomains'] == 'true'"
+    - name: allowed
+      expression: "'ingressAnnotations' in variables.setting ? variables.setting['ingressAnnotations'].split(',') : []"
+  validations:
+    - expression: "variables.domain != ''"
+      message: "preview Ingress is not enabled on this cluster (no preview domain set)"
+    - expression: "variables.label.matches('^[0-9a-f]{16}$')"
+      message: "the environment namespace has no stackyard.dev/preview-label; only the manager sets it"
+    - expression: "has(object.spec.ingressClassName) && 'ingressClass' in variables.setting && object.spec.ingressClassName == variables.setting['ingressClass']"
+      message: "spec.ingressClassName must be the cluster's preview ingress class"
+    - expression: "!has(object.spec.defaultBackend)"
+      message: "spec.defaultBackend is not allowed"
+    - expression: >-
+        has(object.spec.rules) && size(object.spec.rules) > 0 && object.spec.rules.all(r, has(r.host) &&
+        (r.host == variables.host || variables.subdomains && r.host.endsWith('.' + variables.host) &&
+        r.host.substring(0, size(r.host) - size(variables.host) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
+      message: "every rule must set host to the environment's preview host (status.host), or with preview subdomains on, one DNS label in front of it"
+    - expression: >-
+        !has(object.spec.rules) || object.spec.rules.all(r, !has(r.http) || r.http.paths.all(p,
+        has(p.backend.service) && !has(p.backend.resource) && p.pathType in ['Prefix', 'Exact'] &&
+        has(p.path) && p.path.matches('^/[A-Za-z0-9._~/%-]*$')))
+      message: "paths must route to a Service with pathType Prefix or Exact and a path of letters, digits and ._~/%-"
+    - expression: >-
+        !has(object.spec.tls) || object.spec.tls.all(t, !has(t.hosts) || t.hosts.all(h,
+        h == variables.host || variables.subdomains && h.endsWith('.' + variables.host) &&
+        h.substring(0, size(h) - size(variables.host) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
+      message: "spec.tls hosts must be the environment's preview host, or with preview subdomains on, one DNS label in front of it"
+    - expression: "!has(object.metadata.annotations) || object.metadata.annotations.all(k, k in variables.allowed)"
+      message: "Ingress annotations must be on the cluster's preview annotation allowlist"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stackyard-preview-ingress
+spec:
+  policyName: stackyard-preview-ingress
+  paramRef:
+    name: stackyard-preview
+    namespace: {{ .Release.Namespace }}
+    parameterNotFoundAction: Deny
+  validationActions: [Deny]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stackyard-preview
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stackyard.labels" . | nindent 4 }}
+data:
+  domain: {{ .Values.preview.domain | quote }}
+  ingressClass: {{ .Values.preview.ingressClass | quote }}
+  ingressAnnotations: {{ join "," .Values.preview.ingressAnnotations | quote }}
+  {{- if .Values.preview.subdomains }}
+  subdomains: "true"
+  {{- end }}
+{{- end }}

@@ -1,0 +1,3 @@
+apiVersion: v2
+name: secret-ok
+version: 0.1.0

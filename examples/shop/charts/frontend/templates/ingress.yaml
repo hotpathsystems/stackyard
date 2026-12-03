@@ -1,0 +1,19 @@
+{{- /* Only when the cluster has previews on: stackyard then gives a host and class. */}}
+{{- if .Values.stackyard.host }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: frontend
+spec:
+  ingressClassName: {{ .Values.stackyard.ingressClass | quote }}
+  rules:
+    - host: {{ .Values.stackyard.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port: {name: http}
+{{- end }}

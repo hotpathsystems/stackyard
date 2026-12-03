@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: token
+  annotations:
+    kubernetes.io/service-account.name: stackyard-apply
+type: kubernetes.io/service-account-token
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      serviceAccountName: stackyard-apply
+      volumes:
+        - name: tok
+          projected:
+            sources:
+              - serviceAccountToken: {path: t, expirationSeconds: 3600}
+      containers:
+        - name: web
+          image: {{ .Values.stackyard.image }}

@@ -1,0 +1,26 @@
+# Hand-written (not generated). Leader election only needs its one Lease, in
+# the manager's own namespace, so it is a namespaced Role rather than cluster
+# rules. hack/sync-chart.sh templates the namespace and subject for the chart.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stackyard-manager-leader-election
+  namespace: stackyard-system
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stackyard-manager-leader-election
+  namespace: stackyard-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stackyard-manager-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: stackyard-manager
+    namespace: stackyard-system

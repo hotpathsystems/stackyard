@@ -1,0 +1,35 @@
+# Hand-written (not generated). Only bound when a ChartPolicy allows RBAC kinds
+# for an environment (see docs/design/chart-policy.md):
+#   stackyard-env-sa           RoleBinding stackyard-sa: ServiceAccounts (ServiceAccount allowed)
+#   stackyard-env-rbac         RoleBinding stackyard-rbac: Roles and RoleBindings (Role or RoleBinding allowed)
+#   stackyard-env-rbac-writer  ClusterRoleBinding <envns>-rbac-writer
+# The apply ServiceAccount can only grant what it holds (Kubernetes' escalation
+# check), which is the ChartPolicy ceiling plus stackyard-env-apply.
+# config/policy/rbac-vap.yaml confines the cluster-scoped writes to the
+# environment's own name prefix.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-sa
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-rbac
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-env-rbac-writer
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    verbs: [get, create, update, patch, delete]

@@ -1,0 +1,216 @@
+{{- range .Values.extraArgs }}
+{{- if contains "allow-insecure-github" . }}
+{{- fail "use github.allowInsecure, not extraArgs, to allow an http GitHub URL" }}
+{{- end }}
+{{- end }}
+{{- if and (gt (int .Values.replicas) 1) (not .Values.leaderElection.enabled) }}
+{{- fail "replicas > 1 requires leaderElection.enabled" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.serviceAccount.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stackyard.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: stackyard-manager
+  labels:
+    {{- include "stackyard.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: stackyard-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stackyard-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stackyard.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app: stackyard-manager
+  template:
+    metadata:
+      labels:
+        app: stackyard-manager
+        {{- include "stackyard.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: {{ include "stackyard.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            {{- if .Values.leaderElection.enabled }}
+            - --leader-elect
+            {{- end }}
+            - {{ printf "--metrics-bind-address=:%v" (int .Values.metrics.port) | quote }}
+            - {{ printf "--health-probe-bind-address=:%v" (int .Values.health.port) | quote }}
+            - {{ printf "--max-concurrent-reconciles=%v" (int .Values.maxConcurrentReconciles) | quote }}
+            - {{ printf "--max-environments=%v" (int .Values.maxEnvironments) | quote }}
+            - {{ printf "--github-api-url=%v" (.Values.github.apiUrl) | quote }}
+            {{- if .Values.github.allowInsecure }}
+            - --allow-insecure-github
+            {{- end }}
+            {{- if .Values.github.tokenSecret }}
+            - --github-token-file=/var/run/stackyard/github/token
+            {{- end }}
+            {{- if .Values.registry.authSecret }}
+            - --registry-auth-file=/var/run/stackyard/registry/config.json
+            {{- end }}
+            - {{ printf "--allowed-registries=%v" (join "," .Values.registry.allowedRegistries) | quote }}
+            {{- with .Values.imageTagTemplate }}
+            - {{ printf "--image-tag-template=%v" (.) | quote }}
+            {{- end }}
+            - {{ printf "--resolution-timeout=%v" (.Values.resolutionTimeout) | quote }}
+            - {{ printf "--dependency-timeout=%v" (.Values.dependencyTimeout) | quote }}
+            - {{ printf "--env-quota-pods=%v" (.Values.envQuota.pods) | quote }}
+            - {{ printf "--env-quota-requests-cpu=%v" (.Values.envQuota.requestsCpu) | quote }}
+            - {{ printf "--env-quota-requests-memory=%v" (.Values.envQuota.requestsMemory) | quote }}
+            - {{ printf "--env-quota-secrets=%v" (.Values.envQuota.secrets) | quote }}
+            {{- with .Values.preview }}
+            {{- if .domain }}
+            - {{ printf "--preview-domain=%v" .domain | quote }}
+            - {{ printf "--preview-ingress-class=%v" .ingressClass | quote }}
+            - {{ printf "--preview-ingress-annotations=%v" (join "," .ingressAnnotations) | quote }}
+            - {{ printf "--preview-controller-namespace=%v" .controllerNamespace | quote }}
+            {{- $labels := list }}
+            {{- range $k, $v := .controllerPodLabels }}{{ $labels = append $labels (printf "%v=%v" $k $v) }}{{ end }}
+            - {{ printf "--preview-controller-pod-labels=%v" (join "," $labels) | quote }}
+            {{- if .subdomains }}
+            - "--preview-subdomains"
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- with .Values.goMemLimit }}
+          env:
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+          {{- end }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.health.port }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: {{ .Values.health.port }}
+          {{- if or .Values.github.tokenSecret .Values.registry.authSecret }}
+          volumeMounts:
+            {{- if .Values.github.tokenSecret }}
+            - name: github
+              mountPath: /var/run/stackyard/github
+              readOnly: true
+            {{- end }}
+            {{- if .Values.registry.authSecret }}
+            - name: registry
+              mountPath: /var/run/stackyard/registry
+              readOnly: true
+            {{- end }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      {{- if or .Values.github.tokenSecret .Values.registry.authSecret }}
+      volumes:
+        {{- if .Values.github.tokenSecret }}
+        - name: github
+          secret:
+            secretName: {{ .Values.github.tokenSecret }}
+        {{- end }}
+        {{- if .Values.registry.authSecret }}
+        - name: registry
+          secret:
+            secretName: {{ .Values.registry.authSecret }}
+        {{- end }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.topologySpread }}
+      topologySpreadConstraints:
+        {{- range list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+        - maxSkew: 1
+          topologyKey: {{ . }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: stackyard-manager
+        {{- end }}
+      {{- end }}
+{{- if gt (int .Values.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: stackyard-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stackyard.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: stackyard-manager
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stackyard-manager-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stackyard.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: stackyard-manager
+  ports:
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics

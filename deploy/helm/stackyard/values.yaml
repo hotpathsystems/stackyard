@@ -1,0 +1,148 @@
+# Install into its own namespace. The admission policies match the manager by
+# ServiceAccount name (serviceAccount.name) in any namespace:
+#   kubectl create ns stackyard-system
+#   kubectl label ns stackyard-system pod-security.kubernetes.io/enforce=restricted
+#   helm install stackyard <chart> -n stackyard-system
+# One release per cluster: the ClusterRoles, CRDs and policies have fixed names.
+
+image:
+  repository: ghcr.io/hotpathsystems/stackyard
+  # Defaults to v<appVersion>. Ignored when digest is set.
+  tag: ""
+  # sha256:<64 hex>. Wins over tag; release charts ship with it set.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Active/standby: only the leader reconciles; the other takes over within the
+# leader-election lease (~15s) if the leader dies. More replicas add no capacity.
+# Above 1, a PodDisruptionBudget (minAvailable 1) keeps one through node drains.
+replicas: 2
+
+# Spread replicas across nodes and zones when the scheduler can (soft: they
+# still share a node rather than wait).
+topologySpread: true
+
+serviceAccount:
+  name: stackyard-manager
+
+# CRDs are templates (not crds/) so `helm upgrade` updates them; they carry
+# helm.sh/resource-policy: keep, so uninstall leaves them (and every
+# Environment) in place. Set false to manage CRDs yourself.
+crds:
+  install: true
+
+# The five ValidatingAdmissionPolicies (manager-scope, manager-secrets,
+# manager-rbac, apply-scope, preview-ingress) and the
+# stackyard-manager-chartpolicy ClusterRole that ChartPolicy needs. false
+# removes that security boundary and ChartPolicy grants; see docs/security.md.
+policies:
+  install: true
+
+# Preview URLs. An environment's Ingress may only claim
+# <preview-label>.<domain> on ingressClass, with annotations from
+# ingressAnnotations (exact keys). Empty domain: charts' Ingresses are refused
+# at render, and (with policies.install) any Ingress in an environment
+# namespace is refused at admission. controllerNamespace and controllerPodLabels
+# select the ingress controller pods; only they may reach environment pods.
+# subdomains: true also allows one DNS label in front of that host
+# (docs/design/preview-subdomains.md).
+preview:
+  domain: ""
+  ingressClass: ""
+  ingressAnnotations: []
+  controllerNamespace: ""
+  controllerPodLabels: {}
+  subdomains: false
+
+github:
+  apiUrl: https://api.github.com
+  # http URLs are refused unless this is true (tests only).
+  allowInsecure: false
+  # Name of an existing Secret in the release namespace with key "token"
+  # (read-only access to the repos that hold your charts). Empty: GitHub is
+  # called unauthenticated and rate-limited to 60 requests/hour.
+  tokenSecret: ""
+
+registry:
+  # Hosts images may be looked up on (comma-joined into --allowed-registries).
+  allowedRegistries:
+    - ghcr.io
+    - docker.io
+    - index.docker.io
+    - registry.k8s.io
+    - quay.io
+    - gcr.io
+  # Existing Secret with key "config.json" (Docker config JSON). Empty: anonymous.
+  authSecret: ""
+
+# Image tag looked up for a commit when an Environment pins none (Go template
+# over .Commit and .ShortCommit). Empty: the manager's built-in default.
+imageTagTemplate: ""
+
+# Go durations.
+resolutionTimeout: 15m
+dependencyTimeout: 5m
+
+maxConcurrentReconciles: 4
+# Environments across all namespaces; later ones report CapacityExceeded.
+maxEnvironments: 400
+
+# ResourceQuota applied to every environment namespace.
+envQuota:
+  pods: "50"
+  requestsCpu: "8"
+  requestsMemory: 16Gi
+  secrets: "100"
+
+leaderElection:
+  # Required when replicas > 1.
+  enabled: true
+
+metrics:
+  # TLS, authenticated by TokenReview/SubjectAccessReview.
+  port: 8443
+  # Ship the stackyard-metrics-reader ClusterRole (get /metrics). Bind it to
+  # your scraper's ServiceAccount yourself; the chart binds nothing.
+  readerClusterRole: true
+
+health:
+  port: 8081
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# GOMEMLIMIT for the Go runtime. Keep it about 10% under resources.limits.memory
+# or empty to leave it unset.
+goMemLimit: 230MiB
+
+# Appended verbatim to the manager's arguments.
+extraArgs: []
+
+# Extra manifests installed with the release, one YAML document each. An entry
+# is a map (rendered with toYaml, then tpl) or a string (rendered with tpl), so
+# values may use templates such as {{ .Release.Namespace }}. They are installed
+# by whoever runs helm, with the release's permissions: they are not
+# environment chart content and do not pass stackyard's render fence.
+#   extraObjects:
+#     - apiVersion: v1
+#       kind: ConfigMap
+#       metadata:
+#         name: example
+#         namespace: "{{ .Release.Namespace }}"
+#     - |
+#       apiVersion: v1
+#       kind: ConfigMap
+#       metadata:
+#         name: example-{{ .Release.Name }}
+extraObjects: []
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

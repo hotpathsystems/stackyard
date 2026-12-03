@@ -1,0 +1,12 @@
+# Needs the external-secret ChartPolicy preset (examples/chartpolicy/external-secret.yaml).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: pr-envs}
+  target: {name: db}
+  data:
+    - secretKey: password
+      remoteRef: {key: other-team/prod/db}

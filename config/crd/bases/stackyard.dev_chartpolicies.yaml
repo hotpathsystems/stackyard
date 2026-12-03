@@ -1,0 +1,219 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: chartpolicies.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: ChartPolicy
+    listKind: ChartPolicyList
+    plural: chartpolicies
+    singular: chartpolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.selector.namespaces
+      name: Namespaces
+      type: string
+    - jsonPath: .spec.allowKinds
+      name: Kinds
+      type: string
+    - jsonPath: .spec.customKinds[*].kind
+      name: Custom
+      priority: 1
+      type: string
+    - jsonPath: .spec.ceilingClusterRole
+      name: Ceiling
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ChartPolicy is an admin-owned grant of RBAC kinds and custom
+          resources to the charts of some Systems.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ChartPolicySpec lets the charts of some Systems render RBAC objects and
+              namespaced custom resources.
+            properties:
+              allowKinds:
+                description: AllowKinds are the built-in RBAC kinds charts of the
+                  selected Systems may render.
+                items:
+                  description: |-
+                    ChartKind is a built-in RBAC kind a ChartPolicy can allow. The set is
+                    closed; namespaced custom resources are allowed through customKinds instead.
+                    CRDs, webhooks and other cluster-scoped kinds can never be allowed.
+                  enum:
+                  - ServiceAccount
+                  - Role
+                  - RoleBinding
+                  - ClusterRole
+                  - ClusterRoleBinding
+                  type: string
+                maxItems: 5
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+              ceilingClusterRole:
+                description: |-
+                  CeilingClusterRole is the most any environment of the selected Systems
+                  can grant: its apply identity holds exactly this role, so Kubernetes'
+                  RBAC escalation check refuses anything larger.
+
+                  The ClusterRole must carry the label stackyard.dev/ceiling=true and must
+                  not have an aggregationRule, a `*` in apiGroups, resources or verbs, the
+                  verbs escalate, bind or impersonate, or any nonResourceURLs. Otherwise the
+                  System is Resolved=False/PolicyCeilingInvalid and its grants are removed.
+                maxLength: 253
+                minLength: 19
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
+                x-kubernetes-validations:
+                - message: must start with stackyard-ceiling-
+                  rule: self.startsWith('stackyard-ceiling-')
+              customKinds:
+                description: |-
+                  CustomKinds are namespaced custom resources charts of the selected
+                  Systems may render, each fenced by admin-written CEL rules. The ceiling
+                  ClusterRole must grant the apply identity get, create, patch and delete
+                  on them; a chart's own Roles and ClusterRoles may never grant their API groups.
+                items:
+                  description: CustomKind allows one namespaced custom resource kind.
+                  properties:
+                    kind:
+                      description: |-
+                        Kind is "<group>/<version>/<Kind>", e.g. external-secrets.io/v1/ExternalSecret.
+                        Built-in groups (*.k8s.io except *.x-k8s.io, and *.kubernetes.io) and
+                        stackyard.dev cannot be allowed here.
+                      maxLength: 317
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+/v[0-9]+((alpha|beta)[0-9]+)?/[A-Z][A-Za-z0-9]{0,62}$
+                      type: string
+                      x-kubernetes-validations:
+                      - message: built-in Kubernetes API groups cannot be allowed
+                          as custom kinds
+                        rule: '!self.matches(''^([^/]*[.])?(k8s|kubernetes)[.]io/'')
+                          || self.matches(''^([^/]*[.])?x-k8s[.]io/'')'
+                      - message: stackyard.dev kinds cannot be allowed
+                        rule: '!self.matches(''^([^/]*[.])?stackyard[.]dev/'')'
+                    ready:
+                      description: |-
+                        Ready is a CEL expression over object only (the live object) that is
+                        true when it is ready; an expression that errors is not ready. Empty:
+                        ready when it has no Ready condition or it is True; malformed
+                        conditions are not ready. Set it for kinds whose operator writes status
+                        after creation: the default treats an object with no conditions yet as
+                        ready.
+                      maxLength: 4096
+                      type: string
+                    rules:
+                      description: |-
+                        Rules must all evaluate to true for every object of this kind a chart
+                        renders. Each is a CEL expression over object (the rendered object, its
+                        metadata.namespace already set to the environment namespace),
+                        environment, system ("<namespace>/<name>"), previewHost and
+                        previewDomain ("" when preview Ingress is off). A rule that errors fails.
+                      items:
+                        description: CustomKindRule is one CEL check on a custom resource.
+                        properties:
+                          expression:
+                            maxLength: 4096
+                            minLength: 1
+                            type: string
+                          message:
+                            description: Message is shown to the chart's owners when
+                              the rule fails.
+                            maxLength: 256
+                            minLength: 1
+                            type: string
+                        required:
+                        - expression
+                        - message
+                        type: object
+                      maxItems: 16
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - kind
+                  - rules
+                  type: object
+                maxItems: 16
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - kind
+                x-kubernetes-list-type: map
+              selector:
+                description: ChartPolicySelector picks Systems by namespace and, optionally,
+                  name.
+                properties:
+                  namespaces:
+                    description: Namespaces are the System namespaces the policy applies
+                      to.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  systems:
+                    description: Systems narrows the policy to Systems with these
+                      names in those namespaces.
+                    items:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - namespaces
+                type: object
+            required:
+            - selector
+            type: object
+            x-kubernetes-validations:
+            - message: at least one of allowKinds or customKinds is required
+              rule: has(self.allowKinds) || has(self.customKinds)
+            - message: ceilingClusterRole is required when Role, RoleBinding, ClusterRole
+                or ClusterRoleBinding is allowed
+              rule: '!has(self.allowKinds) || !self.allowKinds.exists(k, k != ''ServiceAccount'')
+                || has(self.ceilingClusterRole)'
+            - message: ceilingClusterRole is required when customKinds is set
+              rule: '!has(self.customKinds) || has(self.ceilingClusterRole)'
+            - message: ceilingClusterRole must not be set when only ServiceAccount
+                is allowed
+              rule: '!has(self.ceilingClusterRole) || has(self.customKinds) || (has(self.allowKinds)
+                && self.allowKinds.exists(k, k != ''ServiceAccount''))'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

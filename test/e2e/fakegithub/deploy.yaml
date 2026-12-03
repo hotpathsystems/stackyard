@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fakegithub
+  namespace: stackyard-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fakegithub}
+  template:
+    metadata:
+      labels: {app: fakegithub}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: fakegithub
+          image: stackyard-fakegithub:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            tcpSocket: {port: http}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fakegithub
+  namespace: stackyard-system
+spec:
+  selector: {app: fakegithub}
+  ports:
+    - {name: http, port: 80, targetPort: http}

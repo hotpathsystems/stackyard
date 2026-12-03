@@ -1,0 +1,29 @@
+# The informer chart asking for more than the ceiling (pods read): cluster-wide
+# Secrets. stackyard applies it as an identity that holds only the ceiling, so
+# the API server refuses the ClusterRole (Deployed=False/ApplyForbidden).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: informer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
+rules:
+  - apiGroups: [""]
+    resources: [pods, secrets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.stackyard.clusterPrefix | default "" }}informer
+subjects:
+  - kind: ServiceAccount
+    name: informer
+    namespace: {{ .Values.stackyard.namespace }}

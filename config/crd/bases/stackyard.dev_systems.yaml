@@ -1,0 +1,166 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: systems.stackyard.dev
+spec:
+  group: stackyard.dev
+  names:
+    kind: System
+    listKind: SystemList
+    plural: systems
+    singular: system
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: System is a team's declaration of a multi-repo system.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SystemSpec declares the components and dependencies of a
+              multi-repo system.
+            properties:
+              components:
+                items:
+                  description: SystemComponent is one Helm chart in a git repo plus
+                    its image.
+                  properties:
+                    chartPath:
+                      description: ChartPath is the directory of the Helm chart in
+                        the repo, relative to its root.
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                      x-kubernetes-validations:
+                      - message: path must be relative and must not contain ..
+                        rule: '!self.startsWith(''/'') && !self.contains(''..'')'
+                    defaultRef:
+                      description: DefaultRef is the branch or tag used when the Environment
+                        does not pin the component.
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                    image:
+                      description: Image is the repository without tag or digest.
+                      maxLength: 300
+                      minLength: 1
+                      type: string
+                      x-kubernetes-validations:
+                      - message: image must be a repository without tag or digest
+                        rule: '!self.contains(''@'') && !self.split(''/'')[size(self.split(''/''))
+                          - 1].contains('':'')'
+                    name:
+                      description: Name identifies the component in Environment overrides
+                        and in needs lists.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    needs:
+                      description: Needs names entries of spec.dependencies.
+                      items:
+                        maxLength: 63
+                        type: string
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: set
+                    repo:
+                      description: Repo is the GitHub owner/name.
+                      maxLength: 200
+                      minLength: 1
+                      pattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
+                      type: string
+                      x-kubernetes-validations:
+                      - message: repo parts must not be . or ..
+                        rule: self.split('/').all(p, p != '.' && p != '..')
+                  required:
+                  - chartPath
+                  - defaultRef
+                  - image
+                  - name
+                  - repo
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              dependencies:
+                items:
+                  description: SystemDependency declares a dependency and the classes
+                    that may satisfy it.
+                  properties:
+                    allowedClasses:
+                      items:
+                        maxLength: 253
+                        type: string
+                      maxItems: 16
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                    defaultClass:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    name:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    type:
+                      description: DependencyType is the kind of a dependency or the
+                        class that satisfies it.
+                      enum:
+                      - postgres
+                      - external
+                      type: string
+                  required:
+                  - allowedClasses
+                  - defaultClass
+                  - name
+                  - type
+                  type: object
+                  x-kubernetes-validations:
+                  - message: defaultClass must be in allowedClasses
+                    rule: self.allowedClasses.exists(c, c == self.defaultClass)
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+            type: object
+            x-kubernetes-validations:
+            - message: every component needs entry must name an entry in dependencies
+              rule: '!has(self.components) || self.components.all(c, !has(c.needs)
+                || c.needs.all(n, has(self.dependencies) && self.dependencies.exists(d,
+                d.name == n)))'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
