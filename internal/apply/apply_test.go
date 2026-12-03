@@ -102,7 +102,7 @@ func run(m *testing.M) int {
 func needEnv(t *testing.T) {
 	t.Helper()
 	if k8s == nil {
-		t.Skip("KUBEBUILDER_ASSETS is unset: run via `make test`")
+		t.Skip("KUBEBUILDER_ASSETS is unset: run via `task test`")
 	}
 }
 
