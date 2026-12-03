@@ -1121,6 +1121,17 @@ spec:
                 maxItems: 1000
                 type: array
                 x-kubernetes-list-type: atomic
+              knownOverrides:
+                description: |-
+                  KnownOverrides are the spec's component and dependency keys
+                  ("components/<name>", "dependencies/<name>") at the last successful
+                  resolve. A key the System doesn't define is ignored if it is listed
+                  here (the System dropped it since) and refused otherwise (a typo).
+                items:
+                  type: string
+                maxItems: 48
+                type: array
+                x-kubernetes-list-type: set
               lastWarningThreshold:
                 description: |-
                   LastWarningThreshold is the smallest time-to-expiry threshold (24h, 1h)
