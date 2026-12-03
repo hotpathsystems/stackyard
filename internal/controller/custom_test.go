@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -496,6 +497,9 @@ func TestCustomKindReadinessReadErrors(t *testing.T) {
 func TestCustomKindApplyBoundedByCeiling(t *testing.T) {
 	rbacSetup(t)
 	r, env := fixture(t, chartCommit(widgetTpl(2)), nil)
+	// Far past the new-namespace grace period, so a Forbidden is not taken for RBAC propagation.
+	later := time.Now().Add(time.Hour)
+	r.Now = func() time.Time { return later }
 	ceiling := "stackyard-ceiling-ro-" + env.Namespace
 	ceilingRole(t, ceiling, map[string]string{v1.LabelCeiling: "true"}, rbacv1.PolicyRule{
 		APIGroups: []string{"widgets.example.com"}, Resources: []string{"widgets"}, Verbs: []string{"get", "list", "delete"},

@@ -127,6 +127,8 @@ spec:
       ready: "has(object.status.conditions) && object.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')"
 ```
 
+Ready-made presets for `ExternalSecret`, Traefik `IngressRoute` and Agones `Fleet` are in [examples/chartpolicy](examples/chartpolicy).
+
 - **Variables:** `object` is the rendered object, with `metadata.namespace` already set to the environment namespace. The others are `environment`, `system` (`<namespace>/<name>`), `previewHost` and `previewDomain`; the last two are `""` when preview Ingress is off.
 - **Errors:** a rule that errors (for example a missing field without `has()`) fails.
 - **Rule failures:** each failing rule's `message` is shown as `Deployed=False/RenderRejected`.
