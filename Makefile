@@ -45,7 +45,7 @@ helm-test: ## lint and render-test the Helm chart
 helm-golden: ## refresh the chart's golden render
 	hack/helm-test.sh -update
 
-quickstart: ## kind cluster + chart + examples/shop (see README)
+quickstart: ## kind cluster + chart + examples/shop (see docs/getting-started.md)
 	hack/quickstart.sh
 
 # e2e builds images, (re)creates the kind cluster stackyard-e2e and runs the

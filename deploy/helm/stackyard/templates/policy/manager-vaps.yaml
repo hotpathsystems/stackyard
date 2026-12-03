@@ -92,7 +92,7 @@ spec:
   policyName: stackyard-manager-secrets
   validationActions: [Deny]
 ---
-# Confines the RBAC writes of ChartPolicy (docs/design/chart-policy.md). Hand-written.
+# Confines the RBAC writes of ChartPolicy (docs/chart-policy.md). Hand-written.
 #
 # stackyard-manager-rbac: the manager holds `bind` on every ClusterRole (a
 # ceiling cannot be named in advance), so what it may bind is decided here: a
@@ -210,7 +210,7 @@ spec:
 # with namespace RBAC, is fenced the same way as a rendered chart.
 #
 # With subdomains "true" a host may also be one DNS label in front of that host
-# (docs/design/preview-subdomains.md).
+# (docs/preview-ingress.md).
 #
 # Settings come from the ConfigMap stackyard-preview (domain, ingressClass,
 # ingressAnnotations as a comma list, subdomains), rendered by the Helm chart
@@ -235,7 +235,7 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [ingresses]
   # UPDATEs that change neither spec nor annotations are not judged, so stranded
-  # Ingresses can drop their finalizers (docs/design/preview-subdomains.md).
+  # Ingresses can drop their finalizers (docs/preview-ingress.md).
   matchConditions:
     - name: fenced-fields-changed
       expression: >-

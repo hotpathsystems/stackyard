@@ -1,5 +1,5 @@
 # Hand-written (not generated). Only bound when a ChartPolicy allows RBAC kinds
-# for an environment (see docs/design/chart-policy.md):
+# for an environment (see docs/chart-policy.md):
 #   stackyard-env-sa           RoleBinding stackyard-sa: ServiceAccounts (ServiceAccount allowed)
 #   stackyard-env-rbac         RoleBinding stackyard-rbac: Roles and RoleBindings (Role or RoleBinding allowed)
 #   stackyard-env-rbac-writer  ClusterRoleBinding <envns>-rbac-writer
