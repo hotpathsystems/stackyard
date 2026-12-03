@@ -17,7 +17,11 @@ for tool in docker kind kubectl helm; do
   command -v "$tool" >/dev/null || { echo "quickstart: $tool is required" >&2; exit 1; }
 done
 
-if ! kind get clusters | grep -qx "$CLUSTER"; then
+# Not `kind get clusters | grep -q`: grep exits at the first match, kind gets
+# SIGPIPE, and under pipefail an existing cluster reads as missing. Captured
+# first so a failing `kind get clusters` stops here with its own error.
+clusters=$(kind get clusters)
+if ! grep -qx "$CLUSTER" <<<"$clusters"; then
   kind create cluster --name "$CLUSTER" --wait 120s
 else
   kind export kubeconfig --name "$CLUSTER"
