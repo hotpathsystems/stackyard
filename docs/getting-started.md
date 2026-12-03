@@ -116,7 +116,7 @@ Three annotations control the clock:
 
 | Annotation | Effect |
 |---|---|
-| `stackyard.dev/extend` | Any string. Changing its value restarts the TTL from now. Use a timestamp: `kubectl -n shop-demo annotate environment alice-shop stackyard.dev/extend="$(date -u +%s)" --overwrite` |
+| `stackyard.dev/extend` | Any string. Changing its value (or `spec.ttl`) restarts the TTL from now. Use a timestamp: `kubectl -n shop-demo annotate environment alice-shop stackyard.dev/extend="$(date -u +%s)" --overwrite` |
 | `stackyard.dev/pinned="true"` | Keeps the Environment after it expires. |
 | `stackyard.dev/orphan-on-delete="true"` | Leaves resources behind when the Environment is deleted. See [Delete an Environment](#delete-an-environment). |
 
@@ -192,15 +192,7 @@ Use `ghcr.io/acme/checkout` (or your own registry) as `image`, and the registry 
 
 ### The GitHub token
 
-Without a token the manager calls GitHub unauthenticated, which allows 60 requests per hour. Create a Secret in the release namespace with a key named `token`, then point the chart at it:
-
-```sh
-kubectl -n stackyard-system create secret generic stackyard-github --from-literal=token='<github token>'
-helm upgrade stackyard oci://ghcr.io/hotpathsystems/charts/stackyard --version 0.1.0 \
-  -n stackyard-system --reuse-values --set github.tokenSecret=stackyard-github
-```
-
-Use a token that can read the component repositories and their pull requests. The chart does not create the token for you.
+Without a token the manager calls GitHub unauthenticated, which allows 60 requests per hour. Create a token that can read the component repositories and their pull requests, and point the chart at it as described in [install](install.md#github).
 
 ## Next steps
 

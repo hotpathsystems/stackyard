@@ -87,7 +87,7 @@ const (
 	RuleNamespace             Rule = "namespace"
 	RuleServiceType           Rule = "service-type"
 	RuleServiceExternalIps    Rule = "service-external-ips"
-	RuleServiceLoadBalancerIp Rule = "service-load-balancer-ip"
+	RuleServiceLoadBalancerIP Rule = "service-load-balancer-ip"
 	RuleSecretSaToken         Rule = "secret-sa-token"
 	RuleSecretSaAnnotation    Rule = "secret-sa-annotation"
 	RulePvcField              Rule = "pvc-field"
@@ -203,7 +203,7 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 			add(RuleServiceExternalIps, "Service externalIPs are not allowed")
 		}
 		if _, found, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerIP"); found {
-			add(RuleServiceLoadBalancerIp, "Service loadBalancerIP is not allowed")
+			add(RuleServiceLoadBalancerIP, "Service loadBalancerIP is not allowed")
 		}
 	case "v1/Secret":
 		if t, _, _ := unstructured.NestedString(o.Object, "type"); t == string(corev1.SecretTypeServiceAccountToken) {
@@ -437,7 +437,7 @@ func validateRoleGrants(o *unstructured.Unstructured, key string, custom map[str
 	return v
 }
 
-// validateRBAC applies the ChartPolicy rules (docs/chart-policy.md) to
+// validateRBAC applies the ChartPolicy rules (docs/writing-charts.md#what-gets-refused) to
 // one RBAC object. How much a Role may grant is not checked here: the apply
 // identity's ceiling bounds it when it is applied.
 func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, ns string, custom map[string]CustomKind) []Violation {

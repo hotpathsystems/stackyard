@@ -78,7 +78,7 @@ func TestExpireErrorPaths(t *testing.T) {
 		name    string
 		metric  string
 		wantErr string
-		break_  func(l *lc)
+		breakIt func(l *lc)
 	}{
 		{"fresh read fails", "ExpireGet", "get environment", func(l *lc) {
 			l.hr.fail = func(o client.Object) error {
@@ -95,7 +95,7 @@ func TestExpireErrorPaths(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := expireFixture(t)
-			tc.break_(l)
+			tc.breakIt(l)
 			before := errCount(tc.metric)
 			_, err := l.reconcileErr("alice")
 			if err == nil || isTerminal(err) || !strings.Contains(err.Error(), tc.wantErr) {

@@ -141,7 +141,7 @@ kubectl -n previews apply -f system.yaml
 kubectl apply -f examples/github-actions/ci-rbac.yaml
 ```
 
-`system.yaml` is your own System, with `repo: <owner>/<name>` pointing at your repositories. Don't apply `examples/shop/system.yaml` here: its repo, `stackyard-examples/shop`, exists only on the e2e fake GitHub. Your System's component names must match the keys under `components:` in `environment.yaml`.
+`system.yaml` is your own System, with `repo: <owner>/<name>` pointing at your repositories. Don't apply `examples/shop/system.yaml` here: its repo, `stackyard-examples/shop`, exists only on the quickstart's fake GitHub. Your System's component names must match the keys under `components:` in `environment.yaml`.
 
 ## Pinning by commit or by pull request
 
@@ -180,15 +180,14 @@ The annotation can hold any string. Use it for anything that changes when you wa
 - `ttl` deletes an Environment that is no longer pushed to. Keep it short enough for your cluster's capacity.
 - Set `stackyard.dev/pinned: "true"` on an Environment to keep it past its TTL. Remove the annotation to let it expire.
 - The cluster-wide limit `maxEnvironments` (400 by default) applies across all namespaces. Later Environments report `Resolved=False/CapacityExceeded`. See [operations](operations.md) for how to watch this.
-- Warnings come as `ExpiringSoon` events 24 hours and 1 hour before expiry, each only when the `ttl` is longer than that threshold: a 24h `ttl` gets only the 1-hour warning. The message says to change the extend annotation to keep the preview.
+- `ExpiringSoon` events warn before expiry. See [getting-started](getting-started.md#set-a-ttl-extend-it-or-pin-it).
 
 ## Trust model
 
 Only pull requests from the same repository run these workflows, and stackyard refuses fork pull requests as well.
 
 - The workflows check `head.repo.full_name == github.repository`. A fork pull request does not run them, so it never sees `STACKYARD_KUBECONFIG`.
-- stackyard refuses a pull request whose head is in a fork, with `Resolved=False/UntrustedNotSupported`, for a `pullRequest` pin. `trust: Untrusted`, the value meant for fork sources, is also refused in v0.1. Both reasons are terminal: they do not retry.
-- The reason for both rules: a fork's chart and image run inside your cluster and can reach whatever the preview can reach. Charts and images from your own repository are the ones you already review.
+- stackyard itself refuses a fork pull request's head with `Resolved=False/UntrustedNotSupported`, a terminal reason. See [security](security.md) for why.
 
 Two things this does not protect against:
 

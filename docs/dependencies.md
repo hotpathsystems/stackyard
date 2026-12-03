@@ -144,6 +144,8 @@ max_connections - superuser_reserved_connections - reserveConnections
 
 If it does not fit, the dependency reports `DependenciesReady=False` with reason `CapacityExceeded`, and the environment waits until the budget allows it. To make room, lower `connectionLimit` or `reserveConnections` on the class, raise `max_connections` on the cluster, or delete environments that use the instance.
 
+Direct mode runs the same check using the instance's own `max_connections` and `superuser_reserved_connections`, and on PostgreSQL 16 or later also subtracts its `reserved_connections`.
+
 ### Timeouts
 
 `dependencyTimeout` (default `5m`) bounds two waits. If the CloudNativePG resources are not applied in time, `DependenciesReady` reports `DependencyFailed`. If teardown cannot remove them in time, `Deprovisioned` reports `DependencyStuck`; see [Teardown and orphan-on-delete](#teardown-and-orphan-on-delete).
@@ -268,10 +270,6 @@ If no other application needs that access, the instance owner can revoke it with
 
 stackyard provisions one environment at a time per instance, because admission checks and template copies must not interleave. The lock is in one manager process, so run one stackyard install per instance. Leader election already keeps a single manager active in a cluster.
 
-### Connection budget
-
-Direct mode runs the same budget check as CloudNativePG mode, using the instance's `max_connections` and `superuser_reserved_connections`, and on PostgreSQL 16 or later also subtracting its `reserved_connections`. A shortfall is reported as `CapacityExceeded`.
-
 ### Binding keys
 
 | Key | Value |
@@ -361,12 +359,6 @@ When an environment is deleted, stackyard removes what it created for each depen
 Teardown waits up to `dependencyTimeout` for each dependency. If a dependency cannot be removed in that time, the environment's `Deprovisioned` condition becomes `DependencyStuck`. The message names the dependency and says what to do. Two ways forward:
 
 1. **Fix the cause.** For example, restore the instance, restore the admin Secret, or grant the manager access it lost. The manager retries.
-2. **Orphan the dependency.** Annotate the Environment with `stackyard.dev/orphan-on-delete=true`. Teardown then leaves the namespace, the cluster RBAC and the dependency objects in place, and finishes deleting the Environment. The manager must be running for this to take effect:
-
-   ```sh
-   kubectl -n <namespace> annotate environment <name> stackyard.dev/orphan-on-delete=true
-   ```
-
-   The `Orphaned` event lists what was left behind. Those objects are yours to remove by hand.
+2. **Orphan the dependency** with `stackyard.dev/orphan-on-delete=true`. See [operations](operations.md#stuck-teardown).
 
 For more on the conditions and events, see [operations.md](operations.md).

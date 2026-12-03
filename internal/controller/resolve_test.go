@@ -171,7 +171,7 @@ func TestResolveReasons(t *testing.T) {
 		{"rate limited", useRef2, func(f *fakeRefs) {
 			f.set("", &github.RateLimitedError{Reset: now.Add(2 * time.Minute)})
 		}, nil, "RateLimited", requeue, [2]time.Duration{2 * time.Minute, 2*time.Minute + 10*time.Second}},
-		{"github transport error", useRef2, func(f *fakeRefs) { f.set("", errors.New(`Get "http://internal.example/x": body {"secret":1}`)) }, nil, "ResolveFailed", retry, [2]time.Duration{}},
+		{"github transport error", useRef2, func(f *fakeRefs) { f.set("", errors.New(`Get "http://internal.example/x": body {"secret":1}`)) }, nil, "ResolveFailed", retry, [2]time.Duration{}}, //nolint:revive // net/http's own error text
 		{"invalid ref", useRef2, func(f *fakeRefs) { f.set("", fmt.Errorf("%w: ref", github.ErrInvalidRef)) }, nil, "InvalidRef", terminal, [2]time.Duration{}},
 		{"registry not allowed", func(_ *v1.System, e *v1.Environment) { e.Spec.Components["web"] = v1.ComponentOverride{Ref: "main"} },
 			func(f *fakeRefs) { f.set(commitGood, nil) }, registry.ErrRegistryNotAllowed, "RegistryNotAllowed", terminal, [2]time.Duration{}},

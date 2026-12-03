@@ -30,7 +30,7 @@ func TestAddingFinalizerKeepsGeneration(t *testing.T) {
 	}
 	bob := &v1.Environment{}
 	bob.Name, bob.Namespace = "bob", env.Namespace
-	reconcileRaw(t, r, bob) //nolint:errcheck // only the finalizer write matters here
+	reconcileRaw(t, r, bob) //nolint:errcheck,gosec // only the finalizer write matters here
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(bob), bob); err != nil {
 		t.Fatal(err)
 	}

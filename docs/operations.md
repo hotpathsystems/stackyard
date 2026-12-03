@@ -28,7 +28,7 @@ A **retry** entry says how often the manager re-checks. **Terminal** means the m
 | Status | Reason | Meaning | Retry, and what to do |
 |---|---|---|---|
 | True | `Resolved` | Every component's commit, image and chart were resolved. | |
-| False | `UntrustedNotSupported` | `trust: Untrusted` is set, or a pull request's head is in a fork. | Terminal. Use `trust: Trusted` and a branch or pull request in the base repository. |
+| False | `UntrustedNotSupported` | A pull request's head is in a fork. | Terminal. Use a branch or pull request in the base repository. |
 | False | `SystemNotFound` | The System named by `systemName` is not in this namespace. | Retry 30s. Create the System in the Environment's namespace. |
 | False | `ResolveFailed` | A generic upstream failure. | Read the message. The manager retries. |
 | False | `CapacityExceeded` | `--max-environments` or the DependencyClass's `maxEnvironments` is reached. | Retry 1m. Raise the cap or delete unused environments. Not counted in `stackyard_reconcile_errors_total`. |
@@ -301,7 +301,7 @@ kubectl -n stackyard-system logs deployment/stackyard-manager | jq -c 'select(.l
 
 - A dead leader is replaced within about 15 seconds, the default lease duration.
 - On a normal shutdown, the leader releases the Lease, so a rollout hands over without waiting for expiry.
-- More than two replicas add no capacity. Two replicas give one spare.
+- Only the leader reconciles, so extra replicas add no capacity. Two replicas give one standby.
 - With more than one replica, a PodDisruptionBudget keeps one replica running during node drains. Replicas are spread across nodes and zones where the scheduler can manage it.
 - `leaderElection.enabled` must be `true` when `replicas` is greater than 1. The chart fails otherwise.
 

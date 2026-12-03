@@ -66,7 +66,7 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte(sha))
 	})
-	http.HandleFunc("GET /_hits", func(w http.ResponseWriter, r *http.Request) {
+	http.HandleFunc("GET /_hits", func(w http.ResponseWriter, _ *http.Request) {
 		hitsMu.Lock()
 		defer hitsMu.Unlock()
 		_ = json.NewEncoder(w).Encode(hits)

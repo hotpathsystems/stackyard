@@ -116,9 +116,9 @@ func clusterGrantsExist(t *testing.T, ns string) bool {
 // condition says why without the raw error, and the error is returned to retry.
 func TestPolicyReadErrorsFailClosed(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		break_ func(*EnvironmentReconciler)
-		metric string
+		name    string
+		breakIt func(*EnvironmentReconciler)
+		metric  string
 	}{
 		{"ChartPolicy list", func(r *EnvironmentReconciler) {
 			r.Client = listKindFails{r.Client, func(l client.ObjectList) bool { _, ok := l.(*v1.ChartPolicyList); return ok }}
@@ -127,7 +127,7 @@ func TestPolicyReadErrorsFailClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, env, ns := grantedEnv(t)
-			tc.break_(r)
+			tc.breakIt(r)
 			before := errCount(tc.metric)
 			_, err := reconcileRaw(t, r, env)
 			if err == nil {

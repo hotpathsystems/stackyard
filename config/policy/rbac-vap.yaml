@@ -1,4 +1,4 @@
-# Confines the RBAC writes of ChartPolicy (docs/chart-policy.md). Hand-written.
+# Confines the RBAC writes of ChartPolicy (docs/security.md#admission-policies). Hand-written.
 #
 # stackyard-manager-rbac: the manager holds `bind` on every ClusterRole (a
 # ceiling cannot be named in advance), so what it may bind is decided here: a

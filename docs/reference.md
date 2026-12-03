@@ -51,7 +51,7 @@ CEL rule on the `System` spec: every entry in a component's `needs` must name an
 | Field path | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
 | `spec.systemName` | string | yes | none | min 1 char; immutable | `System` in the same namespace. |
-| `spec.trust` | enum | no | `Trusted` | `Trusted` only in v0.1; immutable | `Untrusted` is accepted by the schema for a future release. The controller refuses it with `UntrustedNotSupported`. |
+| `spec.trust` | enum | no | `Trusted` | `Trusted` only in v0.1; immutable | The API rejects any other value in v0.1. |
 | `spec.ttl` | duration | no | unset (never expires) | greater than 0 and at most `720h` | How long the Environment lives. The clock starts at the first reconcile and restarts when `ttl` or the `stackyard.dev/extend` annotation changes. See [Annotations](#annotations-you-set). |
 | `spec.components` | map of component override, keyed by component name | no | none | max 32 entries; keys are DNS labels | Overrides the `System` default for a component. |
 | `spec.components.<name>.commit` | string | no | none | 40 lowercase hex characters | Pins the chart to this commit. |

@@ -18,18 +18,7 @@ This page describes what the controller enforces and what it leaves to you. It i
 
 ### Render validation
 
-Rendering fails the Environment with `Deployed=False/RenderRejected` when the output contains any of the following:
-
-- a Helm hook;
-- a kind outside the allowlist: `Deployment`, `StatefulSet`, `Job`, `CronJob`, `Service`, `ConfigMap`, `Secret`, `PersistentVolumeClaim`, `PodDisruptionBudget`, `HorizontalPodAutoscaler`;
-- a cluster-scoped object, or an object in another namespace;
-- an image not pinned by digest;
-- `hostPath`, `hostNetwork`, `hostPID`, `hostIPC`, `hostPort`, `privileged`, privilege escalation, or added capabilities;
-- a projected ServiceAccount token, or a Secret of the ServiceAccount-token type;
-- a Service of any type other than `ClusterIP`, or one that sets `externalIPs` or `loadBalancerIP`;
-- an RBAC kind (`ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole`, `ClusterRoleBinding`) unless a ChartPolicy allows it. See [chart-policy.md](chart-policy.md).
-
-An `Ingress` is refused unless preview Ingress is on, and then it is accepted only inside a fence. See [preview-ingress.md](preview-ingress.md).
+Rendering fails the Environment with `Deployed=False/RenderRejected` when the output has a Helm hook, a kind outside the allowlist, an object outside its namespace, an image not pinned by digest, host access or privilege escalation, a non-`ClusterIP` Service, or an RBAC kind no [ChartPolicy](chart-policy.md) allows. The full list is in [writing-charts](writing-charts.md#what-gets-refused). An `Ingress` is accepted only inside the [preview Ingress](preview-ingress.md) fence.
 
 ### Per-environment apply identity
 
@@ -43,7 +32,7 @@ Every environment namespace has:
 - a default-deny NetworkPolicy for ingress and egress, with allows for same-namespace traffic, DNS, the environment's own dependencies, and the ingress controller (the last only while preview Ingress is on);
 - a ResourceQuota and a LimitRange.
 
-Environment A cannot reach environment B. The e2e suite checks this. The default-deny policies only work on a CNI that enforces NetworkPolicy (see [known limitations](#known-limitations)).
+Environment A cannot reach environment B. The default-deny policies only work on a CNI that enforces NetworkPolicy (see [known limitations](#known-limitations)).
 
 ### Manager privileges
 
@@ -131,7 +120,7 @@ The same works for `ghcr.io/hotpathsystems/charts/stackyard@sha256:<digest>`. Th
 - **Role timeouts are defaults.** `statement_timeout`, `lock_timeout` and `idle_in_transaction_session_timeout` are set on the role, and a session may `SET` them again.
 - **`pg_default_acl` is not cleaned.** After a template database is copied, default privileges for the template's old owner remain in the new database. They do nothing for a role that creates nothing, but they are not removed.
 - **Caps are best effort.** `--max-environments` and a class's `maxEnvironments` are checked against the cache, so concurrent admissions can briefly overshoot. Postgres connection admission is locked per process. Run one active manager per cluster (leader election handles failover).
-- **NetworkPolicy needs an enforcing CNI.** On a CNI that does not enforce NetworkPolicy, or is misconfigured, the default-deny policies are silently inert and environments can reach each other. The e2e suite checks this on kindnet only.
+- **NetworkPolicy needs an enforcing CNI.** On a CNI that does not enforce NetworkPolicy, or is misconfigured, the default-deny policies are silently inert and environments can reach each other. stackyard's tests cover kindnet only.
 - **Limited drift correction.** Guardrails (NetworkPolicies, ResourceQuota, LimitRange, the apply ServiceAccount and its RoleBindings) are repaired within seconds when deleted, and in-place edits to their content are reverted at once. An applied revision is not re-rendered. Out-of-band edits to workload objects are corrected only when the revision changes or a Deployment disappears.
 - **TTL precision.** Expiry is event-driven, with requeues at most 5 minutes apart. Deletion can lag the boundary by seconds, and longer if the manager is down. Pinned Environments never expire.
 - **Registry redirects are not allowlisted.** Redirect and token-realm hosts are checked by the dialer (no internal addresses) but not by name, because registries legitimately redirect to CDN hosts.
