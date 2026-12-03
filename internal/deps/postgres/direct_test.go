@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -324,7 +325,7 @@ func TestDirectProvisionOrderAndBinding(t *testing.T) {
 		}
 	}
 	if len(b) != len(want) {
-		t.Errorf("binding keys = %v", keys(b))
+		t.Errorf("binding keys = %v", slices.Sorted(maps.Keys(b)))
 	}
 	for _, dsn := range r.s.dsns {
 		if !strings.Contains(dsn, "10.1.2.3:5433") || !strings.Contains(dsn, "sslmode=verify-full") || !strings.Contains(dsn, "adminpw") {

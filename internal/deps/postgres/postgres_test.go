@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -138,22 +139,13 @@ func TestBindingData(t *testing.T) {
 		}
 	}
 	if _, ok := d["pooler-uri"]; ok || len(d) != len(want) {
-		t.Errorf("keys = %v, want exactly %d without pooler-uri", keys(d), len(want))
+		t.Errorf("keys = %v, want exactly %d without pooler-uri", slices.Sorted(maps.Keys(d)), len(want))
 	}
 	s.PoolerServiceName = "shared-pg-pooler-rw"
 	d = BindingData(s, "sy_ab", "pw", []byte("CA"))
 	if got := string(d["pooler-uri"]); got != "postgres://sy_ab:pw@shared-pg-pooler-rw.databases.svc:5432/sy_ab?sslmode=verify-full" {
 		t.Errorf("pooler-uri = %q", got)
 	}
-}
-
-func keys(m map[string][]byte) []string {
-	var k []string
-	for x := range m {
-		k = append(k, x)
-	}
-	slices.Sort(k)
-	return k
 }
 
 func TestEgress(t *testing.T) {
@@ -411,7 +403,7 @@ func TestProvisionFlow(t *testing.T) {
 		t.Errorf("username = %q", got)
 	}
 	if !strings.Contains(string(b["uri"]), string(b["password"])) || len(b["password"]) < 32 {
-		t.Errorf("binding = %v", keys(b))
+		t.Errorf("binding = %v", slices.Sorted(maps.Keys(b)))
 	}
 
 	// Pass 4: nothing to do, no SQL, same password.

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,7 +176,7 @@ func TestTLSIsVerifiedWithTheClusterCA(t *testing.T) {
 		}
 	}
 	if !bytes.Equal(b["ca.crt"], caSecret().Data["ca.crt"]) || !strings.Contains(string(b["uri"]), "sslmode=verify-full") {
-		t.Errorf("binding does not carry the CA / verify-full: %v", keys(b))
+		t.Errorf("binding does not carry the CA / verify-full: %v", slices.Sorted(maps.Keys(b)))
 	}
 }
 

@@ -366,7 +366,7 @@ func TestDeploy(t *testing.T) {
 	if got.Status.ObservedGeneration != got.Generation {
 		t.Errorf("observedGeneration = %d, want %d", got.Status.ObservedGeneration, got.Generation)
 	}
-	if !containsStr(got.Finalizers, Finalizer) {
+	if !slices.Contains(got.Finalizers, Finalizer) {
 		t.Errorf("finalizers = %v, want %s", got.Finalizers, Finalizer)
 	}
 
@@ -744,15 +744,6 @@ func TestImpersonationIsConfined(t *testing.T) {
 	if err := c.Patch(t.Context(), role, client.Apply, opts...); !apierrors.IsForbidden(err) {
 		t.Errorf("ClusterRole err = %v, want Forbidden", err)
 	}
-}
-
-func containsStr(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 func hasRevision(revs []v1.EnvironmentRevision, name string) bool {

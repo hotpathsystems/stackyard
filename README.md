@@ -225,7 +225,7 @@ It creates a kind cluster (`stackyard-quickstart`), builds and loads the manager
 
 ## Development
 
-`make help` lists the targets. `make fmt-check vet lint test helm-test` is the pre-push check, `make verify-generate` checks generated code, CRDs, RBAC and the chart copies are current, `make e2e` runs the kind suite (`make e2e-down` removes the cluster).
+`make help` lists the targets. `make fmt-check vet test helm-test` is the pre-push check, `make verify-generate` checks generated code, CRDs, RBAC and the chart copies are current, `make e2e` runs the kind suite (`make e2e-down` removes the cluster).
 
 ## More
 
