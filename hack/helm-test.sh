@@ -161,6 +161,17 @@ for bad in https://ghcr.io ghcr.io/path 10.0.0.1 '[::1]' 'a b'; do
 done
 check "registry host:port accepted" tpl --set 'registry.allowedRegistries={registry.local:5000}'
 
+check "default: no extra objects" lacks 'templates/extra-objects.yaml' <<<"$default"
+out=$(tpl --set-json 'extraObjects=[{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"{{ .Release.Namespace }}-map"}}]')
+# toYaml quotes a value starting with "{{", so tpl leaves it single-quoted.
+check "extraObjects: map entry rendered with tpl" has "name: 'stackyard-system-map'$" <<<"$out"
+out=$(tpl --set-json 'extraObjects=["apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Namespace }}-str\n"]')
+check "extraObjects: string entry rendered with tpl" has 'name: stackyard-system-str$' <<<"$out"
+out=$(tpl --set-json 'extraObjects=[{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"}},"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n"]')
+check "extraObjects: two entries, two documents" test "$(grep -c '^# Source: stackyard/templates/extra-objects.yaml$' <<<"$out")" = 2
+refused "extraObjects: number entry rejected by schema" "at '/extraObjects/0'" --set-json 'extraObjects=[1]'
+refused "extraObjects: bool entry rejected by schema" "at '/extraObjects/0'" --set-json 'extraObjects=[true]'
+
 n=$(notes)
 check "default notes: rendered" has 'Next steps:' <<<"$n"
 check "default notes: no warnings" lacks WARNING <<<"$n"

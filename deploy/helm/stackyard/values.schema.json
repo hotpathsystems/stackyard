@@ -109,6 +109,7 @@
     "resources": {"type": "object"},
     "goMemLimit": {"type": "string"},
     "extraArgs": {"type": "array", "items": {"type": "string"}},
+    "extraObjects": {"type": "array", "items": {"type": ["object", "string"]}},
     "podAnnotations": {"type": "object"},
     "nodeSelector": {"type": "object"},
     "tolerations": {"type": "array"},

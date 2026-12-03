@@ -124,6 +124,24 @@ goMemLimit: 230MiB
 # Appended verbatim to the manager's arguments.
 extraArgs: []
 
+# Extra manifests installed with the release, one YAML document each. An entry
+# is a map (rendered with toYaml, then tpl) or a string (rendered with tpl), so
+# values may use templates such as {{ .Release.Namespace }}. They are installed
+# by whoever runs helm, with the release's permissions: they are not
+# environment chart content and do not pass stackyard's render fence.
+#   extraObjects:
+#     - apiVersion: v1
+#       kind: ConfigMap
+#       metadata:
+#         name: example
+#         namespace: "{{ .Release.Namespace }}"
+#     - |
+#       apiVersion: v1
+#       kind: ConfigMap
+#       metadata:
+#         name: example-{{ .Release.Name }}
+extraObjects: []
+
 podAnnotations: {}
 nodeSelector: {}
 tolerations: []
