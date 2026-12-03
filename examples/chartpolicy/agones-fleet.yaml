@@ -1,0 +1,61 @@
+# Preset: charts may render Agones Fleets that are small, unreachable from
+# outside the cluster and run pinned, unprivileged images. Edit:
+# selector.namespaces, the replica cap. Pod Security restricted still applies to
+# the GameServer pods. The Agones SDK sidecar and the per-namespace agones-sdk
+# ServiceAccount are the cluster operator's concern.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-ceiling-fleet
+  labels:
+    stackyard.dev/ceiling: "true"
+rules:
+  - apiGroups: [agones.dev]
+    resources: [fleets]
+    verbs: [get, create, patch, delete]
+---
+apiVersion: stackyard.dev/v1alpha1
+kind: ChartPolicy
+metadata:
+  name: agones-fleet
+spec:
+  selector:
+    namespaces: [team-a] # edit: the System namespaces this applies to
+  ceilingClusterRole: stackyard-ceiling-fleet
+  customKinds:
+    - kind: agones.dev/v1/Fleet
+      rules:
+        # None opens no host port (the default, Dynamic, does). Needs the Agones
+        # PortPolicyNone feature gate; not verified here which Agones version ships it.
+        - expression: >-
+            !has(object.spec.template.spec.ports) ||
+            object.spec.template.spec.ports.all(p, has(p.portPolicy) && p.portPolicy == 'None')
+          message: "every game server port must set portPolicy: None"
+        - expression: "has(object.spec.replicas) && object.spec.replicas <= 10"
+          message: "spec.replicas must be set and at most 10"
+        # Pod template: spec.template.spec.template.spec.
+        - expression: >-
+            [object.spec.template.spec.template.spec].all(p,
+            (!has(p.hostNetwork) || p.hostNetwork == false) && (!has(p.hostPID) || p.hostPID == false) &&
+            (!has(p.hostIPC) || p.hostIPC == false))
+          message: "hostNetwork, hostPID and hostIPC are not allowed"
+        - expression: >-
+            object.spec.template.spec.template.spec.containers.all(c, has(c.image) && c.image.matches('^[^@ ]+@sha256:[0-9a-f]{64}$')) &&
+            (!has(object.spec.template.spec.template.spec.initContainers) ||
+            object.spec.template.spec.template.spec.initContainers.all(c, has(c.image) && c.image.matches('^[^@ ]+@sha256:[0-9a-f]{64}$')))
+          message: "every container and initContainer image must be pinned by @sha256:<64 hex>"
+        - expression: >-
+            [object.spec.template.spec.template.spec].all(p, !has(p.volumes) || p.volumes.all(v, !has(v.hostPath)))
+          message: "hostPath volumes are not allowed"
+        - expression: >-
+            (object.spec.template.spec.template.spec.containers +
+            (has(object.spec.template.spec.template.spec.initContainers) ? object.spec.template.spec.template.spec.initContainers : []))
+            .all(c,!has(c.securityContext) || (
+            (!has(c.securityContext.privileged) || c.securityContext.privileged == false) &&
+            (!has(c.securityContext.allowPrivilegeEscalation) || c.securityContext.allowPrivilegeEscalation == false) &&
+            (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)))
+          message: "privileged, allowPrivilegeEscalation true and added capabilities are not allowed"
+      # Zero replicas is trivially ready; Agones may omit readyReplicas then.
+      ready: >-
+        has(object.spec.replicas) && (object.spec.replicas == 0 ||
+        (has(object.status) && has(object.status.readyReplicas) && object.status.readyReplicas >= object.spec.replicas))

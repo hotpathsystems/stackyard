@@ -1,0 +1,51 @@
+# Preset: charts may render Traefik IngressRoutes that serve only the
+# environment's preview host over websecure. Needs preview Ingress on
+# (previewHost is "" otherwise). Edit: selector.namespaces, the entrypoint.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-ceiling-ingressroute
+  labels:
+    stackyard.dev/ceiling: "true"
+rules:
+  - apiGroups: [traefik.io]
+    resources: [ingressroutes]
+    verbs: [get, create, patch, delete]
+---
+apiVersion: stackyard.dev/v1alpha1
+kind: ChartPolicy
+metadata:
+  name: traefik-ingressroute
+spec:
+  selector:
+    namespaces: [team-a] # edit: the System namespaces this applies to
+  ceilingClusterRole: stackyard-ceiling-ingressroute
+  customKinds:
+    - kind: traefik.io/v1alpha1/IngressRoute
+      rules:
+        - expression: 'previewHost != ""'
+          message: "preview Ingress is off, so there is no host to route"
+        # Plain Rule routes. The match is compared as a string, never as a regex, so the
+        # dots in previewHost are literal; only the path tail is checked with a regex.
+        # Refuses ||, HostRegexp, HostSNI, Host(a,b), other hosts, extra clauses and spaces.
+        - expression: |-
+            !has(object.spec.routes) || object.spec.routes.all(r, has(r.kind) && r.kind == 'Rule' && has(r.match) &&
+              ['Host(`' + previewHost + '`)'].all(h,
+                r.match == h ||
+                (r.match.startsWith(h + ' && PathPrefix(`/') && r.match.endsWith('`)') &&
+                 r.match.substring(size(h + ' && PathPrefix(`/'), size(r.match) - 2).matches('^[A-Za-z0-9._~/%-]*$'))))
+          message: "every route must match exactly Host(`<previewHost>`), optionally && PathPrefix(`/<path>`)"
+        # No other namespace; kind TraefikService could name api@internal, and '@' names another provider.
+        - expression: |-
+            !has(object.spec.routes) || object.spec.routes.all(r,
+              (!has(r.services) || r.services.all(s, !has(s.namespace) && (!has(s.kind) || s.kind == 'Service') && !s.name.contains('@'))) &&
+              (!has(r.middlewares) || r.middlewares.all(m, !has(m.namespace) && !m.name.contains('@'))))
+          message: "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names"
+        # Absent entryPoints means every entrypoint.
+        - expression: "has(object.spec.entryPoints) && size(object.spec.entryPoints) > 0 && object.spec.entryPoints.all(e, e == 'websecure')"
+          message: "entryPoints must be set, and only websecure"
+        # The cluster default certificate serves the preview host. secretName, store, options and
+        # certResolver would pick a certificate (or order one), so tls must be empty.
+        - expression: "!has(object.spec.tls) || size(object.spec.tls) == 0"
+          message: "tls must be empty: the cluster default certificate serves the preview host"
+      # No ready: an IngressRoute has no status, so the default (no Ready condition = ready) is right.
