@@ -357,7 +357,7 @@ func validateCustom(o *unstructured.Unstructured, key string, k CustomKind, in I
 		"system": in.System, "previewHost": in.Preview.Host, "previewDomain": in.Preview.Domain,
 	}
 	var v []Violation
-	for i, r := range k.Rules {
+	for i, r := range k.rules {
 		ok, err := evalBool(r.prog, vars)
 		switch {
 		case err != nil:
@@ -401,8 +401,9 @@ func validateRoleGrants(o *unstructured.Unstructured, key string, custom map[str
 	}
 	fenced := map[string]bool{}
 	for k := range custom {
-		g, _, _ := strings.Cut(k, "/")
-		fenced[g] = true
+		if gvk, ok := v1.ParseCustomKind(k); ok {
+			fenced[gvk.Group] = true
+		}
 	}
 	rules, _, _ := unstructured.NestedSlice(o.Object, "rules")
 	var v []Violation
@@ -435,10 +436,11 @@ func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, n
 		if o.GetName() == applyServiceAccount {
 			add(RuleApplyServiceAccount, "ServiceAccount may not be named %s", applyServiceAccount)
 		}
-	case v1.ChartKindRole:
+	case v1.ChartKindRole, v1.ChartKindClusterRole:
 		v = append(v, validateRoleGrants(o, key, custom)...)
-	case v1.ChartKindClusterRole:
-		v = append(v, validateRoleGrants(o, key, custom)...)
+		if kind != v1.ChartKindClusterRole {
+			break
+		}
 		if !strings.HasPrefix(o.GetName(), prefix) {
 			add(RuleClusterPrefix, "name must start with the environment's clusterPrefix %q", prefix)
 		}

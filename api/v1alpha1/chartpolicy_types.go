@@ -4,7 +4,19 @@ import (
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
+
+// ParseCustomKind splits a CustomKind.Kind key, "group/version/Kind". ok is
+// false unless it has exactly three non-empty parts and the group is a custom
+// group (see IsCustomGroup), so a built-in kind can never parse.
+func ParseCustomKind(key string) (gvk schema.GroupVersionKind, ok bool) {
+	parts := strings.Split(key, "/")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" || !IsCustomGroup(parts[0]) {
+		return schema.GroupVersionKind{}, false
+	}
+	return schema.GroupVersionKind{Group: parts[0], Version: parts[1], Kind: parts[2]}, true
+}
 
 // IsCustomGroup reports whether group can hold a ChartPolicy custom kind: it
 // has a dot and is not a built-in Kubernetes group (*.k8s.io other than
@@ -63,7 +75,7 @@ type ChartPolicySpec struct {
 	// CustomKinds are namespaced custom resources charts of the selected
 	// Systems may render, each fenced by admin-written CEL rules. The ceiling
 	// ClusterRole must grant the apply identity get, create, patch and delete
-	// on them; a chart's own Roles may never grant them.
+	// on them; a chart's own Roles and ClusterRoles may never grant their API groups.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
@@ -108,9 +120,12 @@ type CustomKind struct {
 	// +listType=atomic
 	Rules []CustomKindRule `json:"rules"`
 
-	// Ready is a CEL expression over object (the live object) that is true
-	// when it is ready. Empty: ready when it has no Ready condition, or its
-	// Ready condition is True.
+	// Ready is a CEL expression over object only (the live object) that is
+	// true when it is ready; an expression that errors is not ready. Empty:
+	// ready when it has no Ready condition or it is True; malformed
+	// conditions are not ready. Set it for kinds whose operator writes status
+	// after creation: the default treats an object with no conditions yet as
+	// ready.
 	// +kubebuilder:validation:MaxLength=4096
 	// +optional
 	Ready string `json:"ready,omitempty"`

@@ -580,8 +580,8 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 				failed("ClusterObjectConflict")
 				return ctrl.Result{RequeueAfter: pruneRetry}, nil // the owner may go away; nothing is ever taken over
 			}
-			if rbacForbidden(err) {
-				// An RBAC object over the ChartPolicy ceiling. The admin may widen the
+			if ceilingForbidden(err) {
+				// An RBAC or custom-kind object over the ChartPolicy ceiling. The admin may widen the
 				// ceiling (the ClusterRole watch wakes us); the timer is a backstop.
 				stop(env, CondDeployed, metav1.ConditionFalse, ReasonApplyForbidden, forbiddenMessage(err))
 				failed("ApplyForbidden")
@@ -808,6 +808,8 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 	defer phase("render")()
 	custom, err := r.customInput(policy)
 	if err != nil {
+		r.log().Error("map custom kinds", "environment", env.Name, "err", err)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonResolveFailed, "mapping custom kinds failed (details in the manager log)")
 		failed("CustomScope")
 		return nil, &ctrl.Result{}, err
 	}
@@ -932,8 +934,6 @@ func (r *EnvironmentReconciler) inventoryDeployments(ctx context.Context, env *v
 	return deps, missing, nil
 }
 
-const crdMissing = " is not served by this cluster (is its CRD installed?)"
-
 // missingCRD reports whether err refuses an object of a custom kind whose CRD is not installed.
 func missingCRD(custom map[string]render.CustomKind, err error) bool {
 	var ve *render.ViolationsError
@@ -941,7 +941,7 @@ func missingCRD(custom map[string]render.CustomKind, err error) bool {
 		return false
 	}
 	return slices.ContainsFunc(ve.Violations, func(v render.Violation) bool {
-		return strings.HasSuffix(custom[v.Kind].Unusable, crdMissing)
+		return custom[v.Kind].Missing
 	})
 }
 
@@ -954,11 +954,11 @@ func (r *EnvironmentReconciler) customInput(policy policyDecision) (map[string]r
 	out := make(map[string]render.CustomKind, len(policy.Custom))
 	for _, c := range policy.Custom {
 		k := c.Render
-		parts := strings.Split(c.Key, "/") // group/version/Kind, checked by decide
-		m, err := r.RESTMapper.RESTMapping(schema.GroupKind{Group: parts[0], Kind: parts[2]}, parts[1])
+		m, err := r.RESTMapper.RESTMapping(c.GVK.GroupKind(), c.GVK.Version)
 		switch {
 		case meta.IsNoMatchError(err):
-			k.Unusable = c.Key + crdMissing
+			k.Unusable = c.Key + " is not served by this cluster (is its CRD installed?)"
+			k.Missing = true
 		case err != nil:
 			return nil, fmt.Errorf("map custom kind %s: %w", c.Key, err)
 		case m.Scope.Name() == meta.RESTScopeNameRoot:
@@ -970,7 +970,7 @@ func (r *EnvironmentReconciler) customInput(policy policyDecision) (map[string]r
 }
 
 // readiness sets Ready from the Deployments in the applied inventory and the
-// custom objects of kinds the policy gives a ready check.
+// objects of every custom kind the policy allows (a kind without a ready expression uses the default check).
 func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environment, policy policyDecision) (ctrl.Result, error) {
 	defer phase("readiness")()
 	deps, missing, err := r.inventoryDeployments(ctx, env)
@@ -987,17 +987,22 @@ func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environme
 			waiting = append(waiting, d.Name+" ("+reason+")")
 		}
 	}
+	checks := make(map[schema.GroupKind]*render.ReadyCheck, len(policy.Custom))
+	for _, c := range policy.Custom {
+		checks[c.GVK.GroupKind()] = c.Ready
+	}
 	for _, ref := range env.Status.Inventory {
-		if !v1.IsCustomGroup(ref.Group) {
+		check, ok := checks[schema.GroupKind{Group: ref.Group, Kind: ref.Kind}]
+		if !ok || !v1.IsCustomGroup(ref.Group) {
 			continue
 		}
-		i := slices.IndexFunc(policy.Custom, func(c customKind) bool { g, k := groupKind(c.Key); return g == ref.Group && k == ref.Kind })
-		if i < 0 {
-			continue
-		}
-		w, err := r.customWaiting(ctx, env, ref, policy.Custom[i].Ready)
+		w, err := r.customWaiting(ctx, env, ref, check)
 		if err != nil {
-			setCond(env, CondReady, metav1.ConditionUnknown, ReasonReadFailed, "reading "+ref.Kind+"/"+ref.Name+" failed (details in the manager log)")
+			msg := "reading " + ref.Kind + "/" + ref.Name + " failed (details in the manager log)"
+			if apierrors.IsForbidden(err) {
+				msg = "reading " + ref.Kind + "/" + ref.Name + " failed: " + err.Error()
+			}
+			setCond(env, CondReady, metav1.ConditionUnknown, ReasonReadFailed, msg)
 			failed("CustomGet")
 			return ctrl.Result{}, err
 		}
@@ -1025,10 +1030,10 @@ func (r *EnvironmentReconciler) customWaiting(ctx context.Context, env *v1.Envir
 	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: ref.Group, Version: ref.Version, Kind: ref.Kind})
 	name := ref.Kind + "/" + ref.Name
 	switch err := c.Get(ctx, client.ObjectKey{Namespace: env.Status.Namespace, Name: ref.Name}, obj); {
-	case apierrors.IsNotFound(err):
-		return name + " (missing)", nil
 	case meta.IsNoMatchError(err):
 		return name + " (kind not served)", nil
+	case apierrors.IsNotFound(err):
+		return name + " (missing)", nil
 	case err != nil:
 		return "", fmt.Errorf("get %s: %w", name, err)
 	}
@@ -1220,7 +1225,7 @@ func forbiddenMessage(err error) string {
 // revokeKinds deletes the applied RBAC and custom objects of kinds the policy no longer
 // allows, and says so in a Warning Event. It reports whether any went.
 func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (bool, error) {
-	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, policy.customKeys())
+	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, policy.customGroupKinds())
 	if err != nil {
 		r.log().Error("revoke objects the ChartPolicy no longer allows", "environment", env.Name, "err", err)
 		msg := "deleting objects the ChartPolicy no longer allows failed (details in the manager log)"
@@ -1243,12 +1248,13 @@ func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environ
 	return true, nil
 }
 
-// rbacForbidden reports whether err is the API server refusing an RBAC object.
-func rbacForbidden(err error) bool {
+// ceilingForbidden reports whether err is the API server refusing an RBAC or
+// custom-kind object: both are bounded by the ChartPolicy ceiling.
+func ceilingForbidden(err error) bool {
 	var oe *apply.ObjectError
 	if !errors.As(err, &oe) || !apierrors.IsForbidden(err) {
 		return false
 	}
 	_, ok := apply.RBACKind(v1.InventoryRef{Group: oe.Group, Kind: oe.Kind})
-	return ok
+	return ok || v1.IsCustomGroup(oe.Group)
 }

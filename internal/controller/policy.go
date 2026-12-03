@@ -14,6 +14,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -26,13 +27,14 @@ import (
 // errPolicyConflict means the policies matching a System name different ceilings.
 var errPolicyConflict = errors.New("policy conflict")
 
-// errPolicyRuleInvalid means a custom kind of a matching policy has a rule or ready expression that does not compile.
+// errPolicyRuleInvalid means a custom kind of a matching policy has a rule or ready expression that does not compile, or a key that is not group/version/Kind of a custom group.
 var errPolicyRuleInvalid = errors.New("policy rule invalid")
 
 // customKind is one allowed custom kind: its compiled rules and ready check,
 // and the source spec the policy fingerprint is taken from.
 type customKind struct {
 	Key    string // "group/version/Kind"
+	GVK    schema.GroupVersionKind
 	Spec   v1.CustomKind
 	Render render.CustomKind
 	Ready  *render.ReadyCheck
@@ -59,20 +61,13 @@ func (d policyDecision) fingerprint() string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// customKeys are the "group/version/Kind" keys of the custom kinds.
-func (d policyDecision) customKeys() []string {
-	keys := make([]string, len(d.Custom))
+// customGroupKinds are the group and Kind of the custom kinds (versions do not matter).
+func (d policyDecision) customGroupKinds() []schema.GroupKind {
+	gks := make([]schema.GroupKind, len(d.Custom))
 	for i, c := range d.Custom {
-		keys[i] = c.Key
+		gks[i] = c.GVK.GroupKind()
 	}
-	return keys
-}
-
-// groupKind splits "group/version/Kind" into group and Kind.
-func groupKind(key string) (group, kind string) {
-	group, rest, _ := strings.Cut(key, "/")
-	_, kind, _ = strings.Cut(rest, "/")
-	return group, kind
+	return gks
 }
 
 // decide merges the policies that select the System ns/name: allowed kinds are
@@ -80,8 +75,8 @@ func groupKind(key string) (group, kind string) {
 func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) {
 	var (
 		d        policyDecision
-		ceilings = map[string][]string{} // ceiling -> policies naming it
-		customBy = map[string]string{}   // custom kind key -> the policy that allows it
+		ceilings = map[string][]string{}         // ceiling -> policies naming it
+		customBy = map[schema.GroupKind]string{} // custom kind -> the policy that allows it
 	)
 	for _, p := range policies {
 		s := p.Spec.Selector
@@ -92,16 +87,16 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 			d.Kinds = append(d.Kinds, k)
 		}
 		for _, k := range p.Spec.CustomKinds {
-			if parts := strings.Split(k.Kind, "/"); len(parts) != 3 || slices.Contains(parts, "") {
-				return policyDecision{}, fmt.Errorf("%w: ChartPolicy %s, custom kind %s: want group/version/Kind", errPolicyRuleInvalid, p.Name, k.Kind)
+			gvk, ok := v1.ParseCustomKind(k.Kind)
+			if !ok {
+				return policyDecision{}, fmt.Errorf("%w: ChartPolicy %s, custom kind %s: want group/version/Kind of a custom group", errPolicyRuleInvalid, p.Name, k.Kind)
 			}
-			g, kind := groupKind(k.Kind)
-			for key, other := range customBy {
-				if og, okind := groupKind(key); og == g && okind == kind {
-					return policyDecision{}, fmt.Errorf("%w: ChartPolicies %s and %s both allow custom kind %s/%s for System %s/%s", errPolicyConflict, other, p.Name, g, kind, ns, name)
-				}
+			gk := gvk.GroupKind()
+			if other, dup := customBy[gk]; dup {
+				first, second := min(other, p.Name), max(other, p.Name)
+				return policyDecision{}, fmt.Errorf("%w: ChartPolicies %s and %s both allow custom kind %s/%s for System %s/%s", errPolicyConflict, first, second, gk.Group, gk.Kind, ns, name)
 			}
-			ck := customKind{Key: k.Kind, Spec: k}
+			ck := customKind{Key: k.Kind, GVK: gvk, Spec: k}
 			var err error
 			if ck.Render, err = render.CompileCustomKind(k); err == nil {
 				ck.Ready, err = render.CompileReady(k.Ready)
@@ -109,7 +104,7 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 			if err != nil {
 				return policyDecision{}, fmt.Errorf("%w: ChartPolicy %s, custom kind %s: %v", errPolicyRuleInvalid, p.Name, k.Kind, err)
 			}
-			customBy[k.Kind] = p.Name
+			customBy[gk] = p.Name
 			d.Custom = append(d.Custom, ck)
 		}
 		// A ServiceAccount-only policy needs no ceiling (the CRD refuses one); ignore it defensively.

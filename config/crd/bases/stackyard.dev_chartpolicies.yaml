@@ -100,7 +100,7 @@ spec:
                   CustomKinds are namespaced custom resources charts of the selected
                   Systems may render, each fenced by admin-written CEL rules. The ceiling
                   ClusterRole must grant the apply identity get, create, patch and delete
-                  on them; a chart's own Roles may never grant them.
+                  on them; a chart's own Roles and ClusterRoles may never grant their API groups.
                 items:
                   description: CustomKind allows one namespaced custom resource kind.
                   properties:
@@ -121,9 +121,12 @@ spec:
                         rule: '!self.matches(''^([^/]*[.])?stackyard[.]dev/'')'
                     ready:
                       description: |-
-                        Ready is a CEL expression over object (the live object) that is true
-                        when it is ready. Empty: ready when it has no Ready condition, or its
-                        Ready condition is True.
+                        Ready is a CEL expression over object only (the live object) that is
+                        true when it is ready; an expression that errors is not ready. Empty:
+                        ready when it has no Ready condition or it is True; malformed
+                        conditions are not ready. Set it for kinds whose operator writes status
+                        after creation: the default treats an object with no conditions yet as
+                        ready.
                       maxLength: 4096
                       type: string
                     rules:

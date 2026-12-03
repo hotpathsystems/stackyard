@@ -3,6 +3,7 @@ package apply
 import (
 	"context"
 	"errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"reflect"
 	"testing"
 
@@ -381,13 +382,13 @@ func TestRevokeKindsCustom(t *testing.T) {
 	inv := append([]v1.InventoryRef{es, ir}, keep...)
 	for _, tc := range []struct {
 		name    string
-		allowed []string
+		allowed []schema.GroupKind
 		revoked []v1.InventoryRef
 	}{
 		{"none allowed", nil, []v1.InventoryRef{es, ir}},
-		{"other version allowed", []string{"external-secrets.io/v1beta1/ExternalSecret"}, []v1.InventoryRef{ir}},
-		{"all allowed", []string{"external-secrets.io/v1/ExternalSecret", "traefik.io/v1alpha1/IngressRoute"}, nil},
-		{"same kind other group", []string{"other.io/v1/ExternalSecret"}, []v1.InventoryRef{es, ir}},
+		{"other version allowed", []schema.GroupKind{{Group: "external-secrets.io", Kind: "ExternalSecret"}}, []v1.InventoryRef{ir}},
+		{"all allowed", []schema.GroupKind{{Group: "external-secrets.io", Kind: "ExternalSecret"}, {Group: "traefik.io", Kind: "IngressRoute"}}, nil},
+		{"same kind other group", []schema.GroupKind{{Group: "other.io", Kind: "ExternalSecret"}}, []v1.InventoryRef{es, ir}},
 	} {
 		revoked, rest, err := a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"}, tc.allowed)
 		if err != nil || !reflect.DeepEqual(revoked, tc.revoked) {

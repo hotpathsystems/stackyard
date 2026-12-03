@@ -130,7 +130,7 @@ spec:
 - **Variables:** `object` is the rendered object, with `metadata.namespace` already set to the environment namespace. The others are `environment`, `system` (`<namespace>/<name>`), `previewHost` and `previewDomain`; the last two are `""` when preview Ingress is off.
 - **Errors:** a rule that errors (for example a missing field without `has()`) fails.
 - **Rule failures:** each failing rule's `message` is shown as `Deployed=False/RenderRejected`.
-- **Readiness:** `ready` decides when the Environment is `Ready`. Without it, an object is ready when it has no `Ready` condition or that condition is `True`.
+- **Readiness:** `ready` decides when the Environment is `Ready`; it sees only `object` (the live object). Without it, an object is ready when it has no `Ready` condition or that condition is `True`. Set `ready` for kinds whose operator writes status after creation: the default treats an object with no conditions yet as ready.
 - **Kinds that can't be allowed:**
   - Built-in groups (`*.k8s.io` except `*.x-k8s.io`, and `*.kubernetes.io`) and `stackyard.dev`, refused by the CRD.
   - Cluster-scoped kinds, and kinds whose CRD isn't installed. These are refused at render with the reason.

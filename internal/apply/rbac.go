@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -13,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -308,20 +308,15 @@ func (a *Applier) checkClusterObject(ctx context.Context, env *v1.Environment, o
 
 // RevokeKinds deletes the inventory's RBAC objects of kinds no longer allowed,
 // and its custom-kind objects (a custom group, see v1.IsCustomGroup) whose
-// group and Kind are not in allowedCustom ("group/version/Kind"; the version is
-// ignored, so bumping a kind's version deletes nothing). It returns what was
+// group and Kind are not in allowedCustom (so bumping a kind's version deletes nothing). It returns what was
 // deleted and the inventory without them. Namespaced ones go through the
 // environment's apply identity, so call it before its grants are narrowed;
 // cluster-scoped ones are deleted by the manager. Only objects carrying the
 // environment's label and UID go.
-func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []v1.ChartKind, allowedCustom []string) (revoked, remaining []v1.InventoryRef, err error) {
+func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []v1.ChartKind, allowedCustom []schema.GroupKind) (revoked, remaining []v1.InventoryRef, err error) {
 	return a.revokeWhere(ctx, env, ns, inv, func(r v1.InventoryRef) bool {
 		if v1.IsCustomGroup(r.Group) {
-			return !slices.ContainsFunc(allowedCustom, func(k string) bool {
-				g, rest, _ := strings.Cut(k, "/")
-				_, kind, _ := strings.Cut(rest, "/")
-				return g == r.Group && kind == r.Kind
-			})
+			return !slices.Contains(allowedCustom, schema.GroupKind{Group: r.Group, Kind: r.Kind})
 		}
 		kind, isRBAC := RBACKind(r)
 		return isRBAC && !slices.Contains(allowed, kind)

@@ -89,13 +89,13 @@ func TestValidateCustomKind(t *testing.T) {
 		}, []string{"namespace: "}},
 		{"cost limit is a violation", rules(t, rule("object.spec.items.all(a, object.spec.items.all(b, a == a || b == b))", "pairs")), huge,
 			[]string{"custom-kind: rule 0 (pairs) could not be evaluated: "}},
-		{"apply identity deep in pod template", rules(t), func(m map[string]any) {
+		{"apply identity deep in pod template", rules(t, rule("true", "ok")), func(m map[string]any) {
 			m["spec"].(map[string]any)["template"] = map[string]any{"spec": map[string]any{"serviceAccountName": "stackyard-apply"}}
 		}, []string{"apply-service-account: pods may not run as the stackyard-apply ServiceAccount (spec.template.spec.serviceAccountName)"}},
-		{"apply identity in list element", rules(t), func(m map[string]any) {
+		{"apply identity in list element", rules(t, rule("true", "ok")), func(m map[string]any) {
 			m["spec"].(map[string]any)["templates"] = []any{map[string]any{"serviceAccount": "stackyard-apply"}}
 		}, []string{"apply-service-account: pods may not run as the stackyard-apply ServiceAccount (spec.templates[0].serviceAccount)"}},
-		{"other service account allowed", rules(t), func(m map[string]any) {
+		{"other service account allowed", rules(t, rule("true", "ok")), func(m map[string]any) {
 			m["spec"].(map[string]any)["serviceAccountName"] = "app"
 		}, nil},
 		{"unusable refused with reason", CustomKind{Unusable: "CRD external-secrets.io is not installed"}, nil,
@@ -140,6 +140,9 @@ func TestValidateCustomKindNotInCustom(t *testing.T) {
 	if v := validate(externalSecret(nil), Input{Namespace: ns}); len(v) != 1 || v[0].Rule != RuleKindNotAllowed {
 		t.Fatalf("no Custom: violations %v, want one kind-not-allowed", v)
 	}
+	if v := validate(externalSecret(nil), Input{Namespace: ns, Custom: map[string]CustomKind{}}); len(v) != 1 || v[0].Rule != RuleKindNotAllowed {
+		t.Fatalf("empty Custom: violations %v, want one kind-not-allowed", v)
+	}
 }
 
 func TestCompileCustomKindErrors(t *testing.T) {
@@ -161,8 +164,15 @@ func TestCompileCustomKindErrors(t *testing.T) {
 	}
 }
 
+func TestCompileCustomKindNoRules(t *testing.T) {
+	if _, err := CompileCustomKind(v1.CustomKind{Kind: esKey}); err == nil {
+		t.Fatal("a kind with no rules compiled; it must fail closed")
+	}
+}
+
 func TestCompileReadyErrors(t *testing.T) {
-	for _, expr := range []string{"object.status ==", "object.status", "1 + 1"} {
+	// ready sees only object: the rule variables are not defined for it.
+	for _, expr := range []string{"object.status ==", "object.status", "1 + 1", "system == 'a/b'", "environment != ''", "previewHost == ''", "previewDomain == ''"} {
 		if rc, err := CompileReady(expr); err == nil || rc != nil {
 			t.Errorf("CompileReady(%q) = %v, %v, want error", expr, rc, err)
 		}
