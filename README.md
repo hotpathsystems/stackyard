@@ -16,7 +16,7 @@ For each Environment the controller resolves refs, pull requests and image tags 
 | `System` | namespace (a team's) | the team | The components (repo, chart path, image) and dependencies (allowed classes) of one product. |
 | `Environment` | same namespace as its System | the team | One instance of the System: a commit per component, a class per dependency, an optional `ttl`. |
 | `EnvironmentRevision` | same namespace as its Environment | the controller | The immutable resolved result: commits and image digests only, never tags or branches. |
-| `ChartPolicy` | cluster | platform admin | Lets the charts of selected Systems render RBAC objects (ServiceAccount, Role, RoleBinding, ClusterRole, ClusterRoleBinding), up to a ceiling the admin writes. Without one, charts may not render RBAC at all. |
+| `ChartPolicy` | cluster | platform admin | Lets the charts of selected Systems render RBAC objects (ServiceAccount, Role, RoleBinding, ClusterRole, ClusterRoleBinding) and namespaced custom resources fenced by CEL rules, up to a ceiling the admin writes. Without one, charts may render neither. |
 
 ```yaml
 apiVersion: stackyard.dev/v1alpha1
@@ -96,6 +96,52 @@ Namespaced Roles and RoleBindings need no prefix. A ClusterRole may not have an 
 | Within the ceiling | `Ready`; the cluster-scoped objects are deleted with the Environment (or when the chart drops them) |
 
 Narrowing or deleting a policy takes effect at the next reconcile: the environment's applied RBAC objects of kinds no longer allowed are deleted (a `PolicyRevoked` Warning Event lists them), its grants are revoked and the chart is refused. A ceiling must carry the label `stackyard.dev/ceiling: "true"` and be plain (no wildcards, no `escalate`/`bind`/`impersonate`, no `nonResourceURLs`, no `aggregationRule`), otherwise `Resolved=False/PolicyCeilingInvalid`. Without the admission policies (`policies.install=false`) ChartPolicy grants cannot be written, and the Environment reports `Deployed=False/GrantsFailed`. See [examples/informer](examples/informer) and [docs/design/chart-policy.md](docs/design/chart-policy.md).
+
+## Charts that need custom resources
+
+A chart may render a namespaced custom resource (an `ExternalSecret`, a Traefik `IngressRoute`, an Agones `Fleet`) only if a ChartPolicy lists its kind under `customKinds`, and every object of that kind must pass the policy's CEL **rules**. The rules are the fence: stackyard knows nothing else about the kind, so write them as if the chart author were hostile.
+
+```yaml
+# admin: the ceiling must let the apply identity write the kind
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: stackyard-ceiling-secrets
+  labels: {stackyard.dev/ceiling: "true"}
+rules:
+  - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [get, create, patch, delete]}
+---
+apiVersion: stackyard.dev/v1alpha1
+kind: ChartPolicy
+metadata: {name: shop-secrets}
+spec:
+  selector: {namespaces: [team-game]}
+  ceilingClusterRole: stackyard-ceiling-secrets   # required with customKinds
+  customKinds:
+    - kind: external-secrets.io/v1/ExternalSecret  # group/version/Kind
+      rules:                                       # all must be true
+        - expression: "object.spec.secretStoreRef.kind == 'ClusterSecretStore' && object.spec.secretStoreRef.name == 'pr-envs'"
+          message: "only the pr-envs ClusterSecretStore"
+        - expression: "!has(object.spec.data) || object.spec.data.all(d, d.remoteRef.key.startsWith('pr-envs/' + system + '/'))"
+          message: "remote keys must live under pr-envs/<system>/"
+      ready: "has(object.status.conditions) && object.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')"
+```
+
+- **Variables:** `object` is the rendered object, with `metadata.namespace` already set to the environment namespace. The others are `environment`, `system` (`<namespace>/<name>`), `previewHost` and `previewDomain`; the last two are `""` when preview Ingress is off.
+- **Errors:** a rule that errors (for example a missing field without `has()`) fails.
+- **Rule failures:** each failing rule's `message` is shown as `Deployed=False/RenderRejected`.
+- **Readiness:** `ready` decides when the Environment is `Ready`. Without it, an object is ready when it has no `Ready` condition or that condition is `True`.
+- **Kinds that can't be allowed:**
+  - Built-in groups (`*.k8s.io` except `*.x-k8s.io`, and `*.kubernetes.io`) and `stackyard.dev`, refused by the CRD.
+  - Cluster-scoped kinds, and kinds whose CRD isn't installed. These are refused at render with the reason.
+- **Conflicts and bad rules:**
+  - The same kind in two matching policies is `Resolved=False/PolicyConflict`.
+  - A rule that doesn't compile is `Resolved=False/PolicyRuleInvalid`.
+  - Both stop the environment and revoke its grants.
+- **Role guard:** a chart Role or ClusterRole may not name a custom kind's API group (or `*`). Otherwise pods could write those objects past the rules.
+- **Changing a policy:**
+  - Removing a kind deletes the environment's objects of that kind (`PolicyRevoked`).
+  - Changing a kind's rules re-renders every environment. An object that now fails is reported, but stays until the chart is fixed or the kind is removed.
 
 ## Requirements
 

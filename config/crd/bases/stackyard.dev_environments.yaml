@@ -162,6 +162,12 @@ spec:
           status:
             description: EnvironmentStatus is the observed state of an Environment.
             properties:
+              appliedPolicy:
+                description: |-
+                  AppliedPolicy fingerprints the ChartPolicy custom kinds (kind, rules,
+                  ready) of the last successful apply; "" when there were none. A difference
+                  re-renders, so a tightened rule reaches environments already deployed.
+                type: string
               appliedPreview:
                 description: |-
                   AppliedPreview fingerprints the preview Ingress settings (domain, class,

@@ -26,6 +26,7 @@ const (
 	ReasonGrantsFailed          = "GrantsFailed"
 	ReasonPolicyCeilingMissing  = "PolicyCeilingMissing"
 	ReasonPolicyCeilingInvalid  = "PolicyCeilingInvalid"
+	ReasonPolicyRuleInvalid     = "PolicyRuleInvalid"
 	ReasonClusterObjectConflict = "ClusterObjectConflict"
 	ReasonPolicyRevoked         = "PolicyRevoked"
 	ReasonPreviewHostChanged    = "PreviewHostChanged"

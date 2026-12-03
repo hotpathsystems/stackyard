@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -107,6 +108,7 @@ type EnvironmentReconciler struct {
 	Tag           *template.Template
 	Now           func() time.Time // defaults to time.Now
 	Applier       *apply.Applier
+	RESTMapper    meta.RESTMapper      // which custom kinds the cluster serves, and their scope
 	Providers     deps.Registry        // by class type; a System with dependencies needs one per type
 	Recorder      record.EventRecorder // optional
 	Log           *slog.Logger
@@ -138,7 +140,7 @@ func (r *EnvironmentReconciler) previewInput(ns string) render.PreviewInput {
 	if p == nil {
 		return render.PreviewInput{}
 	}
-	return render.PreviewInput{Host: p.Host(ns), Class: p.Class, Annotations: p.Annotations}
+	return render.PreviewInput{Host: p.Host(ns), Class: p.Class, Annotations: p.Annotations, Domain: p.Domain}
 }
 
 // dropStaleIngresses deletes the applied Ingresses when previews are off or
@@ -482,7 +484,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	// is what tears a removed dependency down.
 	if err := resolve.UnknownOverrides(env, &sys, nil); err != nil {
 		if err := resolve.UnknownOverrides(env, &sys, env.Status.KnownOverrides); err != nil {
-			return r.resolveFailure(ctx, env, err)
+			return r.resolveFailure(ctx, env, policy, err)
 		}
 		r.log().Info("ignoring keys the System no longer defines", "environment", env.Name, "namespace", env.Namespace, "keys", err.Error())
 	}
@@ -490,7 +492,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	spec, err := resolve.Resolve(ctx, env, &sys, classes, resolve.Deps{Refs: r.Refs, Images: r.Images, Tag: r.Tag})
 	done()
 	if err != nil {
-		return r.resolveFailure(ctx, env, err)
+		return r.resolveFailure(ctx, env, policy, err)
 	}
 	env.Status.KnownOverrides = resolve.OverrideKeys(env)
 	setCond(env, CondResolved, metav1.ConditionTrue, ReasonResolved, "all components are resolved to commits and digests")
@@ -517,7 +519,8 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	// that is still running.
 	needApply := env.Status.AppliedRevision != rev.Name || meta.IsStatusConditionFalse(env.Status.Conditions, CondDeployed) ||
 		revoked || // re-render: the chart still has the kinds, and is now refused
-		env.Status.AppliedPreview != r.preview().Fingerprint() // preview settings changed (or turned on) since the last apply
+		env.Status.AppliedPreview != r.preview().Fingerprint() || // preview settings changed (or turned on) since the last apply
+		env.Status.AppliedPolicy != policy.fingerprint() // custom kind rules changed since the last apply
 	if !needApply {
 		_, missing, err := r.inventoryDeployments(ctx, env)
 		if err != nil {
@@ -590,6 +593,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		}
 		env.Status.AppliedRevision = rev.Name
 		env.Status.AppliedPreview = r.preview().Fingerprint()
+		env.Status.AppliedPolicy = policy.fingerprint()
 		env.Status.Host = ""
 		if slices.ContainsFunc(inv, apply.IsIngress) {
 			env.Status.Host = r.preview().Host(ns)
@@ -601,7 +605,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		// Nothing to apply, but a blocked stage may have left Deployed Unknown.
 		setCond(env, CondDeployed, metav1.ConditionTrue, ReasonApplied, "revision "+rev.Name+" applied")
 	}
-	res, err := r.readiness(ctx, env)
+	res, err := r.readiness(ctx, env, policy)
 	if err != nil {
 		return res, err
 	}
@@ -642,7 +646,7 @@ func (r *EnvironmentReconciler) classesFor(ctx context.Context, env *v1.Environm
 //
 // A Ready environment whose resolution fails transiently keeps running its
 // applied revision, so it stays Ready and Deployed: only Resolved goes False.
-func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Environment, err error) (ctrl.Result, error) {
+func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Environment, policy policyDecision, err error) (ctrl.Result, error) {
 	var (
 		rl       *github.RateLimitedError
 		ce       *resolve.ClassError
@@ -699,7 +703,7 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 
 	if !terminal && env.Status.AppliedRevision != "" && env.Status.ObservedGeneration == env.Generation {
 		setCond(env, CondResolved, metav1.ConditionFalse, reason, msg)
-		ready, rerr := r.readiness(ctx, env)
+		ready, rerr := r.readiness(ctx, env, policy)
 		if rerr != nil {
 			return ready, rerr
 		}
@@ -802,6 +806,11 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 	}
 
 	defer phase("render")()
+	custom, err := r.customInput(policy)
+	if err != nil {
+		failed("CustomScope")
+		return nil, &ctrl.Result{}, err
+	}
 	var (
 		all  []*unstructured.Unstructured
 		seen = map[v1.InventoryRef]bool{}
@@ -815,7 +824,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 		objs, err := render.Render(ctx, files, render.Input{
 			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings,
 			System: env.Namespace + "/" + env.Spec.SystemName, AllowRBAC: policy.Kinds,
-			Preview: r.previewInput(ns),
+			Preview: r.previewInput(ns), Custom: custom,
 		})
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -919,8 +928,33 @@ func (r *EnvironmentReconciler) inventoryDeployments(ctx context.Context, env *v
 	return deps, missing, nil
 }
 
-// readiness sets Ready from the Deployments in the applied inventory.
-func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environment) (ctrl.Result, error) {
+// customInput is the render input for the policy's custom kinds, each marked
+// unusable when the cluster does not serve it or it is cluster-scoped.
+func (r *EnvironmentReconciler) customInput(policy policyDecision) (map[string]render.CustomKind, error) {
+	if len(policy.Custom) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]render.CustomKind, len(policy.Custom))
+	for _, c := range policy.Custom {
+		k := c.Render
+		parts := strings.Split(c.Key, "/") // group/version/Kind, checked by the CRD
+		m, err := r.RESTMapper.RESTMapping(schema.GroupKind{Group: parts[0], Kind: parts[2]}, parts[1])
+		switch {
+		case meta.IsNoMatchError(err):
+			k.Unusable = c.Key + " is not served by this cluster (is its CRD installed?)"
+		case err != nil:
+			return nil, fmt.Errorf("map custom kind %s: %w", c.Key, err)
+		case m.Scope.Name() == meta.RESTScopeNameRoot:
+			k.Unusable = c.Key + " is cluster-scoped; only namespaced custom kinds can be allowed"
+		}
+		out[c.Key] = k
+	}
+	return out, nil
+}
+
+// readiness sets Ready from the Deployments in the applied inventory and the
+// custom objects of kinds the policy gives a ready check.
+func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environment, policy policyDecision) (ctrl.Result, error) {
 	defer phase("readiness")()
 	deps, missing, err := r.inventoryDeployments(ctx, env)
 	if err != nil {
@@ -936,13 +970,55 @@ func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environme
 			waiting = append(waiting, d.Name+" ("+reason+")")
 		}
 	}
+	for _, ref := range env.Status.Inventory {
+		if !v1.IsCustomGroup(ref.Group) {
+			continue
+		}
+		i := slices.IndexFunc(policy.Custom, func(c customKind) bool { g, k := groupKind(c.Key); return g == ref.Group && k == ref.Kind })
+		if i < 0 {
+			continue
+		}
+		w, err := r.customWaiting(ctx, env, ref, policy.Custom[i].Ready)
+		if err != nil {
+			failed("CustomGet")
+			return ctrl.Result{}, err
+		}
+		if w != "" {
+			waiting = append(waiting, w)
+		}
+	}
 	if len(waiting) > 0 {
 		slices.Sort(waiting)
-		setCond(env, CondReady, metav1.ConditionFalse, ReasonWorkloadsNotAvailable, "waiting for Deployments: "+strings.Join(waiting, ", "))
+		setCond(env, CondReady, metav1.ConditionFalse, ReasonWorkloadsNotAvailable, "waiting for: "+strings.Join(waiting, ", "))
 		return ctrl.Result{RequeueAfter: cmp.Or(r.RequeueAfter, defaultPoll)}, nil
 	}
 	setCond(env, CondReady, metav1.ConditionTrue, ReasonReady, "all workloads are available")
 	return ctrl.Result{RequeueAfter: jitter(cmp.Or(r.ReadyRequeueAfter, defaultReadyPoll))}, nil
+}
+
+// customWaiting reads the custom object ref through the apply identity (the
+// manager has no access to arbitrary kinds) and says why it is not ready, or "".
+func (r *EnvironmentReconciler) customWaiting(ctx context.Context, env *v1.Environment, ref v1.InventoryRef, check *render.ReadyCheck) (string, error) {
+	c, err := r.Applier.ImpersonatedClient(env, env.Status.Namespace)
+	if err != nil {
+		return "", err
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: ref.Group, Version: ref.Version, Kind: ref.Kind})
+	name := ref.Kind + "/" + ref.Name
+	switch err := c.Get(ctx, client.ObjectKey{Namespace: env.Status.Namespace, Name: ref.Name}, obj); {
+	case apierrors.IsNotFound(err):
+		return name + " (missing)", nil
+	case err != nil:
+		return "", fmt.Errorf("get %s: %w", name, err)
+	}
+	switch ok, err := check.Ready(obj.Object); {
+	case err != nil:
+		return name + " (ready check failed: " + err.Error() + ")", nil
+	case !ok:
+		return name + " (not ready)", nil
+	}
+	return "", nil
 }
 
 // notAvailable returns why d is not Available, or "" if it is.
@@ -1096,7 +1172,7 @@ func (r *EnvironmentReconciler) release(ctx context.Context, env *v1.Environment
 // a failure as Deployed=False. A grant binding that belongs to someone else is
 // a conflict a person has to resolve: polled, not retried hot.
 func (r *EnvironmentReconciler) ensureGrants(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (ctrl.Result, error) {
-	err := r.Applier.EnsureGrants(ctx, env, ns, apply.GrantsFor(policy.Kinds, false, policy.Ceiling))
+	err := r.Applier.EnsureGrants(ctx, env, ns, apply.GrantsFor(policy.Kinds, len(policy.Custom) > 0, policy.Ceiling))
 	switch {
 	case err == nil:
 		return ctrl.Result{}, nil
@@ -1121,13 +1197,13 @@ func forbiddenMessage(err error) string {
 	return "the API server refused the apply: " + err.Error()
 }
 
-// revokeKinds deletes the applied RBAC objects of kinds the policy no longer
+// revokeKinds deletes the applied RBAC and custom objects of kinds the policy no longer
 // allows, and says so in a Warning Event. It reports whether any went.
 func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (bool, error) {
-	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, nil)
+	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, policy.customKeys())
 	if err != nil {
-		r.log().Error("revoke RBAC objects the ChartPolicy no longer allows", "environment", env.Name, "err", err)
-		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, "deleting RBAC objects the ChartPolicy no longer allows failed (details in the manager log)")
+		r.log().Error("revoke objects the ChartPolicy no longer allows", "environment", env.Name, "err", err)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, "deleting objects the ChartPolicy no longer allows failed (details in the manager log)")
 		failed("PolicyRevoke")
 		return false, fmt.Errorf("revoke: %w", err)
 	}

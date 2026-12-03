@@ -32,7 +32,7 @@ spec:
   ceilingClusterRole: stackyard-ceiling-game-backend   # required if any kind but ServiceAccount is allowed, and rejected if only ServiceAccount is; must start with "stackyard-ceiling-"
 ```
 
-- **Kinds.** `allowKinds` is a closed enum: `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole`, `ClusterRoleBinding`. CRDs, webhooks, APIServices, PriorityClasses and other cluster-scoped kinds are never allowable. Those belong to cluster infrastructure, not environments.
+- **Kinds.** `allowKinds` is a closed enum: `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole`, `ClusterRoleBinding`. Namespaced custom resources are allowed separately through `customKinds`, each kind fenced by admin-written CEL rules (README, "Charts that need custom resources"). CRDs, webhooks, APIServices, PriorityClasses and other cluster-scoped kinds are never allowable. Those belong to cluster infrastructure, not environments.
 - **Combining policies.** Several policies can match one System. Their allowed kinds are the union.
 - **Ceilings.** If matching policies name different ceilings, the System is refused with `PolicyConflict`. Ceilings are never merged, because a merge would be an escalation nobody wrote.
 - **Validation (CEL).**

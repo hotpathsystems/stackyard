@@ -73,7 +73,7 @@ func run(m *testing.M) int {
 	chartAt = srv.URL
 
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases"), filepath.Join("testdata", "crds")},
 		ErrorIfCRDPathMissing: true,
 	}
 	restCfg, err := env.Start()
@@ -236,11 +236,12 @@ func newNS(t *testing.T) string {
 
 func reconciler() *EnvironmentReconciler {
 	return &EnvironmentReconciler{
-		Client:    k8s,
-		APIReader: k8s,
-		Scheme:    scheme,
-		Charts:    &github.TarballClient{BaseURL: chartAt},
-		Applier:   &apply.Applier{Client: k8s, Reader: k8s, Config: testRest, Scheme: scheme},
+		Client:     k8s,
+		APIReader:  k8s,
+		Scheme:     scheme,
+		Charts:     &github.TarballClient{BaseURL: chartAt},
+		Applier:    &apply.Applier{Client: k8s, Reader: k8s, Config: testRest, Scheme: scheme},
+		RESTMapper: k8s.RESTMapper(),
 	}
 }
 

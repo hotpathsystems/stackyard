@@ -2,6 +2,9 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,15 +20,59 @@ import (
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 	"github.com/Jacobbrewer1/stackyard/internal/apply"
+	"github.com/Jacobbrewer1/stackyard/internal/render"
 )
 
 // errPolicyConflict means the policies matching a System name different ceilings.
 var errPolicyConflict = errors.New("policy conflict")
 
+// errPolicyRuleInvalid means a custom kind of a matching policy has a rule or ready expression that does not compile.
+var errPolicyRuleInvalid = errors.New("policy rule invalid")
+
+// customKind is one allowed custom kind: its compiled rules and ready check,
+// and the source spec the policy fingerprint is taken from.
+type customKind struct {
+	Key    string // "group/version/Kind"
+	Spec   v1.CustomKind
+	Render render.CustomKind
+	Ready  *render.ReadyCheck
+}
+
 // policyDecision is what the ChartPolicies matching a System allow.
 type policyDecision struct {
 	Kinds   []v1.ChartKind // union of allowKinds, sorted
+	Custom  []customKind   // union of customKinds, sorted by key
 	Ceiling string         // "" when no matching policy names one
+}
+
+// fingerprint identifies the custom kinds' rules and ready checks; "" when there are none.
+func (d policyDecision) fingerprint() string {
+	if len(d.Custom) == 0 {
+		return ""
+	}
+	specs := make([]v1.CustomKind, len(d.Custom))
+	for i, c := range d.Custom {
+		specs[i] = c.Spec
+	}
+	b, _ := json.Marshal(specs) // plain strings: cannot fail
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+// customKeys are the "group/version/Kind" keys of the custom kinds.
+func (d policyDecision) customKeys() []string {
+	keys := make([]string, len(d.Custom))
+	for i, c := range d.Custom {
+		keys[i] = c.Key
+	}
+	return keys
+}
+
+// groupKind splits "group/version/Kind" into group and Kind.
+func groupKind(key string) (group, kind string) {
+	group, rest, _ := strings.Cut(key, "/")
+	_, kind, _ = strings.Cut(rest, "/")
+	return group, kind
 }
 
 // decide merges the policies that select the System ns/name: allowed kinds are
@@ -34,6 +81,7 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 	var (
 		d        policyDecision
 		ceilings = map[string][]string{} // ceiling -> policies naming it
+		customBy = map[string]string{}   // custom kind key -> the policy that allows it
 	)
 	for _, p := range policies {
 		s := p.Spec.Selector
@@ -43,11 +91,30 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 		for _, k := range p.Spec.AllowKinds {
 			d.Kinds = append(d.Kinds, k)
 		}
+		for _, k := range p.Spec.CustomKinds {
+			g, kind := groupKind(k.Kind)
+			for key, other := range customBy {
+				if og, okind := groupKind(key); og == g && okind == kind {
+					return policyDecision{}, fmt.Errorf("%w: ChartPolicies %s and %s both allow custom kind %s/%s for System %s/%s", errPolicyConflict, other, p.Name, g, kind, ns, name)
+				}
+			}
+			ck := customKind{Key: k.Kind, Spec: k}
+			var err error
+			if ck.Render, err = render.CompileCustomKind(k); err == nil {
+				ck.Ready, err = render.CompileReady(k.Ready)
+			}
+			if err != nil {
+				return policyDecision{}, fmt.Errorf("%w: ChartPolicy %s, custom kind %s: %v", errPolicyRuleInvalid, p.Name, k.Kind, err)
+			}
+			customBy[k.Kind] = p.Name
+			d.Custom = append(d.Custom, ck)
+		}
 		// A ServiceAccount-only policy needs no ceiling (the CRD refuses one); ignore it defensively.
-		if c := p.Spec.CeilingClusterRole; c != "" && slices.ContainsFunc(p.Spec.AllowKinds, func(k v1.ChartKind) bool { return k != v1.ChartKindServiceAccount }) {
+		if c := p.Spec.CeilingClusterRole; c != "" && (len(p.Spec.CustomKinds) > 0 || slices.ContainsFunc(p.Spec.AllowKinds, func(k v1.ChartKind) bool { return k != v1.ChartKindServiceAccount })) {
 			ceilings[c] = append(ceilings[c], p.Name)
 		}
 	}
+	slices.SortFunc(d.Custom, func(a, b customKind) int { return strings.Compare(a.Key, b.Key) })
 	slices.Sort(d.Kinds)
 	d.Kinds = slices.Compact(d.Kinds)
 	if len(ceilings) > 1 {
@@ -159,6 +226,9 @@ func (r *EnvironmentReconciler) checkPolicy(ctx context.Context, env *v1.Environ
 		return d, &res, errors.Join(cause, r.failClosed(ctx, env))
 	}
 	switch {
+	case errors.Is(err, errPolicyRuleInvalid):
+		// Steady state until an admin fixes the policy, which wakes us (the ChartPolicy watch).
+		return halt(ReasonPolicyRuleInvalid, err.Error(), "PolicyRuleInvalid", reconcile.Result{}, nil)
 	case errors.Is(err, errPolicyConflict):
 		// Steady state until an admin edits a policy, which wakes us (the ChartPolicy watch).
 		return halt(v1.ReasonPolicyConflict, err.Error(), "PolicyConflict", reconcile.Result{}, nil)
