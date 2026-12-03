@@ -1,6 +1,27 @@
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// IsCustomGroup reports whether group can hold a ChartPolicy custom kind: it
+// has a dot and is not a built-in Kubernetes group (*.k8s.io other than
+// *.x-k8s.io, and *.kubernetes.io) or stackyard.dev. Keep in sync with the
+// CustomKind.Kind validation.
+func IsCustomGroup(group string) bool {
+	under := func(suffix string) bool { return group == suffix || strings.HasSuffix(group, "."+suffix) }
+	switch {
+	case !strings.Contains(group, "."):
+		return false
+	case under("x-k8s.io"):
+		return true
+	case under("k8s.io"), under("kubernetes.io"), under("stackyard.dev"):
+		return false
+	}
+	return true
+}
 
 // ChartKind is a built-in RBAC kind a ChartPolicy can allow. The set is
 // closed; namespaced custom resources are allowed through customKinds instead.
