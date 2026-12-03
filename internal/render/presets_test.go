@@ -130,6 +130,8 @@ func TestPresetExternalSecret(t *testing.T) {
 		from  = "spec.dataFrom entries must be extract only, with a key under pr-envs/<system>/"
 		cp    = "target.creationPolicy must be Owner (or unset)"
 		mf    = "target.manifest is not allowed"
+		tf    = "target.template.templateFrom is not allowed"
+		tn    = "target.name must be unset or equal metadata.name"
 	)
 	spec := func(m map[string]any) map[string]any { return sub(m, "spec") }
 	data0 := func(m map[string]any) map[string]any { return spec(m)["data"].([]any)[0].(map[string]any) }
@@ -181,6 +183,15 @@ func TestPresetExternalSecret(t *testing.T) {
 		{"target manifest", func(m map[string]any) {
 			sub(m, "spec", "target")["manifest"] = map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}
 		}, []string{mf}},
+		{"target templateFrom", func(m map[string]any) {
+			sub(m, "spec", "target")["template"] = map[string]any{"templateFrom": []any{
+				map[string]any{"secret": map[string]any{"name": "other", "items": []any{map[string]any{"key": "k", "templateAs": "Values"}}}}}}
+		}, []string{tf}},
+		{"target template without templateFrom", func(m map[string]any) {
+			sub(m, "spec", "target")["template"] = map[string]any{"type": "Opaque"}
+		}, nil},
+		{"target name of another Secret", func(m map[string]any) { sub(m, "spec", "target")["name"] = "postgres-binding" }, []string{tn}},
+		{"target name unset", func(m map[string]any) { delete(sub(m, "spec", "target"), "name") }, nil},
 	})
 }
 
@@ -229,7 +240,7 @@ spec:
 func TestPresetTraefikIngressRoute(t *testing.T) {
 	const (
 		match = "every route must match exactly Host(`<previewHost>`), optionally && PathPrefix(`/<path>`)"
-		refs  = "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names"
+		refs  = "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names or serversTransports"
 		eps   = "entryPoints must be set, and only websecure"
 		tls   = "tls must be empty: the cluster default certificate serves the preview host"
 	)
@@ -248,6 +259,12 @@ func TestPresetTraefikIngressRoute(t *testing.T) {
 			route0(m)["services"] = []any{map[string]any{"name": "web", "kind": "Service"}}
 		}, nil},
 		{"no middlewares", func(m map[string]any) { delete(route0(m), "middlewares") }, nil},
+		{"serversTransport in namespace", func(m map[string]any) {
+			route0(m)["services"] = []any{map[string]any{"name": "web", "serversTransport": "local"}}
+		}, nil},
+		{"serversTransport from another provider", func(m map[string]any) {
+			route0(m)["services"] = []any{map[string]any{"name": "web", "serversTransport": "mtls@file"}}
+		}, []string{refs}},
 
 		{"or another host", setMatch(host + " || Host(`evil.example.test`)"), []string{match}},
 		{"or in front", setMatch("Host(`evil.example.test`) || " + host), []string{match}},
@@ -372,6 +389,12 @@ func TestPresetAgonesFleet(t *testing.T) {
 	runPresetCases(t, "agones-fleet.yaml", presetFleet, []presetCase{
 		{"valid", nil, nil},
 		{"ten replicas", func(m map[string]any) { spec(m)["replicas"] = int64(10) }, nil},
+		{"container port without hostPort", func(m map[string]any) {
+			ctr(m)["ports"] = []any{map[string]any{"containerPort": int64(7777)}}
+		}, nil},
+		{"container hostPort", func(m map[string]any) {
+			ctr(m)["ports"] = []any{map[string]any{"containerPort": int64(7777), "hostPort": int64(7777)}}
+		}, []string{"container hostPort is not allowed"}},
 		{"no ports, no initContainers", func(m map[string]any) {
 			delete(sub(m, "spec", "template", "spec"), "ports")
 			delete(pod(m), "initContainers")

@@ -682,6 +682,9 @@ func TestE2E(t *testing.T) {
 				t.Fatal(err)
 			}
 			docs := strings.Split(string(b), "\n---\n")
+			if len(docs) != 2 {
+				t.Fatalf("%s: %d YAML documents, want the ceiling and the policy", file, len(docs))
+			}
 			ceiling, policy := &rbacv1.ClusterRole{}, &v1.ChartPolicy{}
 			if err := yaml.UnmarshalStrict([]byte(docs[0]), ceiling); err != nil {
 				t.Fatal(err)
@@ -726,10 +729,9 @@ func TestE2E(t *testing.T) {
 		})
 
 		t.Run("ExternalSecretOutsidePrefixRejected", func(t *testing.T) {
-			env := waitEnv(t, "ck-secret-foreign", 2*time.Minute, "RenderRejected", deployedFalse)
-			if m := cond(env, "Deployed").Message; !strings.Contains(m, "must start with pr-envs/<system>/") {
-				t.Errorf("message = %q, want the key prefix rule", m)
-			}
+			waitEnv(t, "ck-secret-foreign", 2*time.Minute, "RenderRejected by the key prefix rule", func(e *v1.Environment) bool {
+				return deployedFalse(e) && strings.Contains(cond(e, "Deployed").Message, "must start with pr-envs/<system>/")
+			})
 		})
 
 		var routeNS string
@@ -742,10 +744,9 @@ func TestE2E(t *testing.T) {
 		})
 
 		t.Run("IngressRouteForeignHostRejected", func(t *testing.T) {
-			env := waitEnv(t, "ck-route-foreign", 2*time.Minute, "RenderRejected", deployedFalse)
-			if m := cond(env, "Deployed").Message; !strings.Contains(m, "every route must match exactly Host(") {
-				t.Errorf("message = %q, want the route match rule", m)
-			}
+			waitEnv(t, "ck-route-foreign", 2*time.Minute, "RenderRejected by the route match rule", func(e *v1.Environment) bool {
+				return deployedFalse(e) && strings.Contains(cond(e, "Deployed").Message, "every route must match exactly Host(")
+			})
 		})
 
 		t.Run("DroppingTheKindDeletesTheObject", func(t *testing.T) {

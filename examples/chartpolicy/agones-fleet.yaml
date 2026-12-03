@@ -48,6 +48,12 @@ spec:
         - expression: >-
             [object.spec.template.spec.template.spec].all(p, !has(p.volumes) || p.volumes.all(v, !has(v.hostPath)))
           message: "hostPath volumes are not allowed"
+        # Host ports outside the GameServer ports list (Pod Security baseline refuses them too).
+        - expression: >-
+            (object.spec.template.spec.template.spec.containers +
+            (has(object.spec.template.spec.template.spec.initContainers) ? object.spec.template.spec.template.spec.initContainers : []))
+            .all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))
+          message: "container hostPort is not allowed"
         - expression: >-
             (object.spec.template.spec.template.spec.containers +
             (has(object.spec.template.spec.template.spec.initContainers) ? object.spec.template.spec.template.spec.initContainers : []))

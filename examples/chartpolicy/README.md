@@ -7,15 +7,15 @@ The rules are the fence: stackyard knows nothing else about the kind.
 
 | File | Kind | What the rules fence |
 | --- | --- | --- |
-| `external-secret.yaml` | `external-secrets.io/v1/ExternalSecret` | one ClusterSecretStore; keys under `pr-envs/<system>/`; no `sourceRef`, no `find`; `creationPolicy` Owner; Ready condition |
-| `traefik-ingressroute.yaml` | `traefik.io/v1alpha1/IngressRoute` | match is exactly ``Host(`<previewHost>`)`` plus an optional `PathPrefix`; same-namespace services and middlewares; `websecure` only; no `tls` overrides |
-| `agones-fleet.yaml` | `agones.dev/v1/Fleet` | `portPolicy: None`; at most 10 replicas; no host namespaces or hostPath; images pinned by digest; no privileged containers |
+| `external-secret.yaml` | `external-secrets.io/v1/ExternalSecret` | one ClusterSecretStore; keys under `pr-envs/<system>/`; no `sourceRef`, `find` or `templateFrom`; target is its own Secret (`creationPolicy` Owner, `target.name` = its name); Ready condition |
+| `traefik-ingressroute.yaml` | `traefik.io/v1alpha1/IngressRoute` | match is exactly ``Host(`<previewHost>`)`` plus an optional `PathPrefix`; same-namespace services, middlewares and serversTransports; `websecure` only; no `tls` overrides |
+| `agones-fleet.yaml` | `agones.dev/v1/Fleet` | `portPolicy: None`; at most 10 replicas; no host namespaces, hostPath or hostPort; images pinned by digest; no privileged containers |
 
 ## Edit before applying
 
 - `selector.namespaces`: `[team-a]` is a placeholder for your System namespaces.
 - ExternalSecret: the store name `pr-envs` and the key prefix `'pr-envs/' + system + '/'`.
 - IngressRoute: the entrypoint `websecure`. It needs preview Ingress on.
-- Fleet: the replica cap, and check your Agones version supports `portPolicy: None`.
+- Fleet: the replica cap, and `portPolicy: None` needs Agones 1.60 or later (stable there).
 
 Then `kubectl apply -f <file>`.

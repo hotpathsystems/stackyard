@@ -38,9 +38,10 @@ spec:
         # No other namespace; kind TraefikService could name api@internal, and '@' names another provider.
         - expression: |-
             !has(object.spec.routes) || object.spec.routes.all(r,
-              (!has(r.services) || r.services.all(s, !has(s.namespace) && (!has(s.kind) || s.kind == 'Service') && !s.name.contains('@'))) &&
+              (!has(r.services) || r.services.all(s, !has(s.namespace) && (!has(s.kind) || s.kind == 'Service') && !s.name.contains('@') &&
+              (!has(s.serversTransport) || !s.serversTransport.contains('@')))) &&
               (!has(r.middlewares) || r.middlewares.all(m, !has(m.namespace) && !m.name.contains('@'))))
-          message: "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names"
+          message: "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names or serversTransports"
         # Absent entryPoints means every entrypoint.
         - expression: "has(object.spec.entryPoints) && size(object.spec.entryPoints) > 0 && object.spec.entryPoints.all(e, e == 'websecure')"
           message: "entryPoints must be set, and only websecure"
