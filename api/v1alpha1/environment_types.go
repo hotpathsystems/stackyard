@@ -96,6 +96,11 @@ type EnvironmentStatus struct {
 	// (<sha256(namespace)[:16]>.<preview domain>); empty without one.
 	// +optional
 	Host string `json:"host,omitempty"`
+	// AppliedPreview fingerprints the preview Ingress settings (domain, class,
+	// annotations) of the last successful apply; "" when previews were off. A
+	// difference re-renders, and deletes the Ingresses applied under the old ones.
+	// +optional
+	AppliedPreview string `json:"appliedPreview,omitempty"`
 	// +optional
 	DesiredRevision string `json:"desiredRevision,omitempty"`
 	// +optional

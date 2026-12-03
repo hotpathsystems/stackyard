@@ -35,9 +35,10 @@ policies:
 
 # Preview URLs. An environment's Ingress may only claim
 # <preview-label>.<domain> on ingressClass, with annotations from
-# ingressAnnotations (exact keys). Empty domain: Ingress is refused in every
-# environment namespace. controllerNamespace and controllerPodLabels select the
-# ingress controller pods; only they may reach environment pods (NetworkPolicy).
+# ingressAnnotations (exact keys). Empty domain: charts' Ingresses are refused
+# at render, and (with policies.install) any Ingress in an environment
+# namespace is refused at admission. controllerNamespace and controllerPodLabels
+# select the ingress controller pods; only they may reach environment pods.
 preview:
   domain: ""
   ingressClass: ""

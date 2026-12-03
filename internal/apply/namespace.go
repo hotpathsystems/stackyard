@@ -45,37 +45,44 @@ const (
 	LabelPreview = "stackyard.dev/preview-label"
 )
 
-// PreviewLabelLength is the hex characters of sha256(namespace) a preview
-// host's label takes: 64 bits, unguessable (the namespace carries a hash of
-// the Environment's UID), and keeps team and environment names out of DNS.
-const PreviewLabelLength = 16
-
 // PreviewLabel is the DNS label of an environment namespace's preview host:
-// <PreviewLabel(ns)>.<preview domain>.
+// <PreviewLabel(ns)>.<preview domain>. 16 hex characters of sha256(namespace):
+// 64 bits, unguessable (the namespace carries a hash of the Environment's UID),
+// and keeps team and environment names out of DNS.
 func PreviewLabel(ns string) string {
 	sum := sha256.Sum256([]byte(ns))
-	return hex.EncodeToString(sum[:])[:PreviewLabelLength]
+	return hex.EncodeToString(sum[:])[:16]
 }
 
-// IsPreviewLabel reports whether s has PreviewLabel's shape: exactly
-// PreviewLabelLength lowercase hex characters.
-func IsPreviewLabel(s string) bool {
-	if len(s) != PreviewLabelLength {
-		return false
-	}
-	for i := range len(s) {
-		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-// PreviewConfig is where preview traffic comes from: the ingress controller's
-// pods, admitted by the allow-ingress-controller NetworkPolicy.
-type PreviewConfig struct {
+// Preview is the preview Ingress setting; nil means previews are off. Each
+// environment may claim only Host(namespace) on Class, with Annotations (exact
+// keys), and only the ingress controller's pods (ControllerNamespace,
+// ControllerPodLabels) may reach it, through allow-ingress-controller.
+type Preview struct {
+	Domain              string
+	Class               string
+	Annotations         []string
 	ControllerNamespace string
 	ControllerPodLabels map[string]string
+}
+
+// Host is the preview host an environment in ns may claim; "" when previews are off.
+func (p *Preview) Host(ns string) string {
+	if p == nil || ns == "" {
+		return ""
+	}
+	return PreviewLabel(ns) + "." + p.Domain
+}
+
+// Fingerprint identifies the settings an environment's Ingress is rendered
+// against (domain, class, annotations); "" when previews are off. A change
+// means applied Ingresses are stale.
+func (p *Preview) Fingerprint() string {
+	if p == nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(p.Domain + "\x00" + p.Class + "\x00" + strings.Join(p.Annotations, ",")))
+	return hex.EncodeToString(sum[:8])
 }
 
 // ErrNamespaceConflict means the workload namespace exists but was not
@@ -109,8 +116,8 @@ type Applier struct {
 	Config *rest.Config
 	Scheme *runtime.Scheme
 	Quota  corev1.ResourceList // DefaultQuota() when nil
-	// Preview admits the ingress controller's pods; nil when previews are off.
-	Preview *PreviewConfig
+	// Preview is the preview Ingress setting; nil when previews are off.
+	Preview *Preview
 
 	mu      sync.Mutex
 	clients map[types.UID]cachedClient

@@ -164,6 +164,12 @@ spec:
           status:
             description: EnvironmentStatus is the observed state of an Environment.
             properties:
+              appliedPreview:
+                description: |-
+                  AppliedPreview fingerprints the preview Ingress settings (domain, class,
+                  annotations) of the last successful apply; "" when previews were off. A
+                  difference re-renders, and deletes the Ingresses applied under the old ones.
+                type: string
               appliedRevision:
                 type: string
               conditions:

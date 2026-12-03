@@ -123,49 +123,42 @@ type EnvironmentReconciler struct {
 	DependencyTimeout time.Duration
 	// MaxEnvironments caps Environments across all namespaces; DefaultMaxEnvironments when zero.
 	MaxEnvironments int
-	// Preview turns on preview Ingresses; nil refuses them.
-	Preview *Preview
 }
 
-// Preview is the preview Ingress fence: each environment may claim only
-// <apply.PreviewLabel(namespace)>.<Domain> on Class, with Annotations (exact keys).
-type Preview struct {
-	Domain      string
-	Class       string
-	Annotations []string
-}
-
-// previewHost is the host an environment in ns may claim; "" when previews are off.
-func (r *EnvironmentReconciler) previewHost(ns string) string {
-	if r.Preview == nil || ns == "" {
-		return ""
+// preview is the preview Ingress setting (nil: previews off).
+func (r *EnvironmentReconciler) preview() *apply.Preview {
+	if r.Applier == nil {
+		return nil
 	}
-	return apply.PreviewLabel(ns) + "." + r.Preview.Domain
+	return r.Applier.Preview
 }
 
 func (r *EnvironmentReconciler) previewInput(ns string) render.PreviewInput {
-	if r.Preview == nil {
+	p := r.preview()
+	if p == nil {
 		return render.PreviewInput{}
 	}
-	return render.PreviewInput{Host: r.previewHost(ns), Class: r.Preview.Class, Annotations: r.Preview.Annotations}
+	return render.PreviewInput{Host: p.Host(ns), Class: p.Class, Annotations: p.Annotations}
 }
 
-// dropStaleIngresses deletes the applied Ingresses when the host they were
-// rendered for is no longer this environment's preview host (domain changed,
-// or previews switched off), and reports whether it did: the caller re-renders.
+// dropStaleIngresses deletes the applied Ingresses when previews are off or
+// their settings changed since the last successful apply (status.appliedPreview),
+// and reports whether it did. Off, no Ingress may stay; changed, the chart may
+// no longer pass the fence, and a re-render recreates what still does.
 func (r *EnvironmentReconciler) dropStaleIngresses(ctx context.Context, env *v1.Environment, ns string) (bool, error) {
-	if env.Status.Host == r.previewHost(ns) || !slices.ContainsFunc(env.Status.Inventory, apply.IsIngress) {
+	cur := r.preview().Fingerprint()
+	if (cur != "" && cur == env.Status.AppliedPreview) || !slices.ContainsFunc(env.Status.Inventory, apply.IsIngress) {
 		return false, nil
 	}
 	gone, rest, err := r.Applier.DropIngresses(ctx, env, ns, env.Status.Inventory)
 	if err != nil {
 		r.log().Error("delete Ingresses for a stale preview host", "environment", env.Name, "err", err)
-		stop(env, CondDeployed, metav1.ConditionFalse, ReasonApplyFailed, "deleting Ingresses for a stale preview host failed (details in the manager log)")
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonApplyFailed, "deleting Ingresses for stale preview settings failed (details in the manager log)")
 		failed("PreviewDrop")
 		return false, fmt.Errorf("drop stale Ingresses: %w", err)
 	}
 	env.Status.Inventory, env.Status.Host = rest, ""
-	r.event(env, corev1.EventTypeNormal, ReasonPreviewHostChanged, fmt.Sprintf("deleted %d Ingress(es) for the old preview host; re-rendering", len(gone)))
+	r.event(env, corev1.EventTypeNormal, ReasonPreviewHostChanged, fmt.Sprintf("deleted %d Ingress(es) for changed or disabled preview settings; re-rendering", len(gone)))
 	return true, nil
 }
 
@@ -512,7 +505,9 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	// while an earlier stage (a flapping dependency, a resolve error) is
 	// failing, and that must not force a re-fetch and re-apply of a revision
 	// that is still running.
-	needApply := env.Status.AppliedRevision != rev.Name || meta.IsStatusConditionFalse(env.Status.Conditions, CondDeployed) || revoked // re-render: the chart still has the kinds, and is now refused
+	needApply := env.Status.AppliedRevision != rev.Name || meta.IsStatusConditionFalse(env.Status.Conditions, CondDeployed) ||
+		revoked || // re-render: the chart still has the kinds, and is now refused
+		env.Status.AppliedPreview != r.preview().Fingerprint() // preview settings changed (or turned on) since the last apply
 	if !needApply {
 		_, missing, err := r.inventoryDeployments(ctx, env)
 		if err != nil {
@@ -584,9 +579,10 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 			return ctrl.Result{}, fmt.Errorf("apply: %w", err)
 		}
 		env.Status.AppliedRevision = rev.Name
+		env.Status.AppliedPreview = r.preview().Fingerprint()
 		env.Status.Host = ""
 		if slices.ContainsFunc(inv, apply.IsIngress) {
-			env.Status.Host = r.previewHost(ns)
+			env.Status.Host = r.preview().Host(ns)
 		}
 		setCond(env, CondDeployed, metav1.ConditionTrue, ReasonApplied, "revision "+rev.Name+" applied")
 	}

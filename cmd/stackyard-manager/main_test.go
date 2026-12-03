@@ -34,19 +34,19 @@ func TestParsePreview(t *testing.T) {
 		{"traefik router", ok("preview.example.com", "traefik.ingress.kubernetes.io/router.middlewares"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, net, err := parsePreview(tc.args[0], tc.args[1], tc.args[2], tc.args[3], tc.args[4])
+			p, err := parsePreview(tc.args[0], tc.args[1], tc.args[2], tc.args[3], tc.args[4])
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %t", err, tc.wantErr)
 			}
 			if err != nil || tc.args[0] == "" {
-				if p != nil || net != nil {
-					t.Fatalf("got config %+v %+v, want none", p, net)
+				if p != nil {
+					t.Fatalf("got config %+v, want none", p)
 				}
 				return
 			}
 			want := map[string]string{"app.kubernetes.io/name": "ingress-nginx", "app.kubernetes.io/component": "controller"}
-			if p.Domain != tc.args[0] || p.Class != "nginx" || net.ControllerNamespace != "ingress-nginx" || !maps.Equal(net.ControllerPodLabels, want) {
-				t.Fatalf("got %+v %+v", p, net)
+			if p.Domain != tc.args[0] || p.Class != "nginx" || p.ControllerNamespace != "ingress-nginx" || !maps.Equal(p.ControllerPodLabels, want) {
+				t.Fatalf("got %+v", p)
 			}
 		})
 	}

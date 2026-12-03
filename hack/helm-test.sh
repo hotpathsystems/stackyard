@@ -114,6 +114,9 @@ check "preview params in the release namespace" has 'namespace: other-ns' <<<"$(
 refused "preview domain without a class is refused" "ingressClass" --set preview.domain=preview.example.com
 check "preview flags reach the manager" has '"--preview-domain=preview.example.com"' <<<"$out"
 check "preview pod labels flattened" has '"--preview-controller-pod-labels=app=ingress-nginx,tier=edge"' <<<"$out"
+check "preview class reaches the manager" has '"--preview-ingress-class=nginx"' <<<"$out"
+check "preview annotations reach the manager" has '"--preview-ingress-annotations=cert-manager.io/cluster-issuer,a.example/b"' <<<"$out"
+check "preview controller namespace reaches the manager" has '"--preview-controller-namespace=ingress-nginx"' <<<"$out"
 check "default: no preview flags" lacks 'preview-domain' <<<"$default"
 refused "preview domain without the controller is refused" "controllerNamespace" --set preview.domain=preview.example.com --set preview.ingressClass=nginx
 refused "malformed preview domain rejected" "at '/preview/domain'" --set preview.domain=.Bad.example

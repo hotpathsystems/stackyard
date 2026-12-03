@@ -25,8 +25,11 @@ const (
 
 // The preview Ingress policy is the backstop for the render validator: it holds
 // for every identity, so it is exercised here with the admin client.
-func TestPreviewIngressPolicy(t *testing.T) {
-	needEnv(t)
+// installPreviewPolicy installs config/policy/preview-ingress-vap.yaml (it
+// stays for the rest of the run) and the stackyard-system namespace its
+// ConfigMap lives in.
+func installPreviewPolicy(t *testing.T) {
+	t.Helper()
 	ctx := t.Context()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "policy", "preview-ingress-vap.yaml"))
 	if err != nil {
@@ -44,6 +47,12 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	if err := k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "stackyard-system"}}); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
+}
+
+func TestPreviewIngressPolicy(t *testing.T) {
+	needEnv(t)
+	ctx := t.Context()
+	installPreviewPolicy(t)
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "stackyard-preview", Namespace: "stackyard-system"},
 		Data:       map[string]string{"domain": previewDomain, "ingressClass": "nginx", "ingressAnnotations": "cert-manager.io/cluster-issuer,example.com/other"},

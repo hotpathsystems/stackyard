@@ -95,34 +95,33 @@ func loadToken(path string) (string, error) {
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
 // Annotations are exact keys teams may set on their Ingress; keys that let an
 // Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
-func parsePreview(domain, class, annotations, controllerNS, podLabels string) (*controller.Preview, *apply.PreviewConfig, error) {
+func parsePreview(domain, class, annotations, controllerNS, podLabels string) (*apply.Preview, error) {
 	if domain == "" {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if errs := validation.IsDNS1123Subdomain(domain); len(errs) > 0 || !strings.Contains(domain, ".") {
-		return nil, nil, fmt.Errorf("preview-domain %q must be a lowercase DNS name with at least two labels and no leading or trailing dot", domain)
+		return nil, fmt.Errorf("preview-domain %q must be a lowercase DNS name with at least two labels and no leading or trailing dot", domain)
 	}
 	if class == "" || controllerNS == "" || podLabels == "" {
-		return nil, nil, errors.New("preview-domain needs preview-ingress-class, preview-controller-namespace and preview-controller-pod-labels")
+		return nil, errors.New("preview-domain needs preview-ingress-class, preview-controller-namespace and preview-controller-pod-labels")
 	}
 	pods, err := labels.ConvertSelectorToLabelsMap(podLabels)
 	if err != nil {
-		return nil, nil, fmt.Errorf("preview-controller-pod-labels: %w", err)
+		return nil, fmt.Errorf("preview-controller-pod-labels: %w", err)
 	}
 	var keys []string
 	if annotations != "" {
 		for k := range strings.SplitSeq(annotations, ",") {
 			if errs := validation.IsQualifiedName(k); len(errs) > 0 {
-				return nil, nil, fmt.Errorf("preview-ingress-annotations: %q: %s", k, strings.Join(errs, "; "))
+				return nil, fmt.Errorf("preview-ingress-annotations: %q: %s", k, strings.Join(errs, "; "))
 			}
 			if dangerousAnnotation(k) {
-				return nil, nil, fmt.Errorf("preview-ingress-annotations: %q lets a team's Ingress escape its host or inject proxy config", k)
+				return nil, fmt.Errorf("preview-ingress-annotations: %q lets a team's Ingress escape its host or inject proxy config", k)
 			}
 			keys = append(keys, k)
 		}
 	}
-	return &controller.Preview{Domain: domain, Class: class, Annotations: keys},
-		&apply.PreviewConfig{ControllerNamespace: controllerNS, ControllerPodLabels: pods}, nil
+	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods}, nil
 }
 
 // dangerousAnnotation reports ingress-nginx and Traefik annotations that break
@@ -169,7 +168,7 @@ func run() error {
 		pvCtrlPods    = flag.String("preview-controller-pod-labels", "", "k=v,... labels selecting the ingress controller pods")
 	)
 	flag.Parse()
-	preview, previewNet, err := parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods)
+	preview, err := parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods)
 	if err != nil {
 		return err
 	}
@@ -299,8 +298,7 @@ func run() error {
 		Images:            images,
 		Tag:               tag,
 		ResolutionTimeout: *resolveWait,
-		Applier:           &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: cfg, Scheme: scheme, Quota: quota, Preview: previewNet},
-		Preview:           preview,
+		Applier:           &apply.Applier{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Config: cfg, Scheme: scheme, Quota: quota, Preview: preview},
 		Providers: deps.Registry{
 			v1.DependencyTypePostgres: &postgres.Provider{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Timeout: *depTimeout},
 			v1.DependencyTypeExternal: &external.Provider{Reader: mgr.GetAPIReader()},

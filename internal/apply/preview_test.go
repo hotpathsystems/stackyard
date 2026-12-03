@@ -12,13 +12,20 @@ func TestPreviewLabel(t *testing.T) {
 	if got := PreviewLabel(""); got != "e3b0c44298fc1c14" { // sha256("")
 		t.Errorf("PreviewLabel(\"\") = %q", got)
 	}
-	a, b := PreviewLabel("sy-12345678-alice"), PreviewLabel("sy-12345678-bob")
-	if a == b || !IsPreviewLabel(a) || !IsPreviewLabel(b) {
-		t.Errorf("labels %q, %q: want distinct 16-hex labels", a, b)
+	if a, b := PreviewLabel("sy-12345678-alice"), PreviewLabel("sy-12345678-bob"); a == b {
+		t.Errorf("labels %q, %q: want distinct", a, b)
 	}
-	for _, s := range []string{"", "e3b0c44298fc1c1", "e3b0c44298fc1c140", "E3B0C44298FC1C14", "e3b0c44298fc1c1g", "sy-12345678-alic"} {
-		if IsPreviewLabel(s) {
-			t.Errorf("IsPreviewLabel(%q) = true", s)
+	var off *Preview
+	on := &Preview{Domain: "preview.test", Class: "nginx"}
+	if off.Host("ns") != "" || off.Fingerprint() != "" || on.Host("") != "" {
+		t.Error("previews off (or no namespace) must give no host and no fingerprint")
+	}
+	if on.Host("ns") != PreviewLabel("ns")+".preview.test" || on.Fingerprint() == "" {
+		t.Errorf("on: host %q fingerprint %q", on.Host("ns"), on.Fingerprint())
+	}
+	for _, changed := range []*Preview{{Domain: "other.test", Class: "nginx"}, {Domain: "preview.test", Class: "traefik"}, {Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}}} {
+		if changed.Fingerprint() == on.Fingerprint() {
+			t.Errorf("%+v: fingerprint unchanged", changed)
 		}
 	}
 }
@@ -54,7 +61,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	}
 
 	pods := map[string]string{"app.kubernetes.io/name": "ingress-nginx"}
-	a.Preview = &PreviewConfig{ControllerNamespace: "ingress-nginx", ControllerPodLabels: pods}
+	a.Preview = &Preview{Domain: "preview.test", Class: "nginx", ControllerNamespace: "ingress-nginx", ControllerPodLabels: pods}
 	if _, err := a.EnsureNamespace(t.Context(), env, nil); err != nil {
 		t.Fatal(err)
 	}
