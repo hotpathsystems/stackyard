@@ -109,6 +109,11 @@ type EnvironmentStatus struct {
 	// difference re-renders, and deletes the Ingresses applied under the old ones.
 	// +optional
 	AppliedPreview string `json:"appliedPreview,omitempty"`
+	// AppliedPolicy fingerprints the ChartPolicy custom kinds (kind, rules,
+	// ready) of the last successful apply; "" when there were none. A difference
+	// re-renders, so a tightened rule reaches environments already deployed.
+	// +optional
+	AppliedPolicy string `json:"appliedPolicy,omitempty"`
 	// +optional
 	DesiredRevision string `json:"desiredRevision,omitempty"`
 	// +optional

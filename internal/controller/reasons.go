@@ -26,6 +26,7 @@ const (
 	ReasonGrantsFailed          = "GrantsFailed"
 	ReasonPolicyCeilingMissing  = "PolicyCeilingMissing"
 	ReasonPolicyCeilingInvalid  = "PolicyCeilingInvalid"
+	ReasonPolicyRuleInvalid     = "PolicyRuleInvalid"
 	ReasonClusterObjectConflict = "ClusterObjectConflict"
 	ReasonPolicyRevoked         = "PolicyRevoked"
 	ReasonPreviewHostChanged    = "PreviewHostChanged"
@@ -44,6 +45,7 @@ const (
 	ReasonFetchFailed           = "FetchFailed"
 	ReasonWorkloadsNotAvailable = "WorkloadsNotAvailable"
 	ReasonReady                 = "Ready"
+	ReasonReadFailed            = "ReadFailed"
 	ReasonOrphaned              = "Orphaned"
 	ReasonForeignNamespace      = "ForeignNamespace"
 )

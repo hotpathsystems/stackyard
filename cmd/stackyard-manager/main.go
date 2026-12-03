@@ -283,10 +283,11 @@ func run() error {
 	}
 
 	rec := &controller.EnvironmentReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    scheme,
-		Recorder:  mgr.GetEventRecorderFor("stackyard"),
+		Client:     mgr.GetClient(),
+		APIReader:  mgr.GetAPIReader(),
+		Scheme:     scheme,
+		RESTMapper: mgr.GetRESTMapper(),
+		Recorder:   mgr.GetEventRecorderFor("stackyard"),
 		Charts: &github.TarballClient{
 			BaseURL: *githubAPI, Token: token, HTTP: &http.Client{Timeout: time.Minute},
 			RateLimitRemaining: controller.ObserveRateLimit,
