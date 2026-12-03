@@ -31,3 +31,17 @@ helm upgrade stackyard deploy/helm/stackyard -n stackyard-system --reuse-values 
   --set preview.domain=preview.e2e.test --set preview.ingressClass=e2e \
   --set preview.controllerNamespace=ingress-e2e --set preview.controllerPodLabels.app=fake-ingress
 kubectl -n stackyard-system rollout status deploy/stackyard-manager --timeout=180s
+
+# external-secrets (pinned chart, CRDs included) with a fake-provider
+# ClusterSecretStore, and the Traefik CRDs only (no controller): the targets of
+# the custom-kinds presets in examples/chartpolicy.
+ESO_VERSION=${ESO_VERSION:-2.15.0}
+TRAEFIK_CRDS_VERSION=${TRAEFIK_CRDS_VERSION:-1.18.0}
+helm upgrade --install external-secrets external-secrets --repo https://charts.external-secrets.io \
+  --version "$ESO_VERSION" -n external-secrets --create-namespace --wait --timeout 5m
+# (helm template + server-side apply: the CRDs are too big for a Helm release Secret.)
+helm template traefik-crds traefik-crds --repo https://traefik.github.io/charts \
+  --version "$TRAEFIK_CRDS_VERSION" | kubectl apply --server-side -f -
+kubectl wait --for=condition=Established crd/ingressroutes.traefik.io --timeout=60s
+kubectl apply -f hack/e2e/eso-store.yaml
+kubectl wait --for=condition=Ready clustersecretstore/pr-envs --timeout=120s

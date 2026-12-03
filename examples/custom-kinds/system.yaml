@@ -1,0 +1,15 @@
+# One System per chart: the pr-envs presets key on the System, so each chart
+# hardcodes its own (secret-ok reads pr-envs/e2e-team/secret-ok/db: the "system"
+# CEL variable is <namespace>/<name>). The e2e suite creates one System per
+# chart, named after it; see test/e2e.
+apiVersion: stackyard.dev/v1alpha1
+kind: System
+metadata:
+  name: secret-ok
+spec:
+  components:
+    - name: app
+      repo: stackyard-examples/custom-kinds
+      chartPath: charts/secret-ok
+      image: registry.k8s.io/e2e-test-images/agnhost
+      defaultRef: main

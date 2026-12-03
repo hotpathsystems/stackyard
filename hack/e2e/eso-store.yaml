@@ -1,0 +1,15 @@
+# The ClusterSecretStore the pr-envs ChartPolicy preset (examples/chartpolicy/
+# external-secret.yaml) fences charts to, backed by ESO's fake provider (static
+# keys, no cloud; the values are throwaway). The preset's "system" variable is
+# <namespace>/<name>, so keys are pr-envs/<namespace>/<system>/... for the
+# Systems in examples/custom-kinds. The last key is outside the prefix.
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: pr-envs
+spec:
+  provider:
+    fake:
+      data:
+        - {key: pr-envs/e2e-team/secret-ok/db, value: e2e-not-a-secret}
+        - {key: other-team/prod/db, value: e2e-not-a-secret}

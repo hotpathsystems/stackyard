@@ -26,7 +26,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
@@ -648,6 +650,115 @@ func TestE2E(t *testing.T) {
 			for _, name := range []string{clusterNS + "-informer", clusterNS + "-ceiling", clusterNS + "-rbac-writer"} {
 				gone("ClusterRoleBinding "+name, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name}})
 			}
+		})
+	})
+
+	// The presets in examples/chartpolicy, against real ExternalSecret and
+	// Traefik CRDs (hack/e2e-setup.sh) and a fake-provider ClusterSecretStore:
+	// one chart each that passes a preset's rules and one that breaks them.
+	t.Run("CustomKinds", func(t *testing.T) {
+		deployedFalse := func(e *v1.Environment) bool {
+			d := cond(e, "Deployed")
+			return d != nil && d.Status == metav1.ConditionFalse && d.Reason == "RenderRejected"
+		}
+		mk := func(chart string) {
+			sys, env := &v1.System{}, &v1.Environment{}
+			load(t, "custom-kinds/system.yaml", sys)
+			load(t, "custom-kinds/environment.yaml", env)
+			sys.Name, sys.Namespace = chart, teamNS
+			sys.Spec.Components[0].ChartPath = "charts/" + chart
+			env.Name, env.Namespace, env.Spec.SystemName = "ck-"+chart, teamNS, chart
+			for _, o := range []client.Object{sys, env} {
+				if err := c.Create(ctx, o); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		// Cluster-scoped, so they outlive the team namespace: always remove them.
+		// Ceilings are never merged, so each preset selects only its own Systems.
+		loadPreset := func(file string, systems ...string) *v1.ChartPolicy {
+			b, err := os.ReadFile(filepath.Join("../../examples/chartpolicy", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs := strings.Split(string(b), "\n---\n")
+			ceiling, policy := &rbacv1.ClusterRole{}, &v1.ChartPolicy{}
+			if err := yaml.UnmarshalStrict([]byte(docs[0]), ceiling); err != nil {
+				t.Fatal(err)
+			}
+			if err := yaml.UnmarshalStrict([]byte(docs[1]), policy); err != nil {
+				t.Fatal(err)
+			}
+			policy.Spec.Selector.Namespaces, policy.Spec.Selector.Systems = []string{teamNS}, systems
+			for _, o := range []client.Object{ceiling, policy} {
+				if err := client.IgnoreNotFound(c.Delete(ctx, o.DeepCopyObject().(client.Object))); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.Create(ctx, o); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = c.Delete(context.Background(), o) })
+			}
+			return policy
+		}
+		loadPreset("external-secret.yaml", "secret-ok", "secret-foreign")
+		routePolicy := loadPreset("traefik-ingressroute.yaml", "route-ok", "route-foreign")
+		ir := func(ns string) *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRoute"})
+			u.SetNamespace(ns)
+			u.SetName("app")
+			return u
+		}
+
+		for _, chart := range []string{"secret-ok", "secret-foreign", "route-ok", "route-foreign"} {
+			mk(chart)
+		}
+
+		t.Run("ExternalSecretWithinPrefixSyncs", func(t *testing.T) {
+			env := waitEnv(t, "ck-secret-ok", 3*time.Minute, "ck-secret-ok Ready", ready)
+			eventually(t, time.Minute, "the synced Secret db", func(ctx context.Context) (bool, error) {
+				var s corev1.Secret
+				err := c.Get(ctx, types.NamespacedName{Namespace: env.Status.Namespace, Name: "db"}, &s)
+				_, ok := s.Data["password"]
+				return err == nil && ok, client.IgnoreNotFound(err)
+			})
+		})
+
+		t.Run("ExternalSecretOutsidePrefixRejected", func(t *testing.T) {
+			env := waitEnv(t, "ck-secret-foreign", 2*time.Minute, "RenderRejected", deployedFalse)
+			if m := cond(env, "Deployed").Message; !strings.Contains(m, "must start with pr-envs/<system>/") {
+				t.Errorf("message = %q, want the key prefix rule", m)
+			}
+		})
+
+		var routeNS string
+		t.Run("IngressRouteOnPreviewHostApplies", func(t *testing.T) {
+			env := waitEnv(t, "ck-route-ok", 3*time.Minute, "ck-route-ok Ready", ready)
+			routeNS = env.Status.Namespace
+			if err := c.Get(ctx, client.ObjectKeyFromObject(ir(routeNS)), ir(routeNS)); err != nil {
+				t.Errorf("IngressRoute: %v", err)
+			}
+		})
+
+		t.Run("IngressRouteForeignHostRejected", func(t *testing.T) {
+			env := waitEnv(t, "ck-route-foreign", 2*time.Minute, "RenderRejected", deployedFalse)
+			if m := cond(env, "Deployed").Message; !strings.Contains(m, "every route must match exactly Host(") {
+				t.Errorf("message = %q, want the route match rule", m)
+			}
+		})
+
+		t.Run("DroppingTheKindDeletesTheObject", func(t *testing.T) {
+			if routeNS == "" {
+				t.Skip("IngressRouteOnPreviewHostApplies did not complete")
+			}
+			if err := c.Delete(ctx, routePolicy); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, 2*time.Minute, "the IngressRoute removed", func(ctx context.Context) (bool, error) {
+				err := c.Get(ctx, client.ObjectKeyFromObject(ir(routeNS)), ir(routeNS))
+				return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+			})
 		})
 	})
 
