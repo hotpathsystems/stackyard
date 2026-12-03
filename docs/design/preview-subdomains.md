@@ -23,7 +23,11 @@ Preview labels never contain a dot. `apply.PreviewLabel` (`internal/apply/namesp
 
 ## Lifecycle
 
-Turning subdomains on or off changes the preview fingerprint (`status.appliedPreview`), so the manager deletes and re-renders chart Ingresses as for any other preview setting change. With subdomains off the fingerprint is the same as before this setting existed, so upgrading does not re-render environments. Ingresses a workload created itself are not the manager's: turning subdomains off stops new ones and updates to existing ones at admission, but does not delete them.
+Turning subdomains on or off changes the preview fingerprint (`status.appliedPreview`), so the manager deletes and re-renders chart Ingresses as for any other preview setting change. With subdomains off the fingerprint is the same as before this setting existed, so upgrading does not re-render environments. Turning subdomains off leaves Ingresses that a workload created at runtime in place. Only chart-rendered Ingresses are re-rendered. The manager does not own the runtime ones, so the workload's owner must delete them. Until then the admission policy refuses any change to their spec or annotations. It still allows UPDATEs that change neither, through the policy's `matchConditions`: labels, finalizer removal, deletion. So a controller finalizer (GKE Ingress sets one) cannot stall namespace or environment teardown. The same applies when the domain or class changes.
+
+## Cookies
+
+Every per-instance host is a subdomain of the environment's preview host, so they all share its cookie scope. A cookie set with `Domain=<preview host>` reaches every `<label>.<preview host>` in that environment, and any of those hosts can set one for the others. Isolation between environments does not change. As before, any preview host can set a cookie for the parent preview domain, which every environment's hosts receive, unless that domain is on the Public Suffix List.
 
 ## TLS
 

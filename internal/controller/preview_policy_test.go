@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	"github.com/Jacobbrewer1/stackyard/internal/apply"
@@ -170,6 +171,12 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		return func(i *networkingv1.Ingress) { i.Spec.Rules[0].Host = h; i.Spec.TLS[0].Hosts = []string{h} }
 	}
 	waitFor(t, "subdomains to take effect", func() bool { return k8s.Create(ctx, ing(ns, sub("gs-1."+host))) == nil })
+	// Stranded by turning subdomains off below: it carries a controller finalizer (GKE Ingress does).
+	stranded := ing(ns, sub("gs-keep."+host))
+	stranded.Finalizers = []string{"example.com/ingress-controller"}
+	if err := k8s.Create(ctx, stranded); err != nil {
+		t.Fatal(err)
+	}
 	for name, mutate := range map[string]func(*networkingv1.Ingress){
 		"the host itself":  nil,
 		"63-char label":    sub(strings.Repeat("a", 63) + "." + host),
@@ -210,6 +217,34 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "a non-\"true\" subdomains to refuse", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, sub("gs-1."+host)))) })
+
+	// The now-nonconforming Ingress can still be labelled, deleted and have its
+	// finalizer removed (UPDATEs that change neither spec nor annotations), so
+	// teardown does not hang; changing what the fence checks is still judged.
+	stranded.Labels = map[string]string{"touched": "yes"}
+	if err := k8s.Update(ctx, stranded); err != nil {
+		t.Errorf("label-only update of a stranded Ingress: %v, want allowed", err)
+	}
+	respec := stranded.DeepCopy()
+	respec.Spec.Rules[0].HTTP.Paths[0].Path = "/other"
+	if err := k8s.Update(ctx, respec); !deniedByPolicy(err) {
+		t.Errorf("spec update of a stranded Ingress: err = %v, want denied by %s", err, previewPolicy)
+	}
+	reannotate := stranded.DeepCopy()
+	reannotate.Annotations = map[string]string{"cert-manager.io/cluster-issuer": "letsencrypt"}
+	if err := k8s.Update(ctx, reannotate); !deniedByPolicy(err) {
+		t.Errorf("annotation update of a stranded Ingress: err = %v, want denied by %s", err, previewPolicy)
+	}
+	if err := k8s.Delete(ctx, stranded); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(stranded), stranded); err != nil {
+		t.Fatal(err)
+	}
+	stranded.Finalizers = nil
+	if err := k8s.Update(ctx, stranded); err != nil {
+		t.Errorf("finalizer removal from a stranded Ingress: %v, want allowed", err)
+	}
 
 	// Turning the feature off (empty domain) refuses every Ingress, and so does a missing ConfigMap.
 	cm.Data["domain"] = ""

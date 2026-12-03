@@ -36,6 +36,16 @@ spec:
         apiVersions: ["v1"]
         operations: [CREATE, UPDATE]
         resources: [ingresses]
+  # An UPDATE that changes neither spec nor annotations (labels, finalizers,
+  # deletion) changes nothing the fence checks, so it is not judged: an Ingress
+  # stranded by a settings change (subdomains or domain turned off) can still
+  # have its finalizer removed, and teardown does not hang.
+  matchConditions:
+    - name: fenced-fields-changed
+      expression: >-
+        request.operation != 'UPDATE' || object.spec != oldObject.spec ||
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) !=
+        (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})
   variables:
     - name: setting
       expression: "has(params.data) ? params.data : {}"
