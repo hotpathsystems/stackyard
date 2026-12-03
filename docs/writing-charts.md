@@ -68,28 +68,7 @@ env:
 
 ### host guard for Ingress
 
-`stackyard.host` is empty when preview Ingress is off on the cluster. Guard every Ingress on it, so the chart still renders on clusters without previews:
-
-```yaml
-{{- if .Values.stackyard.host }}
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: frontend
-spec:
-  ingressClassName: {{ .Values.stackyard.ingressClass | quote }}
-  rules:
-    - host: {{ .Values.stackyard.host | quote }}
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: frontend
-                port: {name: http}
-{{- end }}
-```
+`stackyard.host` is empty when preview Ingress is off on the cluster. Wrap every Ingress in `{{- if .Values.stackyard.host }}`, so the chart still renders on clusters without previews. The [example chart](#a-complete-minimal-chart) below shows the full template.
 
 Ingress rules are fenced. See [preview-ingress.md](preview-ingress.md).
 

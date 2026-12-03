@@ -67,7 +67,7 @@ Start with [Getting started](docs/getting-started.md) if you want to try it, or 
 - [SECURITY.md](SECURITY.md): how to report a vulnerability.
 - [CONTRIBUTING.md](CONTRIBUTING.md): development setup, make targets, conventions, code layout and tests.
 - [CHANGELOG.md](CHANGELOG.md): release notes.
-- [examples/](examples): the example Systems used by the quickstart and the end-to-end suite.
+- [examples/](examples): the example Systems used by the quickstart and stackyard's tests.
 
 ## License
 

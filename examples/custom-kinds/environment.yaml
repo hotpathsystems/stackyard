@@ -1,4 +1,4 @@
-# The e2e fake repo host serves any 40-hex commit; pins are literal.
+# The quickstart's fake GitHub serves any 40-hex commit; pins are literal.
 apiVersion: stackyard.dev/v1alpha1
 kind: Environment
 metadata:

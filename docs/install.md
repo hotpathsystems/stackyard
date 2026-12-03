@@ -114,7 +114,7 @@ Setting `allowedRegistries` replaces the whole list, so include the defaults you
 
 Only static `auths` entries in `config.json` are used. `credsStore` and `credHelpers` are ignored.
 
-Registry hosts that resolve to private, loopback or link-local addresses are refused, which stops image lookups from reaching internal services. If your images live in a registry on a private address, add its host to `allowedRegistries`; an explicitly allowlisted host is the only exception to the address rule.
+Registry hosts that resolve to private, loopback or link-local addresses are refused, which stops image lookups from reaching internal services. If your images live in a registry on a private address, add its host to `allowedRegistries`; an explicitly allowlisted host is exempt from the private-range check. Loopback, link-local and multicast addresses are always refused.
 
 ### Image tags
 
@@ -137,7 +137,7 @@ The template decides which tag the manager looks up for a commit when an Environ
 
 A DependencyClass can set its own `maxEnvironments` on top of the cluster-wide cap (see [dependencies.md](dependencies.md)).
 
-These limits are fixed in the code and are not configurable: `limits.cpu` 16, `limits.memory` 32Gi, `requests.storage` 50Gi, `persistentvolumeclaims` 20, `services.loadbalancers` 0, `services.nodeports` 0, `ingresses` 5 in each environment namespace. Each container in an environment namespace also gets a LimitRange default request of 100m and 128Mi, a default limit of 500m and 512Mi, and a maximum of 4 CPU and 8Gi.
+The other quota and LimitRange values are fixed. See [writing-charts](writing-charts.md#resources-quota-and-limits).
 
 ### Timeouts
 
