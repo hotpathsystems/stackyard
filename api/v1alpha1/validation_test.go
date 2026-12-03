@@ -443,7 +443,21 @@ func TestChartPolicy(t *testing.T) {
 		{"too many namespaces", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: manyNames(65)}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at most 64"},
 		{"too many systems", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: []string{"a"}, Systems: manyNames(65)}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at most 64"},
 		{"unknown kind", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"CustomResourceDefinition"}}, "Unsupported value"},
-		{"no kinds", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{}}, "at least 1"},
+		{"no kinds", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{}}, "at least one of allowKinds or customKinds"},
+		{"custom kind ok", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("external-secrets.io/v1/ExternalSecret")}, CeilingClusterRole: "stackyard-ceiling-x"}, ""},
+		{"custom x-k8s.io ok", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("cluster.x-k8s.io/v1beta1/Machine")}, CeilingClusterRole: "stackyard-ceiling-x"}, ""},
+		{"custom with serviceaccount ok", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"ServiceAccount"}, CustomKinds: []v1.CustomKind{ck("traefik.io/v1alpha1/IngressRoute")}, CeilingClusterRole: "stackyard-ceiling-x"}, ""},
+		{"custom needs ceiling", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("traefik.io/v1alpha1/IngressRoute")}}, "ceilingClusterRole is required when customKinds"},
+		{"custom core group", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("v1/Pod")}, CeilingClusterRole: "stackyard-ceiling-x"}, "customKinds[0].kind"},
+		{"custom dotless group", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("apps/v1/Deployment")}, CeilingClusterRole: "stackyard-ceiling-x"}, "customKinds[0].kind"},
+		{"custom built-in group", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("networking.k8s.io/v1/Ingress")}, CeilingClusterRole: "stackyard-ceiling-x"}, "built-in Kubernetes API groups"},
+		{"custom bare k8s.io", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("k8s.io/v1/Thing")}, CeilingClusterRole: "stackyard-ceiling-x"}, "built-in Kubernetes API groups"},
+		{"custom kubernetes.io group", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("policy.kubernetes.io/v1/Thing")}, CeilingClusterRole: "stackyard-ceiling-x"}, "built-in Kubernetes API groups"},
+		{"custom stackyard group", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("stackyard.dev/v1alpha1/Environment")}, CeilingClusterRole: "stackyard-ceiling-x"}, "stackyard.dev kinds cannot be allowed"},
+		{"custom lowercase kind", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("traefik.io/v1alpha1/ingressroute")}, CeilingClusterRole: "stackyard-ceiling-x"}, "customKinds[0].kind"},
+		{"custom duplicate kind", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("traefik.io/v1alpha1/IngressRoute"), ck("traefik.io/v1alpha1/IngressRoute")}, CeilingClusterRole: "stackyard-ceiling-x"}, "Duplicate value"},
+		{"custom no rules", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{{Kind: "traefik.io/v1alpha1/IngressRoute"}}, CeilingClusterRole: "stackyard-ceiling-x"}, "rules"},
+		{"custom empty list", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"Role"}, CustomKinds: []v1.CustomKind{}, CeilingClusterRole: "stackyard-ceiling-x"}, ""},
 		{"no namespaces", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: []string{}}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at least 1"},
 	}
 	for _, tc := range tests {
@@ -451,6 +465,11 @@ func TestChartPolicy(t *testing.T) {
 			check(t, &v1.ChartPolicy{ObjectMeta: metav1.ObjectMeta{GenerateName: "cp-"}, Spec: tc.spec}, tc.wantErr)
 		})
 	}
+}
+
+// ck is a CustomKind with one trivially true rule.
+func ck(kind string) v1.CustomKind {
+	return v1.CustomKind{Kind: kind, Rules: []v1.CustomKindRule{{Expression: "true", Message: "always"}}}
 }
 
 func manyNames(n int) []string {
