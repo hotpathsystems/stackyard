@@ -45,16 +45,38 @@ linters:
         # packages type-assert to (deps.Noter).
     revive:
       confidence: 0.1
+      # Listing rules replaces revive's defaults, so they are listed here.
+      # Left out: exported and package-comments (doc comments, as ST1000 and
+      # ST1020-22 above), and early-return: it wants the last check in a loop
+      # turned into `if !c { continue }`, so a check appended after it
+      # (validate.go's guardrail list) would silently be skipped.
       rules:
+        - name: blank-imports
         - name: context-as-argument
           arguments:
             - allowTypesBefore: '*testing.T'
-        # Not early-return: it wants the last check in a loop turned into
-        # `if !c { continue }`, so a check appended after it (validate.go's
-        # guardrail list) would silently be skipped.
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
         - name: filename-format
           arguments:
-            - ^[_a-z][_a-z0-9]*.go$
+            - ^[_a-z][_a-z0-9]*\.go$
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: var-declaration
+        - name: var-naming
     sloglint:
       static-msg: true
       key-naming-case: snake
@@ -78,11 +100,7 @@ linters:
         # (`!(insecure && scheme == "http")`).
         - -QF1001
     usetesting:
-      os-create-temp: true
-      os-mkdir-temp: true
-      os-setenv: true
       os-temp-dir: true
-      os-chdir: true
       # t.Context() is cancelled before t.Cleanup runs, and most of these
       # contexts are the deletes inside cleanups.
       context-background: false
@@ -116,19 +134,16 @@ linters:
           json: goCamel
           yaml: goCamel
   exclusions:
-    generated: lax
     presets:
       - comments
-      - common-false-positives
-      - legacy
       - std-error-handling
     rules:
-      # Test fixtures: fake credentials, small-int conversions, walking testdata,
+      # Test fixtures: fake credentials, small-int conversions, reading and walking testdata,
       # the golden file's mode, and a fake DNS server that bounds-checks by hand.
       - path: _test\.go$
         linters:
           - gosec
-        text: G101|G115|G122|G306|G602
+        text: G101|G115|G122|G304|G306|G602
       # The kind e2e harness and its fake GitHub server never ship. SHA-1 there
       # is git's object id.
       - path: ^test/e2e/
@@ -155,7 +170,3 @@ formatters:
       rewrite-rules:
         - pattern: interface{}
           replacement: any
-        - pattern: a[b:len(a)]
-          replacement: a[b:]
-  exclusions:
-    generated: lax

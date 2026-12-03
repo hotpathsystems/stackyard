@@ -285,7 +285,7 @@ var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 // static credentials; hosts it does not list are accessed anonymously.
 // Credential helpers are not supported; warnings says so if the file uses them.
 func KeychainFromFile(path string) (kc authn.Keychain, warnings []string, err error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator supplies this path by flag
 	if err != nil {
 		return nil, nil, fmt.Errorf("read registry auth file: %w", err)
 	}

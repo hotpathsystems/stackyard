@@ -75,8 +75,9 @@ type Provider struct {
 	// Timeout bounds the wait for the CNPG CRs; DefaultTimeout when zero.
 	Timeout time.Duration
 	Now     func() time.Time // time.Now when nil
-	// Dial opens an admin connection; pgx when nil. serverName, when set,
-	// replaces the DSN host in the certificate check.
+	// Dial opens an admin connection; pgx when nil. serverName, when set and
+	// caPEM is given, replaces the DSN host in the certificate check; without
+	// caPEM it is ignored.
 	Dial func(ctx context.Context, dsn string, caPEM []byte, serverName string) (conn, error)
 
 	locks   sync.Map // string -> *sync.Mutex

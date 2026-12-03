@@ -77,7 +77,7 @@ func loadToken(path string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator supplies this path by flag
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		slog.Warn("github token file does not exist; GitHub access is unauthenticated and rate limited", "file", path)

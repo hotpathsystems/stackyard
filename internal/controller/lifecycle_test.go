@@ -428,8 +428,8 @@ func shopSystem(class string) *v1.System {
 
 func TestCapacity(t *testing.T) {
 	two := int32(2)
-	class := func(max *int32) map[string]v1.DependencyClass {
-		return map[string]v1.DependencyClass{"pg": {Spec: v1.DependencyClassSpec{MaxEnvironments: max}}}
+	class := func(limit *int32) map[string]v1.DependencyClass {
+		return map[string]v1.DependencyClass{"pg": {Spec: v1.DependencyClassSpec{MaxEnvironments: limit}}}
 	}
 	deployed := func(e *v1.Environment) { e.Status.AppliedRevision = "rev" }
 	deleting := func(e *v1.Environment) {
@@ -548,7 +548,7 @@ func TestMetrics(t *testing.T) {
 		mk("cap", "team", func(e *v1.Environment) {
 			e.Status.Conditions = []metav1.Condition{cond(CondReady, metav1.ConditionFalse, "CapacityExceeded")}
 		}),
-		mk("fresh", "team", func(e *v1.Environment) {}),
+		mk("fresh", "team", func(*v1.Environment) {}),
 		mk("term", "team", func(e *v1.Environment) { e.DeletionTimestamp = &deleting; e.Finalizers = []string{Finalizer} }),
 		mk("term-nofin", "other", func(e *v1.Environment) { e.DeletionTimestamp = &deleting; e.Finalizers = []string{"other.dev/f"} }),
 		mk("term-old", "team", func(e *v1.Environment) {

@@ -293,7 +293,7 @@ func req(uid string, mutate func(*v1.PostgresClassSpec)) deps.Request {
 }
 
 // markApplied is what the CNPG controller does once it has reconciled a CR.
-func (r *rig) markApplied(t *testing.T, gvk interface{ String() string }, kind, name string) {
+func (r *rig) markApplied(t *testing.T, _ interface{ String() string }, kind, name string) {
 	t.Helper()
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(cnpg.WithKind(kind))
