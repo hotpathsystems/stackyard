@@ -56,6 +56,8 @@ func TestValidatePreviewIngress(t *testing.T) {
 		{"exact path", previewOn, func(m map[string]any) { path0(m)["pathType"] = "Exact"; path0(m)["path"] = "/api/v1.0/~x%20y-z_" }, ""},
 		{"allowlisted annotation", previewOn, annotate("cert-manager.io/cluster-issuer"), ""},
 		{"no tls", previewOn, func(m map[string]any) { delete(spec(m), "tls") }, ""},
+		// The controller's default (wildcard) certificate serves it.
+		{"tls without secretName", previewOn, func(m map[string]any) { delete(spec(m)["tls"].([]any)[0].(map[string]any), "secretName") }, ""},
 
 		{"feature off", PreviewInput{}, nil, RuleKindNotAllowed},
 		{"unconvertible", previewOn, func(m map[string]any) { spec(m)["rules"] = "nope" }, RuleIngressInvalid},
