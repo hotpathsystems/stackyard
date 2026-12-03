@@ -437,7 +437,7 @@ func validateRoleGrants(o *unstructured.Unstructured, key string, custom map[str
 	return v
 }
 
-// validateRBAC applies the ChartPolicy rules (docs/design/chart-policy.md) to
+// validateRBAC applies the ChartPolicy rules (docs/writing-charts.md#what-gets-refused) to
 // one RBAC object. How much a Role may grant is not checked here: the apply
 // identity's ceiling bounds it when it is applied.
 func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, ns string, custom map[string]CustomKind) []Violation {

@@ -22,7 +22,7 @@ repository (cnpg-cluster-namespace.yaml, external-secret.yaml).
 
 Charts may not render RBAC objects (ServiceAccount, Role, ClusterRole, ...) unless a cluster-scoped ChartPolicy
 allows them for the System, with a ceiling ClusterRole you write (stackyard-ceiling-*). Without one they are
-refused (RenderRejected). See the ChartPolicy section of the README.
+refused (RenderRejected). See https://github.com/hotpathsystems/stackyard/blob/main/docs/chart-policy.md
 {{- if .Values.github.allowInsecure }}
 
 WARNING: github.allowInsecure=true. The GitHub token may be sent over plain http to {{ .Values.github.apiUrl }}.

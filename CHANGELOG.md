@@ -2,27 +2,56 @@
 
 All notable changes are listed here. The API (`stackyard.dev/v1alpha1`) may change incompatibly between releases.
 
-## Unreleased
-
-- **Chart `extraObjects`:** extra manifests installed with the release, one YAML document per entry. An entry is a map (rendered with `toYaml` then `tpl`) or a string (rendered with `tpl`). They are installed with the release's permissions; they are not environment chart content and do not pass stackyard's render fence.
-- **Preview subdomains** (opt-in, `preview.subdomains`, default `false`): preview Ingress hosts may also be exactly one DNS label in front of the environment's preview host (`<label>.<preview-label>.<domain>`), in render validation and in the `stackyard-preview-ingress` admission policy, for apps that create an Ingress per instance at runtime (for example per game server). Nothing else in the fence changes. TLS for those hosts needs a wildcard or per-host certificate. New manager flag `--preview-subdomains` and `stackyard-preview` ConfigMap key `subdomains`. See [docs/design/preview-subdomains.md](docs/design/preview-subdomains.md).
-- **Postgres direct mode:** a `postgres` DependencyClass can set `connection` (an admin connection Secret) and `egress` instead of `clusterName`/`clusterNamespace`, to use Cloud SQL, AlloyDB, RDS or any PostgreSQL without CloudNativePG. The admin role needs `CREATEROLE` and `CREATEDB` (or superuser). Roles are claimed with a comment (`stackyard:<environment uid>`) and never taken over without it; a database is used when the environment's role owns it; the role password is sent as a SCRAM verifier; `sslmode` is `verify-full` or `verify-ca`; when PUBLIC can still CONNECT to (or create temp objects in) other databases on the instance, the ready dependency carries a notice naming them (direct mode never revokes on `postgres`/`template1`: on a shared instance that would cut off other applications). CNPG mode is unchanged. New example `config/rbac/examples/direct-connection.yaml`. API: `clusterName` and `clusterNamespace` are now optional (CEL requires exactly one of `connection` or both of them); providers can implement `deps.Noter` to add a note to the ready condition.
-- **Fixes:** an unknown git ref (GitHub answers 422 on the commits endpoint) is now `Resolved=False/RefNotFound` with the 5-minute retry instead of `ResolveFailed` with exponential backoff that burned rate limit; an optimistic-lock conflict on the status patch requeues quietly instead of logging an error and incrementing `reconcile_errors_total{reason="StatusPatch"}`.
-- **Caps tie-break:** caps admit Environments oldest first by `creationTimestamp`, which has one-second resolution; Environments created in the same second are ordered by UID, so they are not necessarily admitted in creation order.
-- **Event-driven guardrail repair:** the manager now watches NetworkPolicies, ResourceQuotas, LimitRanges, RoleBindings and ServiceAccounts in environment namespaces (label-scoped cache) and restores a deleted or edited guardrail within seconds instead of at the next resync; guardrail objects now carry `stackyard.dev/environment-uid`. New `GuardrailWatchList` reconcile-error reason.
-- **ChartPolicy** (v0.2 preview): a cluster-scoped `ChartPolicy` lets the charts of selected Systems render `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole` and `ClusterRoleBinding`, bounded by an admin-written ceiling ClusterRole that the environment's apply identity holds exactly. New values-contract entry `stackyard.clusterPrefix`; new conditions `Resolved=False/PolicyConflict` and `PolicyCeilingMissing`, `Deployed=False/ApplyForbidden`; inventory, prune and teardown now cover cluster-scoped objects. The default is unchanged: no policy means RBAC kinds stay refused. See [docs/design/chart-policy.md](docs/design/chart-policy.md).
-- **ChartPolicy review hardening:** ceilings must be labelled `stackyard.dev/ceiling=true` and plain (`PolicyCeilingInvalid`); conflicting, missing or invalid policies fail closed; narrowing a policy deletes the chart's now-disallowed RBAC objects; the manager's bindings are pinned to the `stackyard-apply` ServiceAccount of the right namespace; the manager's unrestricted `bind` lives in its own ClusterRole, installed only with `policies.install=true`; new `stackyard-env-sa` role splits ServiceAccount writes from Role writes; cluster-scoped objects of other owners are never taken over (`ClusterObjectConflict`); `ApplyForbidden` retries on a timer and wakes when the ceiling changes.
-- **Manager RBAC changed:** `bind` is now granted on all ClusterRoles (ceilings cannot be named in advance) and the manager can create, update and delete ClusterRoleBindings and delete ClusterRoles. The unrestricted `bind` is installed only with `policies.install=true`, confined by the `stackyard-manager-rbac` ValidatingAdmissionPolicy; with `false` the manager keeps only `bind` on `stackyard-env-apply` and ChartPolicy grants fail. New `stackyard-apply-scope` policy confines every environment's apply identity to cluster RBAC with its own prefix.
-
 ## v0.1.0 (unreleased)
 
-First alpha.
+The first alpha.
 
-- **API** (M0, M1): `System`, `DependencyClass`, `Environment` and `EnvironmentRevision` in `stackyard.dev/v1alpha1`, with CEL validation, `selectableFields` and an immutable Revision spec.
-- **Deploy pipeline** (M2): charts are fetched from GitHub at an exact commit, rendered client-side with the Helm SDK, validated against a kind allowlist and applied with server-side apply as a per-environment impersonated ServiceAccount into a dedicated namespace (Pod Security `restricted`, default-deny NetworkPolicies, quota and limits). Manager RBAC is minimal and confined to `sy-*` by ValidatingAdmissionPolicies. Kind e2e suite with a fake GitHub and the `examples/` systems.
-- **Resolution** (M3): `commit`, `ref`, `pullRequest` and image-tag resolution to commits and digests, with GitHub rate-limit handling, a registry allowlist and SSRF-safe dialer, and immutable Revisions (last 5 kept).
-- **Dependencies** (M4): `postgres` classes (a logical database and role per environment on a shared CloudNativePG cluster, with connection admission, template databases and full teardown) and `external` classes (Secret copy plus egress allowlist). Teardown is crash-safe, recorded in `status.dependencies`.
-- **Lifecycle and caps** (M5): `ttl` with expiry warnings, `stackyard.dev/extend` and `stackyard.dev/pinned` annotations, `--max-environments` and per-class `maxEnvironments`, `stackyard_*` metrics.
-- **Release** (M6): Helm chart as the single supported install path (`deploy/helm/stackyard`, CRDs included and kept on uninstall), `hack/quickstart.sh`, `docs/security.md`, a tag-triggered release workflow (multi-arch image, cosign signature, SBOM and provenance, chart pushed to GHCR) and an e2e CI job. The kustomize overlays under `config/` were removed; `config/crd`, `config/rbac` and `config/policy` remain as the generated or hand-written sources the chart is built from (`make generate`).
+### Environments and resolution
 
-Known limitations are listed in [docs/security.md](docs/security.md).
+- Environments are created from a `System`. Each component is pinned by `commit`, `ref`, `pullRequest`, or the System's `defaultRef`, and resolved to an exact commit and image digest.
+- The image digest comes from the image tag (`sha-<commit>` by default, configurable with `imageTagTemplate`), or from an explicit `imageDigest`.
+- Each resolved set of commits and digests is stored as an immutable `EnvironmentRevision`. The last five are kept.
+- Pull request heads must be in the base repository. Fork PRs and `pull/` refs are refused.
+- GitHub rate limits are handled, and an optional token raises the limit.
+- Image lookups are limited to an allowlist of registries.
+
+### Rendering and isolation
+
+- Charts are rendered client-side with the Helm SDK and never installed by the manager. Hooks and `lookup` are not used.
+- Rendered output is validated against an allowlist of kinds. Images must be pinned by digest.
+- Each environment gets its own namespace, labelled for Pod Security `restricted`, with default-deny NetworkPolicies, a ResourceQuota and a LimitRange.
+- Manifests are applied with server-side apply, as a per-environment ServiceAccount that can write only to that namespace.
+- Charts receive a `stackyard` values key with the environment name, namespace, pinned image, and the names of their dependency bindings.
+
+### Dependencies
+
+- `postgres` classes provide a database and a login role per environment, with connection limits, optional template databases, and full teardown. Two modes are available: a shared CloudNativePG cluster, or any PostgreSQL reached through an admin connection Secret.
+- `external` classes copy an admin Secret into the environment, with an egress allowlist.
+- Each dependency is exposed to charts as a binding Secret.
+
+### ChartPolicy
+
+- A cluster-scoped `ChartPolicy` lets the charts of selected Systems render `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole` and `ClusterRoleBinding`. Each grant is bounded by an admin-written ceiling ClusterRole.
+- `customKinds` let charts render named, namespaced custom resources, each checked by CEL rules.
+- Removing or narrowing a policy revokes the objects it no longer allows.
+
+### Preview ingress
+
+- Off by default. With `preview.domain` set, charts may render an `Ingress` for their environment's preview host.
+- The Ingress fence restricts hosts, backends, paths and annotations. Annotations are allowed only from an explicit list.
+- Optional subdomains (`preview.subdomains`) allow exactly one extra DNS label in front of the preview host.
+
+### Operations
+
+- `ttl` expires an environment, with warning events 24 hours and 1 hour before expiry. `stackyard.dev/extend` restarts the clock, and `stackyard.dev/pinned` keeps an expired environment.
+- `--max-environments` and per-class `maxEnvironments` cap the number of environments.
+- `orphan-on-delete` leaves an environment's objects in place when it is deleted.
+- Status conditions, events and `stackyard_*` Prometheus metrics report progress and failures.
+- The chart runs two manager replicas by default, in active/standby mode with leader election.
+
+### Install and release
+
+- The Helm chart is the install path: `oci://ghcr.io/hotpathsystems/charts/stackyard`. It requires Kubernetes 1.32 or later.
+- The CRDs are installed by the chart and kept on uninstall.
+- `extraObjects` lets you install extra manifests with the release.
+- Release images are multi-arch, signed with cosign, and include an SBOM and provenance. Released charts reference the image by digest.
