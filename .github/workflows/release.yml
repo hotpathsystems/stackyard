@@ -116,6 +116,7 @@ jobs:
           sed -i "s|^  digest: \"\"|  digest: \"$DIGEST\"|" deploy/helm/stackyard/values.yaml
           grep -q "^  digest: \"$DIGEST\"" deploy/helm/stackyard/values.yaml
       - id: push
+        shell: bash # -eo pipefail: a failed helm push must not hide behind tee
         env:
           TAG: ${{ github.ref_name }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
