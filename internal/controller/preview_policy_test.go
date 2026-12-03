@@ -109,6 +109,16 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	hostIs := func(h string) func(*networkingv1.Ingress) {
 		return func(i *networkingv1.Ingress) { i.Spec.Rules[0].Host = h }
 	}
+	tlsIs := func(h string) func(*networkingv1.Ingress) {
+		return func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{h} }
+	}
+	setCM := func(k, v string) {
+		t.Helper()
+		cm.Data[k] = v
+		if err := k8s.Update(ctx, cm); err != nil {
+			t.Fatal(err)
+		}
+	}
 	denied := map[string]func(*networkingv1.Ingress){
 		"foreign host":          hostIs("evil.example.com"),
 		"another env's host":    hostIs("fedcba9876543210." + previewDomain),
@@ -118,7 +128,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		"no host (catch-all)":   hostIs(""),
 		"wrong class":           func(i *networkingv1.Ingress) { i.Spec.IngressClassName = ptr.To("traefik") },
 		"no class":              func(i *networkingv1.Ingress) { i.Spec.IngressClassName = nil },
-		"tls for another host":  func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{"evil.example.com"} },
+		"tls for another host":  tlsIs("evil.example.com"),
 		"implementation paths": path(func(p *networkingv1.HTTPIngressPath) {
 			p.PathType = ptr.To(networkingv1.PathTypeImplementationSpecific)
 		}),
@@ -163,12 +173,9 @@ func TestPreviewIngressPolicy(t *testing.T) {
 
 	// subdomains "true" also admits exactly one DNS label in front of the host
 	// (Agones-style per-GameServer Ingresses); anything else stays refused.
-	cm.Data["subdomains"] = "true"
-	if err := k8s.Update(ctx, cm); err != nil {
-		t.Fatal(err)
-	}
+	setCM("subdomains", "true")
 	sub := func(h string) func(*networkingv1.Ingress) {
-		return func(i *networkingv1.Ingress) { i.Spec.Rules[0].Host = h; i.Spec.TLS[0].Hosts = []string{h} }
+		return func(i *networkingv1.Ingress) { hostIs(h)(i); tlsIs(h)(i) }
 	}
 	waitFor(t, "subdomains to take effect", func() bool { return k8s.Create(ctx, ing(ns, sub("gs-1."+host))) == nil })
 	// Stranded by turning subdomains off below: it carries a controller finalizer (GKE Ingress does).
@@ -180,7 +187,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	for name, mutate := range map[string]func(*networkingv1.Ingress){
 		"the host itself":  nil,
 		"63-char label":    sub(strings.Repeat("a", 63) + "." + host),
-		"tls on the label": func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{"gs-2." + host} },
+		"tls on the label": tlsIs("gs-2." + host),
 	} {
 		if err := k8s.Create(ctx, ing(ns, mutate)); err != nil {
 			t.Errorf("subdomains on, %s: %v, want allowed", name, err)
@@ -195,8 +202,8 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		"under another env's host":   hostIs("gs.fedcba9876543210." + previewDomain),
 		"host as a prefix":           hostIs("gs." + host + ".evil.com"),
 		"bare domain":                hostIs(previewDomain),
-		"tls two labels":             func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{"a.b." + host} },
-		"tls wildcard":               func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{"*." + host} },
+		"tls two labels":             tlsIs("a.b." + host),
+		"tls wildcard":               tlsIs("*." + host),
 		"label on a foreign host":    hostIs("gs.evil.example.com"),
 		"wrong class on a subdomain": func(i *networkingv1.Ingress) { sub("gs." + host)(i); i.Spec.IngressClassName = ptr.To("traefik") },
 	} {
@@ -212,10 +219,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		}
 	}
 	// Any other value is off.
-	cm.Data["subdomains"] = "True"
-	if err := k8s.Update(ctx, cm); err != nil {
-		t.Fatal(err)
-	}
+	setCM("subdomains", "True")
 	waitFor(t, "a non-\"true\" subdomains to refuse", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, sub("gs-1."+host)))) })
 
 	// The now-nonconforming Ingress can still be labelled, deleted and have its
@@ -247,10 +251,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	}
 
 	// Turning the feature off (empty domain) refuses every Ingress, and so does a missing ConfigMap.
-	cm.Data["domain"] = ""
-	if err := k8s.Update(ctx, cm); err != nil {
-		t.Fatal(err)
-	}
+	setCM("domain", "")
 	waitFor(t, "an empty domain to refuse the preview host", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, nil))) })
 	if err := k8s.Delete(ctx, cm); err != nil {
 		t.Fatal(err)

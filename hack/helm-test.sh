@@ -120,7 +120,7 @@ check "preview controller namespace reaches the manager" has '"--preview-control
 check "default: no preview flags" lacks 'preview-domain' <<<"$default"
 check "default: subdomains off in the params" lacks 'subdomains: "true"' <<<"$default"
 check "preview on: subdomains still off (params)" lacks 'subdomains: "true"' <<<"$out"
-check "preview on: subdomains still off (manager)" lacks 'preview-subdomains' <<<"$out"
+check "preview on: subdomains still off (manager)" lacks '"--preview-subdomains"' <<<"$out"
 sub=$(tpl --set preview.domain=preview.example.com --set preview.ingressClass=nginx --set preview.controllerNamespace=ingress-nginx \
   --set preview.controllerPodLabels.app=ingress-nginx --set preview.subdomains=true)
 check "subdomains reach the params" has 'subdomains: "true"' <<<"$(grep -A13 'name: stackyard-preview$' <<<"$sub")"

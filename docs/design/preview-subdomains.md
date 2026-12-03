@@ -19,7 +19,7 @@ Wiring: Helm value `preview.subdomains` sets the manager flag `--preview-subdoma
 
 ## Why one label cannot reach another environment
 
-Preview labels never contain a dot. `apply.PreviewLabel` (`internal/apply/namespace.go:52`) is the first 16 hex characters of sha256(namespace), and the admission policy refuses any namespace whose `stackyard.dev/preview-label` does not match `^[0-9a-f]{16}$` (`config/policy/preview-ingress-vap.yaml:57`). So environment B's host `<labelB>.<domain>` has one label more than the domain, while anything environment A may claim under subdomains, `<x>.<labelA>.<domain>`, has two. They can never be equal, and A's subdomains can only collide with B's if the two 64-bit labels do. A host with more than one label in front (`a.b.<host>`), a wildcard, or a suffix without the dot (`evil<host>`) stays refused.
+Preview labels never contain a dot. `apply.PreviewLabel` (`internal/apply/namespace.go`) is the first 16 hex characters of sha256(namespace), and the admission policy's `variables.label` validation (`config/policy/preview-ingress-vap.yaml`) refuses any namespace whose `stackyard.dev/preview-label` does not match `^[0-9a-f]{16}$`. So environment B's host `<labelB>.<domain>` has one label more than the domain, while anything environment A may claim under subdomains, `<x>.<labelA>.<domain>`, has two. They can never be equal, and A's subdomains can only collide with B's if the two 64-bit labels do. A host with more than one label in front (`a.b.<host>`), a wildcard, or a suffix without the dot (`evil<host>`) stays refused.
 
 ## Lifecycle
 

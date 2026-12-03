@@ -209,10 +209,8 @@ spec:
 # user, not only the apply identity: a ChartPolicy-granted workload, or a person
 # with namespace RBAC, is fenced the same way as a rendered chart.
 #
-# With subdomains "true" (preview.subdomains) a host may also be exactly one
-# DNS label in front of that host, <label>.<preview-label>.<domain>, for apps
-# that create an Ingress per instance at runtime. Preview labels have no dot, so
-# that can never be another environment's host.
+# With subdomains "true" a host may also be one DNS label in front of that host
+# (docs/design/preview-subdomains.md).
 #
 # Settings come from the ConfigMap stackyard-preview (domain, ingressClass,
 # ingressAnnotations as a comma list, subdomains), rendered by the Helm chart
@@ -236,10 +234,8 @@ spec:
         apiVersions: ["v1"]
         operations: [CREATE, UPDATE]
         resources: [ingresses]
-  # An UPDATE that changes neither spec nor annotations (labels, finalizers,
-  # deletion) changes nothing the fence checks, so it is not judged: an Ingress
-  # stranded by a settings change (subdomains or domain turned off) can still
-  # have its finalizer removed, and teardown does not hang.
+  # UPDATEs that change neither spec nor annotations are not judged, so stranded
+  # Ingresses can drop their finalizers (docs/design/preview-subdomains.md).
   matchConditions:
     - name: fenced-fields-changed
       expression: >-
