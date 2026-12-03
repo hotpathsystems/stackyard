@@ -653,13 +653,19 @@ func TestE2E(t *testing.T) {
 		})
 	})
 
-	// The presets in examples/chartpolicy, against real ExternalSecret and
-	// Traefik CRDs (hack/e2e-setup.sh) and a fake-provider ClusterSecretStore:
-	// one chart each that passes a preset's rules and one that breaks them.
+	// The ExternalSecret and IngressRoute presets in examples/chartpolicy,
+	// against real ExternalSecret and Traefik CRDs (hack/e2e-setup.sh) and a
+	// fake-provider ClusterSecretStore: one chart each that passes a preset's
+	// rules and one that breaks them. agones-fleet.yaml has render tests only.
 	t.Run("CustomKinds", func(t *testing.T) {
-		deployedFalse := func(e *v1.Environment) bool {
-			d := cond(e, "Deployed")
-			return d != nil && d.Status == metav1.ConditionFalse && d.Reason == "RenderRejected"
+		// Rejected by the rule itself: a rule that errors reports its message
+		// too, inside "could not be evaluated".
+		rejectedBy := func(msg string) func(e *v1.Environment) bool {
+			return func(e *v1.Environment) bool {
+				d := cond(e, "Deployed")
+				return d != nil && d.Status == metav1.ConditionFalse && d.Reason == "RenderRejected" &&
+					strings.Contains(d.Message, msg) && !strings.Contains(d.Message, "could not be evaluated")
+			}
 		}
 		mk := func(chart string) {
 			sys, env := &v1.System{}, &v1.Environment{}
@@ -700,7 +706,11 @@ func TestE2E(t *testing.T) {
 				if err := c.Create(ctx, o); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = c.Delete(context.Background(), o) })
+				t.Cleanup(func() {
+					if err := client.IgnoreNotFound(c.Delete(context.Background(), o)); err != nil {
+						t.Errorf("delete %s: %v", o.GetName(), err)
+					}
+				})
 			}
 			return policy
 		}
@@ -729,9 +739,7 @@ func TestE2E(t *testing.T) {
 		})
 
 		t.Run("ExternalSecretOutsidePrefixRejected", func(t *testing.T) {
-			waitEnv(t, "ck-secret-foreign", 2*time.Minute, "RenderRejected by the key prefix rule", func(e *v1.Environment) bool {
-				return deployedFalse(e) && strings.Contains(cond(e, "Deployed").Message, "must start with pr-envs/<system>/")
-			})
+			waitEnv(t, "ck-secret-foreign", 2*time.Minute, "RenderRejected by the key prefix rule", rejectedBy("must start with pr-envs/<system>/"))
 		})
 
 		var routeNS string
@@ -744,9 +752,7 @@ func TestE2E(t *testing.T) {
 		})
 
 		t.Run("IngressRouteForeignHostRejected", func(t *testing.T) {
-			waitEnv(t, "ck-route-foreign", 2*time.Minute, "RenderRejected by the route match rule", func(e *v1.Environment) bool {
-				return deployedFalse(e) && strings.Contains(cond(e, "Deployed").Message, "every route must match exactly Host(")
-			})
+			waitEnv(t, "ck-route-foreign", 2*time.Minute, "RenderRejected by the route match rule", rejectedBy("every route must match exactly Host("))
 		})
 
 		t.Run("DroppingTheKindDeletesTheObject", func(t *testing.T) {
@@ -760,6 +766,11 @@ func TestE2E(t *testing.T) {
 				err := c.Get(ctx, client.ObjectKeyFromObject(ir(routeNS)), ir(routeNS))
 				return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 			})
+			// Pruned by the controller, not gone with the whole namespace.
+			var ns corev1.Namespace
+			if err := c.Get(ctx, types.NamespacedName{Name: routeNS}, &ns); err != nil || ns.DeletionTimestamp != nil {
+				t.Errorf("namespace %s: err = %v, deleting = %v", routeNS, err, ns.DeletionTimestamp != nil)
+			}
 		})
 	})
 

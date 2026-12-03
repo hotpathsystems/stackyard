@@ -42,6 +42,6 @@ helm upgrade --install external-secrets external-secrets --repo https://charts.e
 # (helm template + server-side apply: the CRDs are too big for a Helm release Secret.)
 helm template traefik-crds traefik-crds --repo https://traefik.github.io/charts \
   --version "$TRAEFIK_CRDS_VERSION" | kubectl apply --server-side -f -
-kubectl wait --for=condition=Established crd/ingressroutes.traefik.io --timeout=60s
+kubectl wait --for=condition=Established crd --all --timeout=60s
 kubectl apply -f hack/e2e/eso-store.yaml
 kubectl wait --for=condition=Ready clustersecretstore/pr-envs --timeout=120s

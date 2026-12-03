@@ -41,7 +41,7 @@ spec:
               (!has(r.services) || r.services.all(s, !has(s.namespace) && (!has(s.kind) || s.kind == 'Service') && !s.name.contains('@') &&
               (!has(s.serversTransport) || !s.serversTransport.contains('@')))) &&
               (!has(r.middlewares) || r.middlewares.all(m, !has(m.namespace) && !m.name.contains('@'))))
-          message: "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names or serversTransports"
+          message: "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names, no serversTransport from another provider"
         # Absent entryPoints means every entrypoint.
         - expression: "has(object.spec.entryPoints) && size(object.spec.entryPoints) > 0 && object.spec.entryPoints.all(e, e == 'websecure')"
           message: "entryPoints must be set, and only websecure"

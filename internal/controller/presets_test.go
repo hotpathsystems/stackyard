@@ -15,11 +15,12 @@ import (
 
 // TestPresetCeilingRoles checks each examples/chartpolicy preset: its ceiling
 // passes ceilingProblem and grants get/create/patch/delete on exactly the
-// resource of the policy's custom kind, and the policy names that ceiling.
+// resource of the policy's custom kind (its lowercased plural), and the policy
+// names that ceiling.
 func TestPresetCeilingRoles(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("..", "..", "examples", "chartpolicy", "*.yaml"))
-	if err != nil || len(files) != 3 {
-		t.Fatalf("want 3 presets, got %v (%v)", files, err)
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no presets: %v", err)
 	}
 	for _, f := range files {
 		t.Run(filepath.Base(f), func(t *testing.T) {
@@ -53,7 +54,7 @@ func TestPresetCeilingRoles(t *testing.T) {
 				t.Errorf("rule = %+v", r)
 			}
 			gvk, ok := v1.ParseCustomKind(pol.Spec.CustomKinds[0].Kind)
-			if !ok || r.APIGroups[0] != gvk.Group || !strings.HasPrefix(r.Resources[0], strings.ToLower(gvk.Kind)) {
+			if !ok || r.APIGroups[0] != gvk.Group || r.Resources[0] != strings.ToLower(gvk.Kind)+"s" {
 				t.Errorf("rule %+v does not match kind %v", r, pol.Spec.CustomKinds[0].Kind)
 			}
 		})

@@ -26,8 +26,8 @@ spec:
     - kind: agones.dev/v1/Fleet
       rules:
         # None opens no host port (the default, Dynamic, does). The PortPolicyNone
-        # feature gate is Stable and on by default since Agones 1.60.0 (checked
-        # against 1.62.0); older releases need the gate enabled.
+        # feature gate is Stable and on by default since Agones 1.60.0; older
+        # releases need the gate enabled.
         - expression: >-
             !has(object.spec.template.spec.ports) ||
             object.spec.template.spec.ports.all(p, has(p.portPolicy) && p.portPolicy == 'None')
@@ -41,26 +41,24 @@ spec:
             (!has(p.hostIPC) || p.hostIPC == false))
           message: "hostNetwork, hostPID and hostIPC are not allowed"
         - expression: >-
-            object.spec.template.spec.template.spec.containers.all(c, has(c.image) && c.image.matches('^[^@ ]+@sha256:[0-9a-f]{64}$')) &&
-            (!has(object.spec.template.spec.template.spec.initContainers) ||
-            object.spec.template.spec.template.spec.initContainers.all(c, has(c.image) && c.image.matches('^[^@ ]+@sha256:[0-9a-f]{64}$')))
+            [object.spec.template.spec.template.spec].all(p, (p.containers + (has(p.initContainers) ? p.initContainers : []))
+            .all(c, has(c.image) && c.image.matches('^[^@ ]+@sha256:[0-9a-f]{64}$')))
           message: "every container and initContainer image must be pinned by @sha256:<64 hex>"
         - expression: >-
             [object.spec.template.spec.template.spec].all(p, !has(p.volumes) || p.volumes.all(v, !has(v.hostPath)))
           message: "hostPath volumes are not allowed"
-        # Host ports outside the GameServer ports list (Pod Security baseline refuses them too).
+        # No container hostPort at all: game ports use portPolicy None, so none is opened
+        # (Pod Security baseline refuses hostPort too).
         - expression: >-
-            (object.spec.template.spec.template.spec.containers +
-            (has(object.spec.template.spec.template.spec.initContainers) ? object.spec.template.spec.template.spec.initContainers : []))
-            .all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))
+            [object.spec.template.spec.template.spec].all(p, (p.containers + (has(p.initContainers) ? p.initContainers : []))
+            .all(c, !has(c.ports) || c.ports.all(q, !has(q.hostPort) || q.hostPort == 0)))
           message: "container hostPort is not allowed"
         - expression: >-
-            (object.spec.template.spec.template.spec.containers +
-            (has(object.spec.template.spec.template.spec.initContainers) ? object.spec.template.spec.template.spec.initContainers : []))
-            .all(c,!has(c.securityContext) || (
+            [object.spec.template.spec.template.spec].all(p, (p.containers + (has(p.initContainers) ? p.initContainers : []))
+            .all(c, !has(c.securityContext) || (
             (!has(c.securityContext.privileged) || c.securityContext.privileged == false) &&
             (!has(c.securityContext.allowPrivilegeEscalation) || c.securityContext.allowPrivilegeEscalation == false) &&
-            (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)))
+            (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))))
           message: "privileged, allowPrivilegeEscalation true and added capabilities are not allowed"
       # Zero replicas is trivially ready; Agones may omit readyReplicas then.
       ready: >-

@@ -27,31 +27,25 @@ func loadPreset(t *testing.T, file string) (key string, k CustomKind, rc *ReadyC
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, doc := range strings.Split(string(raw), "\n---\n") {
-		if !strings.Contains(doc, "\nkind: ChartPolicy") {
-			continue
-		}
-		var p v1.ChartPolicy
-		if err := yaml.UnmarshalStrict([]byte(doc), &p); err != nil {
-			t.Fatalf("%s: %v", file, err)
-		}
-		if p.Kind != "ChartPolicy" {
-			continue
-		}
-		if len(p.Spec.CustomKinds) != 1 {
-			t.Fatalf("%s: want one custom kind, got %d", file, len(p.Spec.CustomKinds))
-		}
-		ck := p.Spec.CustomKinds[0]
-		if k, err = CompileCustomKind(ck); err != nil {
-			t.Fatalf("%s: CompileCustomKind: %v", file, err)
-		}
-		if rc, err = CompileReady(ck.Ready); err != nil {
-			t.Fatalf("%s: CompileReady: %v", file, err)
-		}
-		return ck.Kind, k, rc
+	docs := strings.Split(string(raw), "\n---\n")
+	if len(docs) != 2 {
+		t.Fatalf("%s: %d YAML documents, want the ceiling and the policy", file, len(docs))
 	}
-	t.Fatalf("%s: no ChartPolicy", file)
-	return
+	var p v1.ChartPolicy
+	if err := yaml.UnmarshalStrict([]byte(docs[1]), &p); err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	if p.Kind != "ChartPolicy" || len(p.Spec.CustomKinds) != 1 {
+		t.Fatalf("%s: want a ChartPolicy with one custom kind, got %s with %d", file, p.Kind, len(p.Spec.CustomKinds))
+	}
+	ck := p.Spec.CustomKinds[0]
+	if k, err = CompileCustomKind(ck); err != nil {
+		t.Fatalf("%s: CompileCustomKind: %v", file, err)
+	}
+	if rc, err = CompileReady(ck.Ready); err != nil {
+		t.Fatalf("%s: CompileReady: %v", file, err)
+	}
+	return ck.Kind, k, rc
 }
 
 // presetObject parses base and applies mut to it; the namespace is the environment's.
@@ -177,6 +171,13 @@ func TestPresetExternalSecret(t *testing.T) {
 			from0(m)["sourceRef"] = map[string]any{"storeRef": map[string]any{"name": "evil"}}
 		}, []string{srcRf}},
 		{"dataFrom other key", func(m map[string]any) { from0(m)["extract"].(map[string]any)["key"] = "prod/db" }, []string{from}},
+		{"dataFrom key climbs out", func(m map[string]any) {
+			from0(m)["extract"].(map[string]any)["key"] = "pr-envs/team-a/shop/../other/x"
+		}, []string{from}},
+		{"dataFrom key of a lookalike System", func(m map[string]any) {
+			from0(m)["extract"].(map[string]any)["key"] = "pr-envs/team-a/shop2/x"
+		}, []string{from}},
+		{"dataFrom without extract", func(m map[string]any) { delete(from0(m), "extract") }, []string{from}},
 		{"creationPolicy Merge", func(m map[string]any) { sub(m, "spec", "target")["creationPolicy"] = "Merge" }, []string{cp}},
 		{"creationPolicy Orphan", func(m map[string]any) { sub(m, "spec", "target")["creationPolicy"] = "Orphan" }, []string{cp}},
 		{"creationPolicy None", func(m map[string]any) { sub(m, "spec", "target")["creationPolicy"] = "None" }, []string{cp}},
@@ -240,7 +241,7 @@ spec:
 func TestPresetTraefikIngressRoute(t *testing.T) {
 	const (
 		match = "every route must match exactly Host(`<previewHost>`), optionally && PathPrefix(`/<path>`)"
-		refs  = "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names or serversTransports"
+		refs  = "services and middlewares must be in this namespace: no namespace field, no TraefikService, no @provider names, no serversTransport from another provider"
 		eps   = "entryPoints must be set, and only websecure"
 		tls   = "tls must be empty: the cluster default certificate serves the preview host"
 	)
@@ -292,6 +293,7 @@ func TestPresetTraefikIngressRoute(t *testing.T) {
 		{"no match", func(m map[string]any) { delete(route0(m), "match") }, []string{match}},
 		{"no kind", func(m map[string]any) { delete(route0(m), "kind") }, []string{match}},
 		{"other kind", func(m map[string]any) { route0(m)["kind"] = "Other" }, []string{match}},
+		{"path without closing", setMatch(host + " && PathPrefix(`/abc"), []string{match}},
 		{"second route bad", func(m map[string]any) {
 			spec(m)["routes"] = append(spec(m)["routes"].([]any), map[string]any{"kind": "Rule", "match": "Host(`x`)"})
 		}, []string{match}},
@@ -300,7 +302,14 @@ func TestPresetTraefikIngressRoute(t *testing.T) {
 			route0(m)["services"] = []any{map[string]any{"name": "web", "namespace": "kube-system"}}
 		}, []string{refs}},
 		{"TraefikService", func(m map[string]any) {
-			route0(m)["services"] = []any{map[string]any{"name": "api@internal", "kind": "TraefikService"}}
+			route0(m)["services"] = []any{map[string]any{"name": "web", "kind": "TraefikService"}}
+		}, []string{refs}},
+		{"other service kind", func(m map[string]any) {
+			route0(m)["services"] = []any{map[string]any{"name": "web", "kind": "Other"}}
+		}, []string{refs}},
+		{"second route foreign service", func(m map[string]any) {
+			spec(m)["routes"] = append(spec(m)["routes"].([]any), map[string]any{"kind": "Rule", "match": host,
+				"services": []any{map[string]any{"name": "x", "namespace": "kube-system"}}})
 		}, []string{refs}},
 		{"service provider name", func(m map[string]any) {
 			route0(m)["services"] = []any{map[string]any{"name": "web@file"}}
@@ -335,7 +344,8 @@ func TestPresetTraefikIngressRoute(t *testing.T) {
 		for _, v := range validate(presetObject(t, presetIngressRoute, nil), in) {
 			got = append(got, v.Detail)
 		}
-		if len(got) == 0 || got[0] != "preview Ingress is off, so there is no host to route" {
+		// The match rule fails too: Host(``) is not what the route says.
+		if len(got) != 2 || got[0] != "preview Ingress is off, so there is no host to route" || got[1] != match {
 			t.Errorf("violations = %q", got)
 		}
 	})
@@ -395,6 +405,12 @@ func TestPresetAgonesFleet(t *testing.T) {
 		{"container hostPort", func(m map[string]any) {
 			ctr(m)["ports"] = []any{map[string]any{"containerPort": int64(7777), "hostPort": int64(7777)}}
 		}, []string{"container hostPort is not allowed"}},
+		{"initContainer hostPort", func(m map[string]any) {
+			initCtr(m)["ports"] = []any{map[string]any{"containerPort": int64(7777), "hostPort": int64(7777)}}
+		}, []string{"container hostPort is not allowed"}},
+		{"hostPort zero", func(m map[string]any) {
+			ctr(m)["ports"] = []any{map[string]any{"containerPort": int64(7777), "hostPort": int64(0)}}
+		}, nil},
 		{"no ports, no initContainers", func(m map[string]any) {
 			delete(sub(m, "spec", "template", "spec"), "ports")
 			delete(pod(m), "initContainers")
