@@ -85,7 +85,7 @@ The same works for `ghcr.io/jacobbrewer1/charts/stackyard@sha256:<digest>`. The 
 
 ## Install-time guards
 
-The chart refuses `--allow-insecure-github` passed through `extraArgs` (use `github.allowInsecure`, which `NOTES.txt` warns about), validates `registry.allowedRegistries` entries as bare hostnames (no scheme, path or IP literal), and warns when the list differs from the default. Create and label the namespace (`pod-security.kubernetes.io/enforce=restricted`) before installing. The metrics endpoint is authenticated; the chart ships a `stackyard-metrics-reader` ClusterRole (`metrics.readerClusterRole`) which you bind to your scraper. No NetworkPolicy is shipped for the manager namespace.
+The chart refuses `--allow-insecure-github` passed through `extraArgs` (use `github.allowInsecure`, which `NOTES.txt` warns about), validates `registry.allowedRegistries` entries as bare hostnames (no scheme, path or IP literal), and warns when the list differs from the default. Create and label the namespace (`pod-security.kubernetes.io/enforce=restricted`) before installing. The metrics endpoint is authenticated; the chart ships a `stackyard-metrics-reader` ClusterRole (`metrics.readerClusterRole`) which you bind to your scraper. No NetworkPolicy is shipped for the manager namespace. `extraObjects` manifests are installed by whoever runs helm, with the release's permissions: they are operator config, not environment chart content, and do not go through stackyard's render fence.
 
 ## Reporting a vulnerability
 
