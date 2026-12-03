@@ -140,7 +140,7 @@ func (r *EnvironmentReconciler) previewInput(ns string) render.PreviewInput {
 	if p == nil {
 		return render.PreviewInput{}
 	}
-	return render.PreviewInput{Host: p.Host(ns), Class: p.Class, Annotations: p.Annotations, Domain: p.Domain}
+	return render.PreviewInput{Host: p.Host(ns), Class: p.Class, Annotations: p.Annotations, Domain: p.Domain, Subdomains: p.Subdomains}
 }
 
 // dropStaleIngresses deletes the applied Ingresses when previews are off or

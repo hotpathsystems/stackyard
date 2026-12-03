@@ -34,7 +34,7 @@ func TestParsePreview(t *testing.T) {
 		{"traefik router", ok("preview.example.com", "traefik.ingress.kubernetes.io/router.middlewares"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := parsePreview(tc.args[0], tc.args[1], tc.args[2], tc.args[3], tc.args[4])
+			p, err := parsePreview(tc.args[0], tc.args[1], tc.args[2], tc.args[3], tc.args[4], false)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %t", err, tc.wantErr)
 			}
@@ -45,10 +45,20 @@ func TestParsePreview(t *testing.T) {
 				return
 			}
 			want := map[string]string{"app.kubernetes.io/name": "ingress-nginx", "app.kubernetes.io/component": "controller"}
-			if p.Domain != tc.args[0] || p.Class != "nginx" || p.ControllerNamespace != "ingress-nginx" || !maps.Equal(p.ControllerPodLabels, want) {
+			if p.Domain != tc.args[0] || p.Class != "nginx" || p.ControllerNamespace != "ingress-nginx" || !maps.Equal(p.ControllerPodLabels, want) || p.Subdomains {
 				t.Fatalf("got %+v", p)
 			}
 		})
+	}
+}
+
+func TestParsePreviewSubdomains(t *testing.T) {
+	p, err := parsePreview("preview.example.com", "nginx", "", "ingress-nginx", "a=b", true)
+	if err != nil || !p.Subdomains {
+		t.Fatalf("on: %+v, %v; want Subdomains", p, err)
+	}
+	if _, err := parsePreview("", "", "", "", "", true); err == nil {
+		t.Error("subdomains without a preview domain: want an error")
 	}
 }
 

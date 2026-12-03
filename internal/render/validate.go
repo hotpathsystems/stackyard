@@ -12,6 +12,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 )
@@ -236,10 +237,24 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 	return v
 }
 
-// validateIngress fences a preview Ingress to the environment's one host and
-// the cluster's class: no catch-all, no other host, and no controller-specific
-// annotation or path syntax beyond the allowlist.
+// allows reports whether an Ingress rule or TLS host is within the fence: Host
+// itself or, with Subdomains, exactly one DNS label in front of it. Preview
+// labels have no dot (apply.PreviewLabel), so that is never another
+// environment's host. config/policy/preview-ingress-vap.yaml checks the same.
+func (p PreviewInput) allows(h string) bool {
+	label, ok := strings.CutSuffix(h, "."+p.Host)
+	return h == p.Host || p.Subdomains && ok && len(validation.IsDNS1123Label(label)) == 0
+}
+
+// validateIngress fences a preview Ingress to the environment's one host (and,
+// with Subdomains, one label under it) and the cluster's class: no catch-all,
+// no other host, and no controller-specific annotation or path syntax beyond
+// the allowlist.
 func validateIngress(o *unstructured.Unstructured, kind string, p PreviewInput) []Violation {
+	want := fmt.Sprintf("%q", p.Host)
+	if p.Subdomains {
+		want += " or one DNS label in front of it"
+	}
 	var v []Violation
 	add := func(rule Rule, format string, a ...any) {
 		v = append(v, Violation{Rule: rule, Kind: kind, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})
@@ -265,8 +280,8 @@ func validateIngress(o *unstructured.Unstructured, kind string, p PreviewInput) 
 		add(RuleIngressHost, "needs a rule for host %q", p.Host)
 	}
 	for _, r := range s.Rules {
-		if r.Host != p.Host {
-			add(RuleIngressHost, "host %q is not this environment's preview host %q", r.Host, p.Host)
+		if !p.allows(r.Host) {
+			add(RuleIngressHost, "host %q is not this environment's preview host %s", r.Host, want)
 		}
 		if r.HTTP == nil {
 			continue
@@ -285,8 +300,8 @@ func validateIngress(o *unstructured.Unstructured, kind string, p PreviewInput) 
 	}
 	for _, t := range s.TLS {
 		for _, h := range t.Hosts {
-			if h != p.Host {
-				add(RuleIngressTLSHost, "tls host %q is not this environment's preview host %q", h, p.Host)
+			if !p.allows(h) {
+				add(RuleIngressTLSHost, "tls host %q is not this environment's preview host %s", h, want)
 			}
 		}
 	}

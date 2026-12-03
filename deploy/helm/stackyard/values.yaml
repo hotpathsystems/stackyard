@@ -46,12 +46,17 @@ policies:
 # at render, and (with policies.install) any Ingress in an environment
 # namespace is refused at admission. controllerNamespace and controllerPodLabels
 # select the ingress controller pods; only they may reach environment pods.
+# subdomains: true also allows exactly one DNS label in front of that host,
+# <label>.<preview-label>.<domain> (for apps that create an Ingress per
+# instance, e.g. per game server); TLS for those hosts needs a wildcard or
+# per-host certificate, which is yours to provide.
 preview:
   domain: ""
   ingressClass: ""
   ingressAnnotations: []
   controllerNamespace: ""
   controllerPodLabels: {}
+  subdomains: false
 
 github:
   apiUrl: https://api.github.com

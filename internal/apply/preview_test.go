@@ -1,6 +1,8 @@
 package apply
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,7 +25,12 @@ func TestPreviewLabel(t *testing.T) {
 	if on.Host("ns") != PreviewLabel("ns")+".preview.test" || on.Fingerprint() == "" {
 		t.Errorf("on: host %q fingerprint %q", on.Host("ns"), on.Fingerprint())
 	}
-	for _, changed := range []*Preview{{Domain: "other.test", Class: "nginx"}, {Domain: "preview.test", Class: "traefik"}, {Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}}} {
+	// Subdomains off leaves the fingerprint as it was before the setting existed:
+	// upgrading does not re-render every environment.
+	if sum := sha256.Sum256([]byte("preview.test\x00nginx\x00")); on.Fingerprint() != hex.EncodeToString(sum[:8]) {
+		t.Errorf("fingerprint %q changed with subdomains off", on.Fingerprint())
+	}
+	for _, changed := range []*Preview{{Domain: "other.test", Class: "nginx"}, {Domain: "preview.test", Class: "traefik"}, {Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}}, {Domain: "preview.test", Class: "nginx", Subdomains: true}} {
 		if changed.Fingerprint() == on.Fingerprint() {
 			t.Errorf("%+v: fingerprint unchanged", changed)
 		}

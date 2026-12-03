@@ -81,6 +81,9 @@ sed -e 's#namespace: stackyard-system#namespace: {{ .Release.Namespace }}#' -e '
   echo '  domain: {{ .Values.preview.domain | quote }}'
   echo '  ingressClass: {{ .Values.preview.ingressClass | quote }}'
   echo '  ingressAnnotations: {{ join "," .Values.preview.ingressAnnotations | quote }}'
+  echo '  {{- if .Values.preview.subdomains }}'
+  echo '  subdomains: "true"'
+  echo '  {{- end }}'
   echo '{{- end }}'
 } >"$T/policy/manager-vaps.yaml"
 grep -q 'Values.serviceAccount.name' "$T/policy/manager-vaps.yaml" || { echo "sync-chart: identity not templated" >&2; exit 1; }

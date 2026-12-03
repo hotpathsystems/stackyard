@@ -9,7 +9,10 @@ import (
 
 const previewHost = "0123456789abcdef.preview.example.com"
 
-var previewOn = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
+var (
+	previewOn  = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
+	previewSub = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true}
+)
 
 // ingress is a valid preview Ingress; mut edits its object before validation.
 func ingress(mut func(m map[string]any)) *unstructured.Unstructured {
@@ -44,6 +47,9 @@ func annotate(k string) func(map[string]any) {
 }
 func host(h string) func(map[string]any) { return func(m map[string]any) { rule0(m)["host"] = h } }
 func path(p string) func(map[string]any) { return func(m map[string]any) { path0(m)["path"] = p } }
+func tlsHost(h string) func(map[string]any) {
+	return func(m map[string]any) { spec(m)["tls"] = []any{map[string]any{"hosts": []any{h}}} }
+}
 
 func TestValidatePreviewIngress(t *testing.T) {
 	tests := []struct {
@@ -77,12 +83,29 @@ func TestValidatePreviewIngress(t *testing.T) {
 		{"subdomain", previewOn, host("sub." + previewHost), RuleIngressHost},
 		{"uppercase", previewOn, host(strings.ToUpper(previewHost)), RuleIngressHost},
 		{"trailing dot", previewOn, host(previewHost + "."), RuleIngressHost},
-		{"other tls host", previewOn, func(m map[string]any) {
-			spec(m)["tls"] = []any{map[string]any{"hosts": []any{"api.example.com"}}}
-		}, RuleIngressTLSHost},
+		{"other tls host", previewOn, tlsHost("api.example.com"), RuleIngressTLSHost},
+		{"tls subdomain", previewOn, tlsHost("sub." + previewHost), RuleIngressTLSHost},
 		{"resource backend", previewOn, func(m map[string]any) {
 			path0(m)["backend"] = map[string]any{"resource": map[string]any{"apiGroup": "example.com", "kind": "Bucket", "name": "b"}}
 		}, RuleIngressBackend},
+
+		// preview.subdomains: one DNS label in front of the preview host, nothing more.
+		{"subdomains: one label", previewSub, host("gs-1." + previewHost), ""},
+		{"subdomains: one label tls", previewSub, tlsHost("gs-1." + previewHost), ""},
+		{"subdomains: the host itself", previewSub, nil, ""},
+		{"subdomains: 63-char label", previewSub, host(strings.Repeat("a", 63) + "." + previewHost), ""},
+		{"subdomains: two labels", previewSub, host("a.b." + previewHost), RuleIngressHost},
+		{"subdomains: wildcard", previewSub, host("*." + previewHost), RuleIngressHost},
+		{"subdomains: uppercase label", previewSub, host("GS." + previewHost), RuleIngressHost},
+		{"subdomains: empty label", previewSub, host("." + previewHost), RuleIngressHost},
+		{"subdomains: no dot (suffix trick)", previewSub, host("evil" + previewHost), RuleIngressHost},
+		{"subdomains: leading hyphen", previewSub, host("-gs." + previewHost), RuleIngressHost},
+		{"subdomains: 64-char label", previewSub, host(strings.Repeat("a", 64) + "." + previewHost), RuleIngressHost},
+		{"subdomains: another env's host", previewSub, host("fedcba9876543210.preview.example.com"), RuleIngressHost},
+		{"subdomains: under another env's host", previewSub, host("gs.fedcba9876543210.preview.example.com"), RuleIngressHost},
+		{"subdomains: host as prefix", previewSub, host("gs." + previewHost + ".evil.com"), RuleIngressHost},
+		{"subdomains: tls two labels", previewSub, tlsHost("a.b." + previewHost), RuleIngressTLSHost},
+		{"subdomains: tls wildcard", previewSub, tlsHost("*." + previewHost), RuleIngressTLSHost},
 		{"implementation specific", previewOn, func(m map[string]any) { path0(m)["pathType"] = "ImplementationSpecific" }, RuleIngressPath},
 		{"no pathType", previewOn, func(m map[string]any) { delete(path0(m), "pathType") }, RuleIngressPath},
 		{"regex path", previewOn, path("/(.*)"), RuleIngressPath},

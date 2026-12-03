@@ -104,6 +104,9 @@ spec:
             {{- $labels := list }}
             {{- range $k, $v := .controllerPodLabels }}{{ $labels = append $labels (printf "%v=%v" $k $v) }}{{ end }}
             - {{ printf "--preview-controller-pod-labels=%v" (join "," $labels) | quote }}
+            {{- if .subdomains }}
+            - "--preview-subdomains"
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- range .Values.extraArgs }}

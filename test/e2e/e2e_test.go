@@ -395,6 +395,18 @@ func TestE2E(t *testing.T) {
 		if err := c.Create(ctx, steal, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "stackyard-preview-ingress") {
 			t.Fatalf("foreign-host Ingress as admin: err = %v, want a stackyard-preview-ingress denial", err)
 		}
+		// preview.subdomains is on in e2e: one DNS label in front of the host is
+		// admitted (an Ingress a workload creates per game server), two are not.
+		gs := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "gs", Namespace: nsA}, Spec: *ing.Spec.DeepCopy()}
+		gs.Spec.Rules[0].Host = "gs-1." + want
+		gs.Spec.TLS = nil
+		if err := c.Create(ctx, gs, client.DryRunAll); err != nil {
+			t.Fatalf("one-label subdomain Ingress: %v, want admitted", err)
+		}
+		gs.Spec.Rules[0].Host = "a.gs-1." + want
+		if err := c.Create(ctx, gs, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "stackyard-preview-ingress") {
+			t.Fatalf("two-label subdomain Ingress: err = %v, want a stackyard-preview-ingress denial", err)
+		}
 
 		// And a chart claiming a foreign host is refused before anything is applied.
 		sys := &v1.System{}

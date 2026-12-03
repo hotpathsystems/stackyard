@@ -160,6 +160,57 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		t.Errorf("non-environment namespace: %v, want allowed", err)
 	}
 
+	// subdomains "true" also admits exactly one DNS label in front of the host
+	// (Agones-style per-GameServer Ingresses); anything else stays refused.
+	cm.Data["subdomains"] = "true"
+	if err := k8s.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	sub := func(h string) func(*networkingv1.Ingress) {
+		return func(i *networkingv1.Ingress) { i.Spec.Rules[0].Host = h; i.Spec.TLS[0].Hosts = []string{h} }
+	}
+	waitFor(t, "subdomains to take effect", func() bool { return k8s.Create(ctx, ing(ns, sub("gs-1."+host))) == nil })
+	for name, mutate := range map[string]func(*networkingv1.Ingress){
+		"the host itself":  nil,
+		"63-char label":    sub(strings.Repeat("a", 63) + "." + host),
+		"tls on the label": func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{"gs-2." + host} },
+	} {
+		if err := k8s.Create(ctx, ing(ns, mutate)); err != nil {
+			t.Errorf("subdomains on, %s: %v, want allowed", name, err)
+		}
+	}
+	for name, mutate := range map[string]func(*networkingv1.Ingress){
+		"two labels":                 hostIs("a.b." + host),
+		"wildcard":                   hostIs("*." + host),
+		"no dot (suffix trick)":      hostIs("evil" + host),
+		"64-char label":              hostIs(strings.Repeat("a", 64) + "." + host),
+		"another env's host":         hostIs("fedcba9876543210." + previewDomain),
+		"under another env's host":   hostIs("gs.fedcba9876543210." + previewDomain),
+		"host as a prefix":           hostIs("gs." + host + ".evil.com"),
+		"bare domain":                hostIs(previewDomain),
+		"tls two labels":             func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{"a.b." + host} },
+		"tls wildcard":               func(i *networkingv1.Ingress) { i.Spec.TLS[0].Hosts = []string{"*." + host} },
+		"label on a foreign host":    hostIs("gs.evil.example.com"),
+		"wrong class on a subdomain": func(i *networkingv1.Ingress) { sub("gs." + host)(i); i.Spec.IngressClassName = ptr.To("traefik") },
+	} {
+		if err := k8s.Create(ctx, ing(ns, mutate)); !deniedByPolicy(err) {
+			t.Errorf("subdomains on, %s: err = %v, want denied by %s", name, err, previewPolicy)
+		}
+	}
+	// The apiserver's own host validation refuses these before the policy runs;
+	// the render tests cover them against the same regex.
+	for _, h := range []string{"GS." + host, "." + host, "-gs." + host} {
+		if err := k8s.Create(ctx, ing(ns, hostIs(h))); err == nil {
+			t.Errorf("subdomains on, host %q: allowed, want refused", h)
+		}
+	}
+	// Any other value is off.
+	cm.Data["subdomains"] = "True"
+	if err := k8s.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a non-\"true\" subdomains to refuse", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, sub("gs-1."+host)))) })
+
 	// Turning the feature off (empty domain) refuses every Ingress, and so does a missing ConfigMap.
 	cm.Data["domain"] = ""
 	if err := k8s.Update(ctx, cm); err != nil {

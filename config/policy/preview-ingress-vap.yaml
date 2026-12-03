@@ -9,9 +9,14 @@
 # user, not only the apply identity: a ChartPolicy-granted workload, or a person
 # with namespace RBAC, is fenced the same way as a rendered chart.
 #
+# With subdomains "true" (preview.subdomains) a host may also be exactly one
+# DNS label in front of that host, <label>.<preview-label>.<domain>, for apps
+# that create an Ingress per instance at runtime. Preview labels have no dot, so
+# that can never be another environment's host.
+#
 # Settings come from the ConfigMap stackyard-preview (domain, ingressClass,
-# ingressAnnotations as a comma list), rendered by the Helm chart from
-# preview.*. An empty domain, or a missing ConfigMap, refuses every Ingress there.
+# ingressAnnotations as a comma list, subdomains), rendered by the Helm chart
+# from preview.*. An empty domain, or a missing ConfigMap, refuses every Ingress there.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -42,6 +47,8 @@ spec:
         ? namespaceObject.metadata.labels['stackyard.dev/preview-label'] : ''
     - name: host
       expression: "variables.label + '.' + variables.domain"
+    - name: subdomains
+      expression: "'subdomains' in variables.setting && variables.setting['subdomains'] == 'true'"
     - name: allowed
       expression: "'ingressAnnotations' in variables.setting ? variables.setting['ingressAnnotations'].split(',') : []"
   validations:
@@ -53,15 +60,21 @@ spec:
       message: "spec.ingressClassName must be the cluster's preview ingress class"
     - expression: "!has(object.spec.defaultBackend)"
       message: "spec.defaultBackend is not allowed"
-    - expression: "has(object.spec.rules) && size(object.spec.rules) > 0 && object.spec.rules.all(r, has(r.host) && r.host == variables.host)"
-      message: "every rule must set host to the environment's preview host (status.host)"
+    - expression: >-
+        has(object.spec.rules) && size(object.spec.rules) > 0 && object.spec.rules.all(r, has(r.host) &&
+        (r.host == variables.host || variables.subdomains && r.host.endsWith('.' + variables.host) &&
+        r.host.substring(0, size(r.host) - size(variables.host) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
+      message: "every rule must set host to the environment's preview host (status.host), or with preview subdomains on, one DNS label in front of it"
     - expression: >-
         !has(object.spec.rules) || object.spec.rules.all(r, !has(r.http) || r.http.paths.all(p,
         has(p.backend.service) && !has(p.backend.resource) && p.pathType in ['Prefix', 'Exact'] &&
         has(p.path) && p.path.matches('^/[A-Za-z0-9._~/%-]*$')))
       message: "paths must route to a Service with pathType Prefix or Exact and a path of letters, digits and ._~/%-"
-    - expression: "!has(object.spec.tls) || object.spec.tls.all(t, !has(t.hosts) || t.hosts.all(h, h == variables.host))"
-      message: "spec.tls hosts must be the environment's preview host"
+    - expression: >-
+        !has(object.spec.tls) || object.spec.tls.all(t, !has(t.hosts) || t.hosts.all(h,
+        h == variables.host || variables.subdomains && h.endsWith('.' + variables.host) &&
+        h.substring(0, size(h) - size(variables.host) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
+      message: "spec.tls hosts must be the environment's preview host, or with preview subdomains on, one DNS label in front of it"
     - expression: "!has(object.metadata.annotations) || object.metadata.annotations.all(k, k in variables.allowed)"
       message: "Ingress annotations must be on the cluster's preview annotation allowlist"
 ---
