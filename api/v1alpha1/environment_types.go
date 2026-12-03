@@ -85,6 +85,14 @@ type InventoryRef struct {
 type EnvironmentStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// KnownOverrides are the spec's component and dependency keys
+	// ("components/<name>", "dependencies/<name>") at the last successful
+	// resolve. A key the System doesn't define is ignored if it is listed
+	// here (the System dropped it since) and refused otherwise (a typo).
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=48
+	// +optional
+	KnownOverrides []string `json:"knownOverrides,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional

@@ -163,6 +163,8 @@ Verify the signatures first (see [docs/security.md](docs/security.md#verifying-r
 
 CRDs are copied from `config/crd` by `make generate`. With `crds.install=false` you manage them yourself.
 
+The manager runs two replicas by default, active/standby: only the leader-election winner reconciles, and the standby takes over within the lease (about 15s) if the leader dies. A PodDisruptionBudget keeps one up through node drains, and the replicas spread across nodes and zones where they can. Extra replicas add no throughput; raise `maxConcurrentReconciles` for that.
+
 ## Quickstart
 
 Needs Docker, [kind](https://kind.sigs.k8s.io), kubectl and Helm. From a checkout:

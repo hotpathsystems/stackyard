@@ -18,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -689,6 +690,46 @@ func TestE2E(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "sy-") {
 			t.Errorf("denied, but not by the stackyard-manager-scope policy: %v", err)
 		}
+	})
+
+	// Crash the leader mid-deploy (grace 0: the Lease is not released): the
+	// standby must take the Lease and finish the Environment.
+	t.Run("LeaderFailover", func(t *testing.T) {
+		const mgrNS = "stackyard-system"
+		leader := func(ctx context.Context) (string, error) {
+			var l coordinationv1.Lease
+			err := c.Get(ctx, types.NamespacedName{Namespace: mgrNS, Name: "stackyard.stackyard.dev"}, &l)
+			pod, _, _ := strings.Cut(ptr.Deref(l.Spec.HolderIdentity, ""), "_") // <pod>_<uuid>
+			return pod, err
+		}
+		old, err := leader(ctx)
+		if err != nil || old == "" {
+			t.Fatalf("leader = %q, err = %v", old, err)
+		}
+		newEnv(t, "shop", "shop-ha")
+		waitEnv(t, "shop-ha", time.Minute, "shop-ha Resolved", func(e *v1.Environment) bool {
+			r := cond(e, "Resolved")
+			return r != nil && r.Status == metav1.ConditionTrue
+		})
+		if err := c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: mgrNS, Name: old}}, client.GracePeriodSeconds(0)); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		eventually(t, time.Minute, "a new leader", func(ctx context.Context) (bool, error) {
+			p, err := leader(ctx)
+			return p != "" && p != old, err
+		})
+		t.Logf("leadership moved from %s after %s", old, time.Since(start).Round(time.Second))
+		waitEnv(t, "shop-ha", 3*time.Minute, "shop-ha Ready after failover", ready)
+		// shop-ha may have been Ready before the kill; an Environment created
+		// now can only be deployed by the new leader.
+		newEnv(t, "shop", "shop-ha2")
+		waitEnv(t, "shop-ha2", 3*time.Minute, "shop-ha2 Ready under the new leader", ready)
+		eventually(t, 2*time.Minute, "both manager replicas Ready again", func(ctx context.Context) (bool, error) {
+			var d appsv1.Deployment
+			err := c.Get(ctx, types.NamespacedName{Namespace: mgrNS, Name: "stackyard-manager"}, &d)
+			return d.Status.ReadyReplicas == 2 && d.Status.UpdatedReplicas == 2, err
+		})
 	})
 }
 
