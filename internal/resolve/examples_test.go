@@ -41,10 +41,10 @@ func TestExampleEnvironmentsMatchTheirSystems(t *testing.T) {
 			for _, d := range s.Spec.Dependencies {
 				deps = append(deps, d.Name)
 			}
-			if u := unknown(e.Spec.Components, comps); u != nil {
+			if u := unknown("", e.Spec.Components, comps, nil); u != nil {
 				t.Errorf("components %q not in System %q %q", u, s.Name, comps)
 			}
-			if u := unknown(e.Spec.Dependencies, deps); u != nil {
+			if u := unknown("", e.Spec.Dependencies, deps, nil); u != nil {
 				t.Errorf("dependencies %q not in System %q %q", u, s.Name, deps)
 			}
 		})
