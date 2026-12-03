@@ -16,7 +16,7 @@ import (
 // It returns a resolver that sends all lookups to it.
 func fakeDNS(t *testing.T, ip net.IP) *net.Resolver {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestGuardRefusesHostnameResolvingToLoopback(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+u.Port()+"/", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+u.Port()+"/", http.NoBody)
 	if _, err := rt.RoundTrip(req); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("err = %v, want the dial refused", err)
 	}
@@ -105,7 +105,7 @@ func TestGuardRefusesRedirectToLoopback(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://registry.test/v2/", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://registry.test/v2/", http.NoBody)
 	_, err := (&http.Client{Transport: first}).Do(req)
 	if err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("err = %v, want the redirect target refused", err)

@@ -233,7 +233,7 @@ func run() error {
 			return err
 		}
 		for _, w := range warnings {
-			slog.Warn(w)
+			slog.Warn("registry auth file", "warning", w)
 		}
 	}
 	token, err := loadToken(*githubToken)
@@ -317,7 +317,7 @@ func run() error {
 	if err := rec.SetupWithManager(ctx, mgr); err != nil {
 		return fmt.Errorf("setup environment reconciler: %w", err)
 	}
-	log.Info("starting manager", "maxConcurrentReconciles", *maxConcurrent)
+	log.Info("starting manager", "max_concurrent_reconciles", *maxConcurrent)
 
 	return mgr.Start(ctx)
 }

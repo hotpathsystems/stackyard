@@ -51,7 +51,7 @@ func TestEnsureGrantsRefusesForeignBindings(t *testing.T) {
 			}
 		}
 		for _, o := range []client.Object{foreignRB, foreignCRB} {
-			var cur client.Object = o.DeepCopyObject().(client.Object)
+			cur := o.DeepCopyObject().(client.Object)
 			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(o), cur); err != nil {
 				t.Errorf("%s: %T %s was deleted: %v", name, o, o.GetName(), err)
 			} else if bindingRole(cur) != "stackyard-ceiling-x" || cur.GetLabels()[LabelEnvUID] == string(env.UID) {

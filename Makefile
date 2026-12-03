@@ -1,9 +1,10 @@
 K8S_VERSION ?= 1.37.0
+GOLANGCI_LINT_VERSION ?= v2.15.0
 IMG ?= stackyard-manager:dev
 # CI sets ENVTEST_FLAGS=-i (installed only) after prefetching the assets.
 ENVTEST_FLAGS ?=
 
-.PHONY: help test fmt-check vet generate verify-generate envtest build docker-build helm-test helm-golden quickstart e2e e2e-down
+.PHONY: help test fmt-check vet lint generate verify-generate envtest build docker-build helm-test helm-golden quickstart e2e e2e-down
 
 help: ## list targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -22,6 +23,9 @@ fmt-check: ## fail if gofmt would change anything
 
 vet: ## go vet
 	go vet ./...
+
+lint: ## golangci-lint (config: .golangci.yaml)
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run
 
 generate: ## deepcopy, CRDs, RBAC, and their copy into the Helm chart
 	go tool controller-gen object paths=./api/...

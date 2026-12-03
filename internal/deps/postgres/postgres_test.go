@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -255,7 +256,7 @@ func newRig(t *testing.T, objs ...client.Object) *rig {
 	return r
 }
 
-func cluster(maxConns string, superuser bool, ready bool) *unstructured.Unstructured {
+func cluster(maxConns string, superuser, ready bool) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"enableSuperuserAccess": superuser}}}
 	u.SetGroupVersionKind(gvkCluster)
 	u.SetNamespace("databases")
@@ -314,8 +315,15 @@ func (r *rig) markApplied(t *testing.T, gvk interface{ String() string }, kind, 
 	}
 }
 
-func (r *rig) markRole(t *testing.T, name string)     { r.markApplied(t, nil, "DatabaseRole", name) }
-func (r *rig) markDatabase(t *testing.T, name string) { r.markApplied(t, nil, "Database", name) }
+func (r *rig) markRole(t *testing.T, name string) {
+	t.Helper()
+	r.markApplied(t, nil, "DatabaseRole", name)
+}
+
+func (r *rig) markDatabase(t *testing.T, name string) {
+	t.Helper()
+	r.markApplied(t, nil, "Database", name)
+}
 
 func (r *rig) cr(t *testing.T, kind, name string) *unstructured.Unstructured {
 	t.Helper()
@@ -409,7 +417,7 @@ func TestProvisionFlow(t *testing.T) {
 	// Pass 4: nothing to do, no SQL, same password.
 	dials := r.dbs
 	b2, err := r.p.Provision(t.Context(), rq)
-	if err != nil || r.dbs != dials || string(b2["password"]) != string(b["password"]) {
+	if err != nil || r.dbs != dials || !bytes.Equal(b2["password"], b["password"]) {
 		t.Errorf("pass 4 = %v (dials %d -> %d)", err, dials, r.dbs)
 	}
 

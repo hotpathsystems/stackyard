@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -96,11 +97,11 @@ func (c *sconn) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag
 	case strings.HasPrefix(sql, "CREATE ROLE"):
 		s.roleExists, s.roleComment = true, comment
 		if m := regexp.MustCompile(`CONNECTION LIMIT (\d+)`).FindStringSubmatch(sql); m != nil {
-			fmt.Sscan(m[1], &s.roleLimit)
+			_, _ = fmt.Sscan(m[1], &s.roleLimit) // m[1] is \d+
 		}
 	case strings.HasPrefix(sql, "ALTER ROLE") && strings.Contains(sql, "CONNECTION LIMIT"):
 		if m := regexp.MustCompile(`CONNECTION LIMIT (\d+)`).FindStringSubmatch(sql); m != nil {
-			fmt.Sscan(m[1], &s.roleLimit)
+			_, _ = fmt.Sscan(m[1], &s.roleLimit) // m[1] is \d+
 		}
 	case strings.HasPrefix(sql, "CREATE DATABASE"):
 		s.dbExists, s.dbOwner = true, strings.Split(sql, `"`)[3]
@@ -956,7 +957,7 @@ func TestDirectPasswordAppliedMark(t *testing.T) {
 		if len(alter) != 1 || !strings.Contains(alter[0], "PASSWORD '") {
 			t.Fatalf("ALTER ROLE = %q, want one setting the password", alter)
 		}
-		if !verifierMatches(t, verifierIn(t, alter[0]), string(sec.Data["password"])) || string(b["password"]) != string(sec.Data["password"]) {
+		if !verifierMatches(t, verifierIn(t, alter[0]), string(sec.Data["password"])) || !bytes.Equal(b["password"], sec.Data["password"]) {
 			t.Error("the role's password is not the one in the Secret and the binding")
 		}
 		if !r.applied(t, "uid-1") {

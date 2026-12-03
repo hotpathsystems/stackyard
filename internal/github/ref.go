@@ -134,7 +134,7 @@ func (c *RefClient) PullRequestHead(ctx context.Context, repo string, n int32) (
 			Head struct {
 				SHA  string `json:"sha"`
 				Repo *struct {
-					FullName string `json:"full_name"`
+					FullName string `json:"full_name"` //nolint:tagliatelle // GitHub API field
 				} `json:"repo"`
 			} `json:"head"`
 		}
@@ -254,7 +254,9 @@ func (c *RefClient) fetch(ctx context.Context, key, apiPath, accept string, comm
 // errorMessage is the "message" of a GitHub error body, trimmed; "" if the
 // body is anything else (it is never echoed whole: only GitHub's own sentence).
 func errorMessage(body []byte) string {
-	var e struct{ Message string }
+	var e struct {
+		Message string `json:"message"`
+	}
 	if json.Unmarshal(body, &e) != nil {
 		return ""
 	}

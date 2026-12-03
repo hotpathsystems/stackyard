@@ -341,7 +341,7 @@ func (a *Applier) revokeWhere(ctx context.Context, env *v1.Environment, ns strin
 			remaining = append(remaining, r)
 			continue
 		}
-		c, pns := client.Client(a.Client), ""
+		c, pns := a.Client, ""
 		if !IsClusterScoped(r.Group, r.Kind) {
 			var cerr error
 			if c, cerr = a.ImpersonatedClient(env, ns); cerr != nil {

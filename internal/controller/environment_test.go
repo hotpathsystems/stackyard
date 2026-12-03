@@ -112,9 +112,9 @@ func run(m *testing.M) int {
 
 	charts.setRaw(commitSymlink, tarballWithSymlink())
 	for commit, files := range map[string]map[string][]byte{
-		commitGood: chartFiles(nil, "good"),
-		commitSlim: withoutService(chartFiles(nil, "good")),
-		commitRole: chartFiles(nil, "clusterrole"),
+		commitGood: chartFiles("good"),
+		commitSlim: withoutService(chartFiles("good")),
+		commitRole: chartFiles("clusterrole"),
 	} {
 		charts.set(commit, files)
 	}
@@ -188,7 +188,8 @@ func (s *chartServer) set(commit string, files map[string][]byte) {
 }
 
 // chartFiles reads ../render/testdata/charts/<name>, adding a Chart.yaml.
-func chartFiles(t *testing.T, name string) map[string][]byte {
+// TestMain calls it, so it panics rather than failing a test.
+func chartFiles(name string) map[string][]byte {
 	root := filepath.Join("..", "render", "testdata", "charts", name)
 	files := map[string][]byte{"Chart.yaml": []byte("apiVersion: v2\nname: " + name + "\nversion: 0.1.0\n")}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -201,9 +202,6 @@ func chartFiles(t *testing.T, name string) map[string][]byte {
 		return err
 	})
 	if err != nil {
-		if t != nil {
-			t.Fatal(err)
-		}
 		panic(err)
 	}
 	return files

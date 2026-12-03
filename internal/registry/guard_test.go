@@ -36,7 +36,7 @@ func TestGuardedTransportRefusesInternalAddresses(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for _, u := range []string{"http://127.0.0.1:1/v2/", "http://localhost:1/v2/", "http://169.254.169.254/latest", "http://[::1]:1/"} {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 		_, err := rt.RoundTrip(req)
 		if err == nil || !strings.Contains(err.Error(), "refused") {
 			t.Errorf("%s: err = %v, want a refused connection", u, err)
