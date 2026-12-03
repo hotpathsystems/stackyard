@@ -655,6 +655,10 @@ func TestE2E(t *testing.T) {
 		})
 		t.Logf("leadership moved from %s after %s", old, time.Since(start).Round(time.Second))
 		waitEnv(t, "shop-ha", 3*time.Minute, "shop-ha Ready after failover", ready)
+		// shop-ha may have been Ready before the kill; an Environment created
+		// now can only be deployed by the new leader.
+		newEnv(t, "shop", "shop-ha2")
+		waitEnv(t, "shop-ha2", 3*time.Minute, "shop-ha2 Ready under the new leader", ready)
 		eventually(t, 2*time.Minute, "both manager replicas Ready again", func(ctx context.Context) (bool, error) {
 			var d appsv1.Deployment
 			err := c.Get(ctx, types.NamespacedName{Namespace: mgrNS, Name: "stackyard-manager"}, &d)

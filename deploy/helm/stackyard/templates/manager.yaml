@@ -170,7 +170,7 @@ spec:
               app: stackyard-manager
         {{- end }}
       {{- end }}
-{{- if and .Values.podDisruptionBudget (gt (int .Values.replicas) 1) }}
+{{- if gt (int .Values.replicas) 1 }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

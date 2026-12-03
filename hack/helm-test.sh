@@ -123,7 +123,6 @@ check "default: 2 replicas" has '^  replicas: 2$' <<<"$default"
 check "default: PDB minAvailable 1" has 'minAvailable: 1' <<<"$default"
 check "default: soft spread over nodes and zones" test "$(grep -c 'whenUnsatisfiable: ScheduleAnyway' <<<"$default")" = 2
 check "replicas=1: no PDB (it would block drains)" lacks 'kind: PodDisruptionBudget' <<<"$(tpl --set replicas=1)"
-check "podDisruptionBudget=false: no PDB" lacks 'kind: PodDisruptionBudget' <<<"$(tpl --set podDisruptionBudget=false)"
 check "topologySpread=false: no constraints" lacks 'topologySpreadConstraints' <<<"$(tpl --set topologySpread=false)"
 refused "malformed digest rejected by schema" "at '/image/digest'" --set image.digest=sha256:xyz
 refused "unknown value rejected by schema" "additional properties 'nonsense' not allowed" --set nonsense=1
