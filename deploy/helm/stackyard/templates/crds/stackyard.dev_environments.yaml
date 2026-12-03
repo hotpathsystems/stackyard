@@ -26,6 +26,9 @@ spec:
     - jsonPath: .status.namespace
       name: Namespace
       type: string
+    - jsonPath: .status.host
+      name: Host
+      type: string
     - jsonPath: .status.expiryTime
       name: Expires
       type: string
@@ -161,6 +164,12 @@ spec:
           status:
             description: EnvironmentStatus is the observed state of an Environment.
             properties:
+              appliedPreview:
+                description: |-
+                  AppliedPreview fingerprints the preview Ingress settings (domain, class,
+                  annotations) of the last successful apply; "" when previews were off. A
+                  difference re-renders, and deletes the Ingresses applied under the old ones.
+                type: string
               appliedRevision:
                 type: string
               conditions:
@@ -486,6 +495,11 @@ spec:
                 type: string
               expiryTime:
                 format: date-time
+                type: string
+              host:
+                description: |-
+                  Host is the preview host its applied Ingress serves
+                  (<sha256(namespace)[:16]>.<preview domain>); empty without one.
                 type: string
               inventory:
                 items:

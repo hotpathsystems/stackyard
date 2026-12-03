@@ -95,6 +95,17 @@ spec:
             - {{ printf "--env-quota-requests-cpu=%v" (.Values.envQuota.requestsCpu) | quote }}
             - {{ printf "--env-quota-requests-memory=%v" (.Values.envQuota.requestsMemory) | quote }}
             - {{ printf "--env-quota-secrets=%v" (.Values.envQuota.secrets) | quote }}
+            {{- with .Values.preview }}
+            {{- if .domain }}
+            - {{ printf "--preview-domain=%v" .domain | quote }}
+            - {{ printf "--preview-ingress-class=%v" .ingressClass | quote }}
+            - {{ printf "--preview-ingress-annotations=%v" (join "," .ingressAnnotations) | quote }}
+            - {{ printf "--preview-controller-namespace=%v" .controllerNamespace | quote }}
+            {{- $labels := list }}
+            {{- range $k, $v := .controllerPodLabels }}{{ $labels = append $labels (printf "%v=%v" $k $v) }}{{ end }}
+            - {{ printf "--preview-controller-pod-labels=%v" (join "," $labels) | quote }}
+            {{- end }}
+            {{- end }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -673,11 +675,12 @@ func TestRevisionsToDeleteNeverPrunesProtected(t *testing.T) {
 	}
 }
 
-// The ClusterRole must grant exactly the kinds render allows, with the full verb set.
+// The ClusterRole must grant exactly the kinds render allows (including the
+// preview Ingress it allows only when turned on), with the full verb set.
 func TestEnvApplyClusterRoleMatchesAllowlist(t *testing.T) {
 	needEnv(t)
 	want := map[string]bool{}
-	for key := range render.AllowedKinds {
+	for _, key := range append(slices.Collect(maps.Keys(render.AllowedKinds)), render.PreviewIngressKind) {
 		i := strings.LastIndex(key, "/")
 		gv, kind := key[:i], key[i+1:]
 		gvk := schema.FromAPIVersionAndKind(gv, kind)

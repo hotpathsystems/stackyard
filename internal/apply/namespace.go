@@ -39,7 +39,51 @@ const (
 
 	LabelEnvUID = "stackyard.dev/environment-uid"
 	LabelEnv    = "stackyard.dev/environment"
+	// LabelPreview carries PreviewLabel(namespace), the DNS label of the
+	// namespace's preview host; the preview Ingress admission policy reads it
+	// (CEL cannot hash). Only the manager writes namespaces.
+	LabelPreview = "stackyard.dev/preview-label"
 )
+
+// PreviewLabel is the DNS label of an environment namespace's preview host:
+// <PreviewLabel(ns)>.<preview domain>. 16 hex characters of sha256(namespace):
+// 64 bits, unguessable (the namespace carries a hash of the Environment's UID),
+// and keeps team and environment names out of DNS.
+func PreviewLabel(ns string) string {
+	sum := sha256.Sum256([]byte(ns))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// Preview is the preview Ingress setting; nil means previews are off. Each
+// environment may claim only Host(namespace) on Class, with Annotations (exact
+// keys), and only the ingress controller's pods (ControllerNamespace,
+// ControllerPodLabels) may reach it, through allow-ingress-controller.
+type Preview struct {
+	Domain              string
+	Class               string
+	Annotations         []string
+	ControllerNamespace string
+	ControllerPodLabels map[string]string
+}
+
+// Host is the preview host an environment in ns may claim; "" when previews are off.
+func (p *Preview) Host(ns string) string {
+	if p == nil || ns == "" {
+		return ""
+	}
+	return PreviewLabel(ns) + "." + p.Domain
+}
+
+// Fingerprint identifies the settings an environment's Ingress is rendered
+// against (domain, class, annotations); "" when previews are off. A change
+// means applied Ingresses are stale.
+func (p *Preview) Fingerprint() string {
+	if p == nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(p.Domain + "\x00" + p.Class + "\x00" + strings.Join(p.Annotations, ",")))
+	return hex.EncodeToString(sum[:8])
+}
 
 // ErrNamespaceConflict means the workload namespace exists but was not
 // created for this environment.
@@ -59,6 +103,7 @@ func DefaultQuota() corev1.ResourceList {
 		corev1.ResourceServicesLoadBalancers:  resource.MustParse("0"),
 		corev1.ResourceServicesNodePorts:      resource.MustParse("0"),
 		"count/secrets":                       resource.MustParse("100"),
+		"count/ingresses.networking.k8s.io":   resource.MustParse("5"),
 	}
 }
 
@@ -71,6 +116,8 @@ type Applier struct {
 	Config *rest.Config
 	Scheme *runtime.Scheme
 	Quota  corev1.ResourceList // DefaultQuota() when nil
+	// Preview is the preview Ingress setting; nil when previews are off.
+	Preview *Preview
 
 	mu      sync.Mutex
 	clients map[types.UID]cachedClient
@@ -138,6 +185,7 @@ func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egre
 			ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{
 				LabelEnvUID:                          string(env.UID),
 				LabelEnv:                             truncateLabel(env.Namespace + "." + env.Name),
+				LabelPreview:                         PreviewLabel(ns),
 				"pod-security.kubernetes.io/enforce": "restricted",
 				"pod-security.kubernetes.io/enforce-version": "latest",
 			}},
@@ -185,6 +233,16 @@ func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egre
 				Egress:      egress,
 			},
 		},
+		// Always applied, so turning previews off empties it.
+		&networkingv1.NetworkPolicy{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+			ObjectMeta: meta("allow-ingress-controller"),
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: allPods,
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress:     a.previewIngress(),
+			},
+		},
 		&corev1.ResourceQuota{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ResourceQuota"},
 			ObjectMeta: meta("stackyard-quota"),
@@ -217,6 +275,21 @@ func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egre
 		}
 	}
 	return ns, nil
+}
+
+// previewIngress is allow-ingress-controller's rules: one peer selecting the
+// controller's pods in its namespace (both selectors in one peer, so other
+// pods there get nothing), or no rules at all when previews are off. Never a
+// rule with an empty From: that would admit every source.
+func (a *Applier) previewIngress() []networkingv1.NetworkPolicyIngressRule {
+	p := a.Preview
+	if p == nil || p.ControllerNamespace == "" || len(p.ControllerPodLabels) == 0 {
+		return nil
+	}
+	return []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: p.ControllerNamespace}},
+		PodSelector:       &metav1.LabelSelector{MatchLabels: p.ControllerPodLabels},
+	}}}}
 }
 
 // truncateLabel makes s a valid label value (at most 63 characters, starting

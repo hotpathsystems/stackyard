@@ -28,6 +28,7 @@ const (
 	ReasonPolicyCeilingInvalid  = "PolicyCeilingInvalid"
 	ReasonClusterObjectConflict = "ClusterObjectConflict"
 	ReasonPolicyRevoked         = "PolicyRevoked"
+	ReasonPreviewHostChanged    = "PreviewHostChanged"
 	ReasonTeardownFailed        = "TeardownFailed"
 	ReasonApplied               = "Applied"
 	ReasonRegistryNotAllowed    = "RegistryNotAllowed"

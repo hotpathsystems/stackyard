@@ -100,6 +100,15 @@ type EnvironmentStatus struct {
 	// Namespace is the environment's workload namespace.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
+	// Host is the preview host its applied Ingress serves
+	// (<sha256(namespace)[:16]>.<preview domain>); empty without one.
+	// +optional
+	Host string `json:"host,omitempty"`
+	// AppliedPreview fingerprints the preview Ingress settings (domain, class,
+	// annotations) of the last successful apply; "" when previews were off. A
+	// difference re-renders, and deletes the Ingresses applied under the old ones.
+	// +optional
+	AppliedPreview string `json:"appliedPreview,omitempty"`
 	// +optional
 	DesiredRevision string `json:"desiredRevision,omitempty"`
 	// +optional
@@ -150,6 +159,7 @@ type ProvisionedDependency struct {
 // +kubebuilder:printcolumn:name="System",type=string,JSONPath=".spec.systemName"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=".status.namespace"
+// +kubebuilder:printcolumn:name="Host",type=string,JSONPath=".status.host"
 // +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=".status.expiryTime"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 

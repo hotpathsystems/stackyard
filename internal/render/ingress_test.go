@@ -1,0 +1,132 @@
+package render
+
+import (
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+const previewHost = "0123456789abcdef.preview.example.com"
+
+var previewOn = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
+
+// ingress is a valid preview Ingress; mut edits its object before validation.
+func ingress(mut func(m map[string]any)) *unstructured.Unstructured {
+	m := map[string]any{
+		"apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
+		"metadata": map[string]any{"name": "web"},
+		"spec": map[string]any{
+			"ingressClassName": "nginx",
+			"tls":              []any{map[string]any{"hosts": []any{previewHost}, "secretName": "web-tls"}},
+			"rules": []any{map[string]any{"host": previewHost, "http": map[string]any{"paths": []any{
+				map[string]any{"path": "/", "pathType": "Prefix", "backend": map[string]any{
+					"service": map[string]any{"name": "web", "port": map[string]any{"number": int64(80)}},
+				}},
+			}}}},
+		},
+	}
+	if mut != nil {
+		mut(m)
+	}
+	return &unstructured.Unstructured{Object: m}
+}
+
+func spec(m map[string]any) map[string]any { return m["spec"].(map[string]any) }
+func rule0(m map[string]any) map[string]any {
+	return spec(m)["rules"].([]any)[0].(map[string]any)
+}
+func path0(m map[string]any) map[string]any {
+	return rule0(m)["http"].(map[string]any)["paths"].([]any)[0].(map[string]any)
+}
+func annotate(k string) func(map[string]any) {
+	return func(m map[string]any) { m["metadata"].(map[string]any)["annotations"] = map[string]any{k: "x"} }
+}
+func host(h string) func(map[string]any) { return func(m map[string]any) { rule0(m)["host"] = h } }
+func path(p string) func(map[string]any) { return func(m map[string]any) { path0(m)["path"] = p } }
+
+func TestValidatePreviewIngress(t *testing.T) {
+	tests := []struct {
+		name string
+		in   PreviewInput
+		mut  func(map[string]any)
+		want Rule // "" = no violations
+	}{
+		{"valid", previewOn, nil, ""},
+		{"exact path", previewOn, func(m map[string]any) { path0(m)["pathType"] = "Exact"; path0(m)["path"] = "/api/v1.0/~x%20y-z_" }, ""},
+		{"allowlisted annotation", previewOn, annotate("cert-manager.io/cluster-issuer"), ""},
+		{"no tls", previewOn, func(m map[string]any) { delete(spec(m), "tls") }, ""},
+		// The controller's default (wildcard) certificate serves it.
+		{"tls without secretName", previewOn, func(m map[string]any) { delete(spec(m)["tls"].([]any)[0].(map[string]any), "secretName") }, ""},
+
+		{"feature off", PreviewInput{}, nil, RuleKindNotAllowed},
+		{"unconvertible", previewOn, func(m map[string]any) { spec(m)["rules"] = "nope" }, RuleIngressInvalid},
+		{"snippet annotation", previewOn, annotate("nginx.ingress.kubernetes.io/server-snippet"), RuleIngressAnnotation},
+		{"legacy class annotation", previewOn, annotate("kubernetes.io/ingress.class"), RuleIngressAnnotation},
+		{"allowlist is exact, not prefix", previewOn, annotate("cert-manager.io/cluster-issuer-x"), RuleIngressAnnotation},
+		{"no class", previewOn, func(m map[string]any) { delete(spec(m), "ingressClassName") }, RuleIngressClass},
+		{"other class", previewOn, func(m map[string]any) { spec(m)["ingressClassName"] = "public" }, RuleIngressClass},
+		{"default backend", previewOn, func(m map[string]any) {
+			spec(m)["defaultBackend"] = map[string]any{"service": map[string]any{"name": "web", "port": map[string]any{"number": int64(80)}}}
+		}, RuleIngressDefaultBackend},
+		{"no rules", previewOn, func(m map[string]any) { delete(spec(m), "rules") }, RuleIngressHost},
+		{"empty host", previewOn, host(""), RuleIngressHost},
+		{"sibling host", previewOn, host("x" + previewHost), RuleIngressHost},
+		{"host as prefix", previewOn, host(previewHost + ".evil.com"), RuleIngressHost},
+		{"wildcard", previewOn, host("*." + previewHost), RuleIngressHost},
+		{"subdomain", previewOn, host("sub." + previewHost), RuleIngressHost},
+		{"uppercase", previewOn, host(strings.ToUpper(previewHost)), RuleIngressHost},
+		{"trailing dot", previewOn, host(previewHost + "."), RuleIngressHost},
+		{"other tls host", previewOn, func(m map[string]any) {
+			spec(m)["tls"] = []any{map[string]any{"hosts": []any{"api.example.com"}}}
+		}, RuleIngressTLSHost},
+		{"resource backend", previewOn, func(m map[string]any) {
+			path0(m)["backend"] = map[string]any{"resource": map[string]any{"apiGroup": "example.com", "kind": "Bucket", "name": "b"}}
+		}, RuleIngressBackend},
+		{"implementation specific", previewOn, func(m map[string]any) { path0(m)["pathType"] = "ImplementationSpecific" }, RuleIngressPath},
+		{"no pathType", previewOn, func(m map[string]any) { delete(path0(m), "pathType") }, RuleIngressPath},
+		{"regex path", previewOn, path("/(.*)"), RuleIngressPath},
+		{"config injection path", previewOn, path("/a;}location / {"), RuleIngressPath},
+		{"relative path", previewOn, path("api"), RuleIngressPath},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v := validate(ingress(tc.mut), Input{Namespace: ns, Preview: tc.in})
+			if tc.want == "" {
+				if len(v) != 0 {
+					t.Fatalf("violations %v, want none", v)
+				}
+				return
+			}
+			for _, x := range v {
+				if x.Rule == tc.want {
+					return
+				}
+			}
+			t.Fatalf("violations %v, want one with rule %s", v, tc.want)
+		})
+	}
+}
+
+// Charts read their preview host and class from .Values.stackyard.host and
+// .ingressClass; both are empty when previews are off.
+func TestRenderInjectsPreviewHost(t *testing.T) {
+	files := map[string][]byte{
+		"Chart.yaml":          []byte("apiVersion: v2\nname: h\nversion: 0.1.0\n"),
+		"templates/host.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: host\ndata:\n  host: {{ .Values.stackyard.host | quote }}\n  class: {{ .Values.stackyard.ingressClass | quote }}\n"),
+	}
+	for _, in := range []PreviewInput{previewOn, {}} {
+		i := input
+		i.Preview = in
+		objs, err := Render(t.Context(), files, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := unstructured.NestedString(objs[0].Object, "data", "host"); got != in.Host {
+			t.Errorf("host = %q, want %q", got, in.Host)
+		}
+		if got, _, _ := unstructured.NestedString(objs[0].Object, "data", "class"); got != in.Class {
+			t.Errorf("class = %q, want %q", got, in.Class)
+		}
+	}
+}

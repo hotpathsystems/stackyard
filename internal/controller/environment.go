@@ -125,6 +125,43 @@ type EnvironmentReconciler struct {
 	MaxEnvironments int
 }
 
+// preview is the preview Ingress setting (nil: previews off).
+func (r *EnvironmentReconciler) preview() *apply.Preview {
+	if r.Applier == nil {
+		return nil
+	}
+	return r.Applier.Preview
+}
+
+func (r *EnvironmentReconciler) previewInput(ns string) render.PreviewInput {
+	p := r.preview()
+	if p == nil {
+		return render.PreviewInput{}
+	}
+	return render.PreviewInput{Host: p.Host(ns), Class: p.Class, Annotations: p.Annotations}
+}
+
+// dropStaleIngresses deletes the applied Ingresses when previews are off or
+// their settings changed since the last successful apply (status.appliedPreview),
+// and reports whether it did. Off, no Ingress may stay; changed, the chart may
+// no longer pass the fence, and a re-render recreates what still does.
+func (r *EnvironmentReconciler) dropStaleIngresses(ctx context.Context, env *v1.Environment, ns string) (bool, error) {
+	cur := r.preview().Fingerprint()
+	if (cur != "" && cur == env.Status.AppliedPreview) || !slices.ContainsFunc(env.Status.Inventory, apply.IsIngress) {
+		return false, nil
+	}
+	gone, rest, err := r.Applier.DropIngresses(ctx, env, ns, env.Status.Inventory)
+	if err != nil {
+		r.log().Error("delete Ingresses for a stale preview host", "environment", env.Name, "err", err)
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonApplyFailed, "deleting Ingresses for stale preview settings failed (details in the manager log)")
+		failed("PreviewDrop")
+		return false, fmt.Errorf("drop stale Ingresses: %w", err)
+	}
+	env.Status.Inventory, env.Status.Host = rest, ""
+	r.event(env, corev1.EventTypeNormal, ReasonPreviewHostChanged, fmt.Sprintf("deleted %d Ingress(es) for changed or disabled preview settings; re-rendering", len(gone)))
+	return true, nil
+}
+
 func (r *EnvironmentReconciler) now() time.Time {
 	if r.Now != nil {
 		return r.Now()
@@ -412,6 +449,11 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 			if revoked, err = r.revokeKinds(ctx, env, ns, policy); err != nil {
 				return ctrl.Result{}, err
 			}
+			dropped, err := r.dropStaleIngresses(ctx, env, ns)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			revoked = revoked || dropped
 			if res, err := r.ensureGrants(ctx, env, ns, policy); res != (ctrl.Result{}) || err != nil {
 				return res, err
 			}
@@ -473,7 +515,9 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	// while an earlier stage (a flapping dependency, a resolve error) is
 	// failing, and that must not force a re-fetch and re-apply of a revision
 	// that is still running.
-	needApply := env.Status.AppliedRevision != rev.Name || meta.IsStatusConditionFalse(env.Status.Conditions, CondDeployed) || revoked // re-render: the chart still has the kinds, and is now refused
+	needApply := env.Status.AppliedRevision != rev.Name || meta.IsStatusConditionFalse(env.Status.Conditions, CondDeployed) ||
+		revoked || // re-render: the chart still has the kinds, and is now refused
+		env.Status.AppliedPreview != r.preview().Fingerprint() // preview settings changed (or turned on) since the last apply
 	if !needApply {
 		_, missing, err := r.inventoryDeployments(ctx, env)
 		if err != nil {
@@ -545,6 +589,11 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 			return ctrl.Result{}, fmt.Errorf("apply: %w", err)
 		}
 		env.Status.AppliedRevision = rev.Name
+		env.Status.AppliedPreview = r.preview().Fingerprint()
+		env.Status.Host = ""
+		if slices.ContainsFunc(inv, apply.IsIngress) {
+			env.Status.Host = r.preview().Host(ns)
+		}
 		setCond(env, CondDeployed, metav1.ConditionTrue, ReasonApplied, "revision "+rev.Name+" applied")
 	}
 
@@ -766,6 +815,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 		objs, err := render.Render(ctx, files, render.Input{
 			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings,
 			System: env.Namespace + "/" + env.Spec.SystemName, AllowRBAC: policy.Kinds,
+			Preview: r.previewInput(ns),
 		})
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {

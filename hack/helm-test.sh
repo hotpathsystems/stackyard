@@ -100,6 +100,26 @@ check "policies.install=false drops VAPs" lacks ValidatingAdmissionPolicy <<<"$o
 check "policies.install=false drops the manager's ChartPolicy role" lacks 'stackyard-manager-chartpolicy' <<<"$out"
 check "policies.install=false leaves no unrestricted bind" lacks "verbs: \[bind, delete\]" <<<"$out"
 check "default: the unrestricted bind is only in the ChartPolicy role" has "verbs: \[bind, delete\]" <<<"$default"
+check "policies.install=false drops the preview params" lacks 'name: stackyard-preview$' <<<"$out"
+
+# The preview Ingress policy is always on (an empty domain refuses every Ingress).
+check "default: preview Ingress policy" has 'name: stackyard-preview-ingress' <<<"$default"
+check "default: preview off (empty domain)" has 'domain: ""' <<<"$default"
+out=$(tpl -n other-ns --set preview.domain=preview.example.com --set preview.ingressClass=nginx --set 'preview.ingressAnnotations={cert-manager.io/cluster-issuer,a.example/b}' \
+  --set preview.controllerNamespace=ingress-nginx --set preview.controllerPodLabels.app=ingress-nginx --set preview.controllerPodLabels.tier=edge)
+check "preview domain reaches the params" has 'domain: "preview.example.com"' <<<"$out"
+check "preview class reaches the params" has 'ingressClass: "nginx"' <<<"$out"
+check "preview annotations joined" has 'ingressAnnotations: "cert-manager.io/cluster-issuer,a.example/b"' <<<"$out"
+check "preview params in the release namespace" has 'namespace: other-ns' <<<"$(grep -A3 'name: stackyard-preview$' <<<"$out")"
+refused "preview domain without a class is refused" "ingressClass" --set preview.domain=preview.example.com
+check "preview flags reach the manager" has '"--preview-domain=preview.example.com"' <<<"$out"
+check "preview pod labels flattened" has '"--preview-controller-pod-labels=app=ingress-nginx,tier=edge"' <<<"$out"
+check "preview class reaches the manager" has '"--preview-ingress-class=nginx"' <<<"$out"
+check "preview annotations reach the manager" has '"--preview-ingress-annotations=cert-manager.io/cluster-issuer,a.example/b"' <<<"$out"
+check "preview controller namespace reaches the manager" has '"--preview-controller-namespace=ingress-nginx"' <<<"$out"
+check "default: no preview flags" lacks 'preview-domain' <<<"$default"
+refused "preview domain without the controller is refused" "controllerNamespace" --set preview.domain=preview.example.com --set preview.ingressClass=nginx
+refused "malformed preview domain rejected" "at '/preview/domain'" --set preview.domain=.Bad.example
 
 out=$(helm template stackyard "$CHART" -n other-ns --kube-version "$KV" --set serviceAccount.name=mgr)
 check "SA name reaches the VAPs" has "endsWith(':mgr')" <<<"$out"

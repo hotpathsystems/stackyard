@@ -306,10 +306,27 @@ func (a *Applier) checkClusterObject(ctx context.Context, env *v1.Environment, o
 // so call it before its grants are narrowed; cluster-scoped ones are deleted
 // by the manager. Only objects carrying the environment's label and UID go.
 func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []v1.ChartKind) (revoked, remaining []v1.InventoryRef, err error) {
+	return a.revokeWhere(ctx, env, ns, inv, func(r v1.InventoryRef) bool {
+		kind, isRBAC := RBACKind(r)
+		return isRBAC && !slices.Contains(allowed, kind)
+	})
+}
+
+// DropIngresses deletes the inventory's Ingresses, like RevokeKinds: for a
+// preview host that changed or was switched off, before the re-render.
+func (a *Applier) DropIngresses(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef) (dropped, remaining []v1.InventoryRef, err error) {
+	return a.revokeWhere(ctx, env, ns, inv, IsIngress)
+}
+
+// IsIngress reports whether ref is a networking.k8s.io Ingress.
+func IsIngress(ref v1.InventoryRef) bool {
+	return ref.Group == "networking.k8s.io" && ref.Kind == "Ingress"
+}
+
+func (a *Applier) revokeWhere(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, drop func(v1.InventoryRef) bool) (revoked, remaining []v1.InventoryRef, err error) {
 	var errs []error
 	for _, r := range inv {
-		kind, isRBAC := RBACKind(r)
-		if !isRBAC || slices.Contains(allowed, kind) {
+		if !drop(r) {
 			remaining = append(remaining, r)
 			continue
 		}

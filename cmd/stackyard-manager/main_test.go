@@ -1,6 +1,56 @@
 package main
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
+
+func TestParsePreview(t *testing.T) {
+	ok := func(domain, annotations string) []string {
+		return []string{domain, "nginx", annotations, "ingress-nginx", "app.kubernetes.io/name=ingress-nginx,app.kubernetes.io/component=controller"}
+	}
+	for _, tc := range []struct {
+		name    string
+		args    []string // domain, class, annotations, controller namespace, pod labels
+		wantErr bool
+	}{
+		{"off", []string{"", "", "", "", ""}, false},
+		{"on", ok("preview.example.com", ""), false},
+		{"allowlisted annotation", ok("preview.example.com", "cert-manager.io/cluster-issuer"), false},
+		{"no class", []string{"preview.example.com", "", "", "ingress-nginx", "a=b"}, true},
+		{"no controller namespace", []string{"preview.example.com", "nginx", "", "", "a=b"}, true},
+		{"no pod labels", []string{"preview.example.com", "nginx", "", "ingress-nginx", ""}, true},
+		{"bad pod label", []string{"preview.example.com", "nginx", "", "ingress-nginx", "novalue"}, true},
+		{"uppercase domain", ok("Preview.example.com", ""), true},
+		{"trailing dot", ok("preview.example.com.", ""), true},
+		{"leading dot", ok(".preview.example.com", ""), true},
+		{"single label", ok("localhost", ""), true},
+		{"empty annotation entry", ok("preview.example.com", "cert-manager.io/cluster-issuer,,"), true},
+		{"snippet annotation", ok("preview.example.com", "nginx.ingress.kubernetes.io/configuration-snippet"), true},
+		{"server-alias", ok("preview.example.com", "nginx.ingress.kubernetes.io/server-alias"), true},
+		{"auth-url", ok("preview.example.com", "nginx.ingress.kubernetes.io/auth-url"), true},
+		{"use-regex", ok("preview.example.com", "nginx.ingress.kubernetes.io/use-regex"), true},
+		{"class annotation", ok("preview.example.com", "kubernetes.io/ingress.class"), true},
+		{"traefik router", ok("preview.example.com", "traefik.ingress.kubernetes.io/router.middlewares"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := parsePreview(tc.args[0], tc.args[1], tc.args[2], tc.args[3], tc.args[4])
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %t", err, tc.wantErr)
+			}
+			if err != nil || tc.args[0] == "" {
+				if p != nil {
+					t.Fatalf("got config %+v, want none", p)
+				}
+				return
+			}
+			want := map[string]string{"app.kubernetes.io/name": "ingress-nginx", "app.kubernetes.io/component": "controller"}
+			if p.Domain != tc.args[0] || p.Class != "nginx" || p.ControllerNamespace != "ingress-nginx" || !maps.Equal(p.ControllerPodLabels, want) {
+				t.Fatalf("got %+v", p)
+			}
+		})
+	}
+}
 
 func TestCheckGitHubURL(t *testing.T) {
 	for _, tc := range []struct {
