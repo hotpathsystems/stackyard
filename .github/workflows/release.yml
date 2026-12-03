@@ -1,12 +1,15 @@
 name: release
 
 # Run it from the Actions tab (Run workflow, on main) with a version vX.Y.Z or
-# vX.Y.Z-pre. It publishes, in order:
+# vX.Y.Z-pre. Once its checks pass it creates the tag at the run's commit, so a
+# version is used once, then publishes, in order:
 #   1. the multi-arch manager image to GHCR, with SBOM and provenance attached
 #      and a keyless cosign signature on its digest;
 #   2. the Helm chart, packaged with image.digest set to that digest, to
 #      oci://ghcr.io/jacobbrewer1/charts (also cosign-signed);
-#   3. the tag and a GitHub release, at the commit the run started on.
+#   3. a GitHub release for the tag.
+# If a later job fails, "Re-run failed jobs" finishes the release; "Re-run all
+# jobs" stops at verify, because the tag exists. Use a new version instead.
 on:
   workflow_dispatch:
     inputs:
@@ -27,26 +30,18 @@ env:
   TAG: ${{ inputs.version }}
 
 jobs:
-  # Nothing is published unless the run is on main, the version is new and
-  # CI passed on the commit.
+  # Nothing is published unless the run is on main, CI passed on the commit and
+  # the version's tag could be created (it did not exist).
   verify:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write # create the tag
       checks: read
     steps:
       - name: Check the version and branch
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "version $TAG is not vX.Y.Z[-pre]" >&2; exit 1; }
           [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "run the release on main, not $GITHUB_REF" >&2; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Version is not released yet
-        run: |
-          # --exit-code: 2 means no such tag; anything else (0 = exists, or an
-          # error) stops the release.
-          rc=0
-          git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null || rc=$?
-          [[ $rc == 2 ]] || { echo "tag $TAG already exists or could not be checked (git ls-remote exit $rc)" >&2; exit 1; }
       - name: CI succeeded for this commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -57,6 +52,14 @@ jobs:
           for job in fmt-check vet verify-generate test helm-test e2e govulncheck; do
             grep -qxP "$job\tsuccess" "$RUNNER_TEMP/checks.tsv" || { echo "CI job $job has not succeeded for $GITHUB_SHA" >&2; exit 1; }
           done
+      # The lock: creating a ref fails if it exists, so a version already used,
+      # even by a run that failed later, never publishes over its artifacts.
+      - name: Create the tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null \
+            || { echo "could not create tag $TAG (it may already exist; release a new version)" >&2; exit 1; }
 
   image:
     needs: verify
@@ -86,6 +89,9 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           sbom: true
           provenance: mode=max
+          # Links the GHCR package to this repository.
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          annotations: index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the image digest
         env:
@@ -176,4 +182,4 @@ jobs:
             echo 'v1alpha1 APIs may change incompatibly between releases; see CHANGELOG.md.'
             echo
           } >"$RUNNER_TEMP/notes.md"
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${pre[@]}"
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${pre[@]}"
