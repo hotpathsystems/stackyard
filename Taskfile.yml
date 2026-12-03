@@ -11,12 +11,21 @@ vars:
   E2E_CLUSTER: '{{.E2E_CLUSTER | default "stackyard-e2e"}}'
 
 tasks:
+  default:
+    silent: true
+    cmds:
+      - task --list
+
   # test runs with envtest assets so the CRD validation tests execute.
   # First run needs network (setup-envtest downloads kube-apiserver/etcd); -race needs gcc.
   test:
     desc: unit and envtest suite (-race)
     cmds:
-      - KUBEBUILDER_ASSETS="$(go tool setup-envtest use {{.ENVTEST_FLAGS}} -p path {{.K8S_VERSION}})" go test -race ./...
+      # Without assets the envtest suites skip and the run passes, so fail instead.
+      - |
+        assets="$(go tool setup-envtest use {{.ENVTEST_FLAGS}} -p path {{.K8S_VERSION}})"
+        test -n "$assets" || { echo "setup-envtest gave no assets path" >&2; exit 1; }
+        KUBEBUILDER_ASSETS="$assets" go test -race ./...
 
   envtest:
     desc: print the envtest assets path, for KUBEBUILDER_ASSETS
@@ -79,7 +88,7 @@ tasks:
     cmds:
       - hack/quickstart.sh
 
-  # e2e builds images, (re)creates the kind cluster stackyard-e2e and runs the
+  # e2e builds images, creates the kind cluster stackyard-e2e if missing and runs the
   # suite. The cluster is left up for inspection; `task e2e-down` removes it.
   e2e:
     desc: kind e2e suite (cluster stays up; see e2e-down)

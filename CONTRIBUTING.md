@@ -29,7 +29,7 @@ Run `task --list` for the list. The useful ones:
 | `task helm-golden` | Rewrites the chart's golden file. Use it only after an intended chart change. |
 | `task build` | Builds `bin/stackyard-manager`. |
 | `task docker-build` | Builds the manager image (`IMG`, default `stackyard-manager:dev`). |
-| `task e2e` | Builds the images, (re)creates the kind cluster `stackyard-e2e`, and runs the e2e suite. The cluster stays up afterwards. |
+| `task e2e` | Builds the images, creates the kind cluster `stackyard-e2e` if it is missing, and runs the e2e suite. The cluster stays up afterwards. |
 | `task e2e-down` | Deletes the e2e kind cluster. Set `E2E_CLUSTER` to delete a different one. |
 | `task quickstart` | Creates a kind cluster, installs the chart and applies `examples/shop`. |
 
