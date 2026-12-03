@@ -293,8 +293,12 @@ func TestResolveRejectsUnknownOverrides(t *testing.T) {
 	dep.Spec.Dependencies = map[string]v1.DependencyBinding{"redis": {ClassName: "x"}}
 	for name, e := range map[string]*v1.Environment{"component": typo, "dependency": dep} {
 		t.Run(name, func(t *testing.T) {
-			if err := UnknownOverrides(e, system()); !errors.Is(err, ErrUnknownOverride) {
+			if err := UnknownOverrides(e, system(), nil); !errors.Is(err, ErrUnknownOverride) {
 				t.Fatalf("err = %v, want ErrUnknownOverride", err)
+			}
+			// Keys known at the last resolve are the System's drops, not typos.
+			if err := UnknownOverrides(e, system(), OverrideKeys(e)); err != nil {
+				t.Errorf("with every key known: %v", err)
 			}
 			// Resolve itself ignores them: the controller decides whether a
 			// key is a typo (refuse) or one the System has since dropped.
@@ -303,7 +307,7 @@ func TestResolveRejectsUnknownOverrides(t *testing.T) {
 			}
 		})
 	}
-	if err := UnknownOverrides(env(ok), system()); err != nil {
+	if err := UnknownOverrides(env(ok), system(), nil); err != nil {
 		t.Errorf("known keys: %v", err)
 	}
 }

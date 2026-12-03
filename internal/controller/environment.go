@@ -435,11 +435,11 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		stop(env, CondResolved, metav1.ConditionFalse, v1.ReasonCapacityExceeded, msg)
 		return ctrl.Result{RequeueAfter: capacityRetry}, nil
 	}
-	// A key the System doesn't define is a typo until this generation has
-	// resolved; after that the System dropped it, and ignoring it is what
-	// tears a removed dependency down.
-	if err := resolve.UnknownOverrides(env, &sys); err != nil {
-		if env.Status.ResolvedGeneration != env.Generation {
+	// A key the System doesn't define is a typo unless it was in the spec at
+	// the last successful resolve: then the System dropped it, and ignoring it
+	// is what tears a removed dependency down.
+	if err := resolve.UnknownOverrides(env, &sys, nil); err != nil {
+		if err := resolve.UnknownOverrides(env, &sys, env.Status.KnownOverrides); err != nil {
 			return r.resolveFailure(ctx, env, err)
 		}
 		r.log().Info("ignoring keys the System no longer defines", "environment", env.Name, "namespace", env.Namespace, "keys", err.Error())
@@ -450,7 +450,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 	if err != nil {
 		return r.resolveFailure(ctx, env, err)
 	}
-	env.Status.ResolvedGeneration = env.Generation
+	env.Status.KnownOverrides = resolve.OverrideKeys(env)
 	setCond(env, CondResolved, metav1.ConditionTrue, ReasonResolved, "all components are resolved to commits and digests")
 
 	bindings, egress, stopped, err := r.provision(ctx, env, orig, spec.Dependencies, classes)

@@ -40,9 +40,9 @@ var ErrFork = errors.New("pull request head is in a fork")
 var ErrUnknownOverride = errors.New("not defined by the System")
 
 // UnknownOverrides wraps ErrUnknownOverride, naming the component and
-// dependency keys of env that sys doesn't define. Resolve ignores such keys;
-// whether one is a typo or something the System dropped is the caller's call.
-func UnknownOverrides(env *v1.Environment, sys *v1.System) error {
+// dependency keys of env that sys doesn't define, except those in known (see
+// OverrideKeys). Resolve ignores such keys; which ones are typos is the caller's call.
+func UnknownOverrides(env *v1.Environment, sys *v1.System, known []string) error {
 	var compNames, depNames []string
 	for _, c := range sys.Spec.Components {
 		compNames = append(compNames, c.Name)
@@ -50,20 +50,35 @@ func UnknownOverrides(env *v1.Environment, sys *v1.System) error {
 	for _, d := range sys.Spec.Dependencies {
 		depNames = append(depNames, d.Name)
 	}
-	if u := unknown(env.Spec.Components, compNames); u != nil {
+	if u := unknown("components/", env.Spec.Components, compNames, known); u != nil {
 		return fmt.Errorf("components %q: %w (it has %q)", u, ErrUnknownOverride, compNames)
 	}
-	if u := unknown(env.Spec.Dependencies, depNames); u != nil {
+	if u := unknown("dependencies/", env.Spec.Dependencies, depNames, known); u != nil {
 		return fmt.Errorf("dependencies %q: %w (it has %q)", u, ErrUnknownOverride, depNames)
 	}
 	return nil
 }
 
-// unknown returns the keys of m not named in defined, sorted.
-func unknown[V any](m map[string]V, defined []string) []string {
+// OverrideKeys lists env's component and dependency keys as
+// "components/<name>" and "dependencies/<name>", sorted.
+func OverrideKeys(env *v1.Environment) []string {
+	var out []string
+	for k := range env.Spec.Components {
+		out = append(out, "components/"+k)
+	}
+	for k := range env.Spec.Dependencies {
+		out = append(out, "dependencies/"+k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// unknown returns the keys of m neither named in defined nor listed in known
+// (as prefix+key), sorted.
+func unknown[V any](prefix string, m map[string]V, defined, known []string) []string {
 	var out []string
 	for k := range m {
-		if !slices.Contains(defined, k) {
+		if !slices.Contains(defined, k) && !slices.Contains(known, prefix+k) {
 			out = append(out, k)
 		}
 	}

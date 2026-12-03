@@ -507,6 +507,17 @@ spec:
                 maxItems: 1000
                 type: array
                 x-kubernetes-list-type: atomic
+              knownOverrides:
+                description: |-
+                  KnownOverrides are the spec's component and dependency keys
+                  ("components/<name>", "dependencies/<name>") at the last successful
+                  resolve. A key the System doesn't define is ignored if it is listed
+                  here (the System dropped it since) and refused otherwise (a typo).
+                items:
+                  type: string
+                maxItems: 48
+                type: array
+                x-kubernetes-list-type: set
               lastWarningThreshold:
                 description: |-
                   LastWarningThreshold is the smallest time-to-expiry threshold (24h, 1h)
@@ -525,13 +536,6 @@ spec:
                   ObservedTTL and ObservedExtend are the spec.ttl and stackyard.dev/extend
                   values TTLAnchorTime was set for; a difference re-anchors.
                 type: string
-              resolvedGeneration:
-                description: |-
-                  ResolvedGeneration is the last generation that resolved. A component or
-                  dependency key the System no longer defines is refused before then (a
-                  typo) and ignored after (the System dropped it).
-                format: int64
-                type: integer
               ttlAnchorTime:
                 description: |-
                   TTLAnchorTime is when the TTL clock started: the first reconcile with a ttl,
