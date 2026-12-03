@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,10 +51,13 @@ type Grants struct {
 	Roles bool
 	// Cluster lets it write ClusterRoles and ClusterRoleBindings, and holds the ceiling cluster-wide.
 	Cluster bool
+	// Custom lets it write the policy's custom kinds in its namespace: holds the ceiling there.
+	Custom bool
 }
 
-// GrantsFor derives Grants from the kinds a policy allows.
-func GrantsFor(kinds []v1.ChartKind, ceiling string) Grants {
+// GrantsFor derives Grants from the kinds a policy allows and whether it
+// allows any custom kinds (those are written through the ceiling).
+func GrantsFor(kinds []v1.ChartKind, custom bool, ceiling string) Grants {
 	has := func(k ...v1.ChartKind) bool {
 		return slices.ContainsFunc(k, func(c v1.ChartKind) bool { return slices.Contains(kinds, c) })
 	}
@@ -62,6 +66,7 @@ func GrantsFor(kinds []v1.ChartKind, ceiling string) Grants {
 		ServiceAccounts: has(v1.ChartKindServiceAccount),
 		Roles:           has(v1.ChartKindRole, v1.ChartKindRoleBinding),
 		Cluster:         has(v1.ChartKindClusterRole, v1.ChartKindClusterRoleBinding),
+		Custom:          custom,
 	}
 }
 
@@ -84,7 +89,7 @@ func (g Grants) bindings(ns string) []binding {
 	return []binding{
 		{nsSABinding, role(g.ServiceAccounts, SAClusterRole), false},
 		{nsRBACBinding, role(g.Roles, RBACClusterRole), false},
-		{nsCeilingBinding, role(g.Roles && g.Ceiling != "", g.Ceiling), false},
+		{nsCeilingBinding, role((g.Roles || g.Custom) && g.Ceiling != "", g.Ceiling), false},
 		{ns + "-rbac-writer", role(g.Cluster, RBACWriterClusterRole), true},
 		{ns + "-ceiling", role(g.Cluster && g.Ceiling != "", g.Ceiling), true},
 	}
@@ -301,12 +306,23 @@ func (a *Applier) checkClusterObject(ctx context.Context, env *v1.Environment, o
 	return nil
 }
 
-// RevokeKinds deletes the inventory's RBAC objects of kinds no longer allowed
-// and returns what was deleted and the inventory without them. Namespaced ones go through the environment's apply identity,
-// so call it before its grants are narrowed; cluster-scoped ones are deleted
-// by the manager. Only objects carrying the environment's label and UID go.
-func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []v1.ChartKind) (revoked, remaining []v1.InventoryRef, err error) {
+// RevokeKinds deletes the inventory's RBAC objects of kinds no longer allowed,
+// and its custom-kind objects (a custom group, see v1.IsCustomGroup) whose
+// group and Kind are not in allowedCustom ("group/version/Kind"; the version is
+// ignored, so bumping a kind's version deletes nothing). It returns what was
+// deleted and the inventory without them. Namespaced ones go through the
+// environment's apply identity, so call it before its grants are narrowed;
+// cluster-scoped ones are deleted by the manager. Only objects carrying the
+// environment's label and UID go.
+func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []v1.ChartKind, allowedCustom []string) (revoked, remaining []v1.InventoryRef, err error) {
 	return a.revokeWhere(ctx, env, ns, inv, func(r v1.InventoryRef) bool {
+		if v1.IsCustomGroup(r.Group) {
+			return !slices.ContainsFunc(allowedCustom, func(k string) bool {
+				g, rest, _ := strings.Cut(k, "/")
+				_, kind, _ := strings.Cut(rest, "/")
+				return g == r.Group && kind == r.Kind
+			})
+		}
 		kind, isRBAC := RBACKind(r)
 		return isRBAC && !slices.Contains(allowed, kind)
 	})

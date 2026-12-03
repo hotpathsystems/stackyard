@@ -20,30 +20,48 @@ import (
 
 func TestGrantsFor(t *testing.T) {
 	tests := []struct {
-		name  string
-		kinds []v1.ChartKind
-		want  Grants
+		name   string
+		kinds  []v1.ChartKind
+		custom bool
+		want   Grants
 	}{
-		{"none", nil, Grants{Ceiling: "c"}},
-		{"serviceaccount only", []v1.ChartKind{"ServiceAccount"}, Grants{Ceiling: "c", ServiceAccounts: true}},
-		{"role", []v1.ChartKind{"Role"}, Grants{Ceiling: "c", Roles: true}},
-		{"rolebinding", []v1.ChartKind{"RoleBinding"}, Grants{Ceiling: "c", Roles: true}},
-		{"clusterrole", []v1.ChartKind{"ClusterRole"}, Grants{Ceiling: "c", Cluster: true}},
-		{"clusterrolebinding with serviceaccount", []v1.ChartKind{"ClusterRoleBinding", "ServiceAccount"}, Grants{Ceiling: "c", ServiceAccounts: true, Cluster: true}},
-		{"all", []v1.ChartKind{"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}, Grants{Ceiling: "c", ServiceAccounts: true, Roles: true, Cluster: true}},
+		{"none", nil, false, Grants{Ceiling: "c"}},
+		{"serviceaccount only", []v1.ChartKind{"ServiceAccount"}, false, Grants{Ceiling: "c", ServiceAccounts: true}},
+		{"role", []v1.ChartKind{"Role"}, false, Grants{Ceiling: "c", Roles: true}},
+		{"rolebinding", []v1.ChartKind{"RoleBinding"}, false, Grants{Ceiling: "c", Roles: true}},
+		{"clusterrole", []v1.ChartKind{"ClusterRole"}, false, Grants{Ceiling: "c", Cluster: true}},
+		{"clusterrolebinding with serviceaccount", []v1.ChartKind{"ClusterRoleBinding", "ServiceAccount"}, false, Grants{Ceiling: "c", ServiceAccounts: true, Cluster: true}},
+		{"custom alone", nil, true, Grants{Ceiling: "c", Custom: true}},
+		{"custom with role", []v1.ChartKind{"Role"}, true, Grants{Ceiling: "c", Roles: true, Custom: true}},
+		{"all", []v1.ChartKind{"ServiceAccount", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}, false, Grants{Ceiling: "c", ServiceAccounts: true, Roles: true, Cluster: true}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := GrantsFor(tc.kinds, "c"); got != tc.want {
+			if got := GrantsFor(tc.kinds, tc.custom, "c"); got != tc.want {
 				t.Errorf("GrantsFor = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 }
 
+// Custom alone binds only the namespaced ceiling: no writer role, nothing cluster-wide, and nothing without a ceiling.
+func TestCustomBindings(t *testing.T) {
+	for _, tc := range []struct{ ceiling, want string }{{"c", "c"}, {"", ""}} {
+		for _, b := range (Grants{Custom: true, Ceiling: tc.ceiling}).bindings("sy-x") {
+			want := ""
+			if b.name == nsCeilingBinding {
+				want = tc.want
+			}
+			if b.role != want {
+				t.Errorf("ceiling %q: binding %s has role %q, want %q", tc.ceiling, b.name, b.role, want)
+			}
+		}
+	}
+}
+
 // A ServiceAccount-only policy gets no Role or RoleBinding write rights.
 func TestServiceAccountPolicyHasNoRoleWrite(t *testing.T) {
-	for _, b := range GrantsFor([]v1.ChartKind{"ServiceAccount"}, "").bindings("sy-x") {
+	for _, b := range GrantsFor([]v1.ChartKind{"ServiceAccount"}, false, "").bindings("sy-x") {
 		if want := b.name == nsSABinding; (b.role != "") != want {
 			t.Errorf("binding %s has role %q, want it wanted only for the ServiceAccount binding", b.name, b.role)
 		}
@@ -82,6 +100,7 @@ func TestEnsureGrantsConvergesBothWays(t *testing.T) {
 		{"roles only", Grants{Ceiling: c, Roles: true}, [5]bool{false, true, true, false, false}},
 		{"serviceaccount only", Grants{ServiceAccounts: true}, [5]bool{true, false, false, false, false}},
 		{"cluster only", Grants{Ceiling: c, Cluster: true}, [5]bool{false, false, false, true, true}},
+		{"custom only", Grants{Ceiling: c, Custom: true}, [5]bool{false, false, true, false, false}},
 		{"revoked", Grants{}, [5]bool{}},
 	}
 	for _, s := range steps {
@@ -321,7 +340,7 @@ func TestRevokeKinds(t *testing.T) {
 	var revoked, rest []v1.InventoryRef
 	err = retryRBAC(t, func() error {
 		var err error
-		revoked, rest, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"})
+		revoked, rest, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"}, nil)
 		return err
 	})
 	if err != nil {
@@ -340,8 +359,42 @@ func TestRevokeKinds(t *testing.T) {
 		t.Error("an object without the environment's label must stay")
 	}
 	// Allowed kinds stay.
-	revoked, _, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"ServiceAccount", "ClusterRole"})
+	revoked, _, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"ServiceAccount", "ClusterRole"}, nil)
 	if err != nil || len(revoked) != 0 {
 		t.Errorf("nothing is revoked while the kinds are allowed: %+v, %v", revoked, err)
+	}
+}
+
+// Custom refs go unless their group and Kind are allowed (any version); every
+// other ref is judged by the built-in rules. No CRD is installed, so deleting a
+// custom ref is a no-op the apply identity reports as revoked.
+func TestRevokeKindsCustom(t *testing.T) {
+	needEnv(t)
+	a, env := newApplier(), testEnv()
+	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := func(g, v, k string) v1.InventoryRef { return v1.InventoryRef{Group: g, Version: v, Kind: k, Name: "x"} }
+	es, ir := ref("external-secrets.io", "v1", "ExternalSecret"), ref("traefik.io", "v1alpha1", "IngressRoute")
+	keep := []v1.InventoryRef{ref("apps", "v1", "Deployment"), ref("networking.k8s.io", "v1", "Ingress"), ref(rbacGroup, "v1", "Role")}
+	inv := append([]v1.InventoryRef{es, ir}, keep...)
+	for _, tc := range []struct {
+		name    string
+		allowed []string
+		revoked []v1.InventoryRef
+	}{
+		{"none allowed", nil, []v1.InventoryRef{es, ir}},
+		{"other version allowed", []string{"external-secrets.io/v1beta1/ExternalSecret"}, []v1.InventoryRef{ir}},
+		{"all allowed", []string{"external-secrets.io/v1/ExternalSecret", "traefik.io/v1alpha1/IngressRoute"}, nil},
+		{"same kind other group", []string{"other.io/v1/ExternalSecret"}, []v1.InventoryRef{es, ir}},
+	} {
+		revoked, rest, err := a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"}, tc.allowed)
+		if err != nil || !reflect.DeepEqual(revoked, tc.revoked) {
+			t.Errorf("%s: revoked = %v, %v; want %v", tc.name, revoked, err, tc.revoked)
+		}
+		if len(rest) != len(inv)-len(tc.revoked) {
+			t.Errorf("%s: remaining = %v", tc.name, rest)
+		}
 	}
 }

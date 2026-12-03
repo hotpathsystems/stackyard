@@ -1096,7 +1096,7 @@ func (r *EnvironmentReconciler) release(ctx context.Context, env *v1.Environment
 // a failure as Deployed=False. A grant binding that belongs to someone else is
 // a conflict a person has to resolve: polled, not retried hot.
 func (r *EnvironmentReconciler) ensureGrants(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (ctrl.Result, error) {
-	err := r.Applier.EnsureGrants(ctx, env, ns, apply.GrantsFor(policy.Kinds, policy.Ceiling))
+	err := r.Applier.EnsureGrants(ctx, env, ns, apply.GrantsFor(policy.Kinds, false, policy.Ceiling))
 	switch {
 	case err == nil:
 		return ctrl.Result{}, nil
@@ -1124,7 +1124,7 @@ func forbiddenMessage(err error) string {
 // revokeKinds deletes the applied RBAC objects of kinds the policy no longer
 // allows, and says so in a Warning Event. It reports whether any went.
 func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (bool, error) {
-	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds)
+	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, nil)
 	if err != nil {
 		r.log().Error("revoke RBAC objects the ChartPolicy no longer allows", "environment", env.Name, "err", err)
 		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, "deleting RBAC objects the ChartPolicy no longer allows failed (details in the manager log)")
