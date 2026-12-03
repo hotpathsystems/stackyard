@@ -163,7 +163,7 @@ check "registry host:port accepted" tpl --set 'registry.allowedRegistries={regis
 
 check "default: no extra objects" lacks 'templates/extra-objects.yaml' <<<"$default"
 out=$(tpl --set-json 'extraObjects=[{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"{{ .Release.Namespace }}-map"}}]')
-# toYaml quotes a value starting with "{{", so tpl leaves it single-quoted (as upstream).
+# toYaml quotes a value starting with "{{", so tpl leaves it single-quoted.
 check "extraObjects: map entry rendered with tpl" has "name: 'stackyard-system-map'$" <<<"$out"
 out=$(tpl --set-json 'extraObjects=["apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Namespace }}-str\n"]')
 check "extraObjects: string entry rendered with tpl" has 'name: stackyard-system-str$' <<<"$out"

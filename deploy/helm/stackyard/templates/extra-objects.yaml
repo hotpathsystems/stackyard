@@ -1,4 +1,4 @@
-{{- /* As the Traefik and external-secrets charts: a string entry goes through tpl, a map through toYaml then tpl. */ -}}
+{{- /* A string entry goes through tpl, a map through toYaml then tpl. */ -}}
 {{- range .Values.extraObjects }}
 ---
 {{ if typeIs "string" . }}{{ tpl . $ }}{{ else }}{{ tpl (toYaml .) $ }}{{ end }}
