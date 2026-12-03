@@ -92,6 +92,9 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 			d.Kinds = append(d.Kinds, k)
 		}
 		for _, k := range p.Spec.CustomKinds {
+			if parts := strings.Split(k.Kind, "/"); len(parts) != 3 || slices.Contains(parts, "") {
+				return policyDecision{}, fmt.Errorf("%w: ChartPolicy %s, custom kind %s: want group/version/Kind", errPolicyRuleInvalid, p.Name, k.Kind)
+			}
 			g, kind := groupKind(k.Kind)
 			for key, other := range customBy {
 				if og, okind := groupKind(key); og == g && okind == kind {

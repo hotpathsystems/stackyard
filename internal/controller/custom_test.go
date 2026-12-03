@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	v1 "github.com/Jacobbrewer1/stackyard/api/v1alpha1"
 )
@@ -83,6 +84,14 @@ func TestDecideCustom(t *testing.T) {
 			t.Fatalf("err = %v, want errPolicyRuleInvalid naming the policy and kind", err)
 		}
 	})
+	t.Run("malformed key", func(t *testing.T) {
+		for _, key := range []string{"widgets.example.com/v1", "a/b/c/d", "/v1/Widget", "widgets.example.com//Widget", "widgets.example.com/v1/"} {
+			_, err := decide("team", "shop", []v1.ChartPolicy{customPolicy("bad", "stackyard-ceiling-a", customOf(key, "true"))})
+			if !errors.Is(err, errPolicyRuleInvalid) || !strings.Contains(err.Error(), "bad") || !strings.Contains(err.Error(), key) {
+				t.Errorf("key %q: err = %v, want errPolicyRuleInvalid naming the policy and kind", key, err)
+			}
+		}
+	})
 	t.Run("bad ready", func(t *testing.T) {
 		k := customOf(widgetKind, sizeRule)
 		k.Ready = "object.status.phase"
@@ -103,7 +112,7 @@ func customSetup(t *testing.T, ns string, kinds ...v1.CustomKind) string {
 	t.Helper()
 	ceiling := "stackyard-ceiling-w-" + ns
 	ceilingRole(t, ceiling, map[string]string{v1.LabelCeiling: "true"}, rbacv1.PolicyRule{
-		APIGroups: []string{"widgets.example.com"}, Resources: []string{"widgets", "gadgets"},
+		APIGroups: []string{"widgets.example.com"}, Resources: []string{"widgets", "gadgets", "cogs"},
 		Verbs: []string{"get", "list", "create", "patch", "delete"},
 	})
 	p := customPolicy("w-"+ns, ceiling, kinds...)
@@ -200,6 +209,53 @@ func TestCustomKindLifecycle(t *testing.T) {
 	}
 }
 
+// Dropping the last custom kind removes the object, the ceiling grant and the applied policy.
+func TestCustomKindDropLast(t *testing.T) {
+	rbacSetup(t)
+	r, env := fixture(t, chartCommit(widgetTpl(2)), nil)
+	policy := customSetup(t, env.Namespace, customOf(widgetKind, sizeRule))
+	got, _, err := reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := got.Status.Namespace
+	binding := types.NamespacedName{Namespace: ns, Name: "stackyard-ceiling"}
+	if got.Status.AppliedPolicy == "" || !exists(t, binding, &rbacv1.RoleBinding{}) {
+		t.Fatal("custom kind was not applied with its grant")
+	}
+	var p v1.ChartPolicy
+	if err := k8s.Get(t.Context(), types.NamespacedName{Name: policy}, &p); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.CustomKinds = nil
+	p.Spec.AllowKinds = []v1.ChartKind{v1.ChartKindServiceAccount}
+	p.Spec.CeilingClusterRole = ""
+	if err := k8s.Update(t.Context(), &p); err != nil {
+		t.Fatal(err)
+	}
+	// The Widget and the grant go at once; the chart stops emitting the Widget on its next commit.
+	reconcileUntil(t, r, env, "the Widget and the grant to go", func(*v1.Environment) bool {
+		return !exists(t, client.ObjectKeyFromObject(widget(ns)), widget(ns)) && !exists(t, binding, &rbacv1.RoleBinding{})
+	})
+	var cur v1.Environment
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(env), &cur); err != nil {
+		t.Fatal(err)
+	}
+	orig := cur.DeepCopy()
+	c := cur.Spec.Components["web"]
+	c.Commit = chartCommit(tplSA)
+	cur.Spec.Components["web"] = c
+	if err := k8s.Patch(t.Context(), &cur, client.MergeFrom(orig)); err != nil {
+		t.Fatal(err)
+	}
+	got = reconcileUntil(t, r, env, "the chart without the Widget to apply", func(e *v1.Environment) bool {
+		return e.Status.AppliedRevision != "" && e.Status.AppliedRevision != got.Status.AppliedRevision
+	})
+	if got.Status.AppliedPolicy != "" {
+		t.Errorf("appliedPolicy = %q, want empty with no custom kinds left", got.Status.AppliedPolicy)
+	}
+}
+
 func TestCustomKindRuleRejectsChart(t *testing.T) {
 	rbacSetup(t)
 	r, env := fixture(t, chartCommit(widgetTpl(9)), nil)
@@ -247,21 +303,138 @@ func TestCustomKindInvalidRuleFailsClosed(t *testing.T) {
 // A kind the cluster cannot use as a namespaced custom kind is refused with the reason, not applied.
 func TestCustomKindUnusable(t *testing.T) {
 	rbacSetup(t)
-	for _, tc := range []struct{ kind, tpl, want string }{
-		{gadgetKind, "apiVersion: widgets.example.com/v1\nkind: Gadget\nmetadata: {name: g}\n", "is cluster-scoped; only namespaced custom kinds can be allowed"},
-		{gizmoKind, "apiVersion: widgets.example.com/v1\nkind: Gizmo\nmetadata: {name: g}\n", "is not served by this cluster (is its CRD installed?)"},
+	for _, tc := range []struct {
+		kind, tpl, want string
+		terminal        bool // a missing CRD is retried instead: nothing watches CRDs
+	}{
+		{gadgetKind, "apiVersion: widgets.example.com/v1\nkind: Gadget\nmetadata: {name: g}\n", "is cluster-scoped; only namespaced custom kinds can be allowed", true},
+		{gizmoKind, "apiVersion: widgets.example.com/v1\nkind: Gizmo\nmetadata: {name: g}\n", "is not served by this cluster (is its CRD installed?)", false},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			r, env := fixture(t, chartCommit(tc.tpl), nil)
 			customSetup(t, env.Namespace, customOf(tc.kind, "true"))
-			got, _, err := reconcileOnce(t, r, env)
-			if !isTerminal(err) {
-				t.Fatalf("err = %v, want terminal", err)
+			got, res, err := reconcileOnce(t, r, env)
+			if tc.terminal && !isTerminal(err) || !tc.terminal && (err != nil || res.RequeueAfter != systemRetry) {
+				t.Fatalf("res = %+v, err = %v, want terminal = %v (otherwise a %s retry)", res, err, tc.terminal, systemRetry)
 			}
 			c := wantCond(t, got, CondDeployed, metav1.ConditionFalse, v1.ReasonRenderRejected)
 			if !strings.Contains(c.Message, tc.want) {
 				t.Errorf("message = %q, want it to contain %q", c.Message, tc.want)
 			}
 		})
+	}
+}
+
+const cogCRD = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: cogs.widgets.example.com}
+spec:
+  group: widgets.example.com
+  names: {kind: Cog, listKind: CogList, plural: cogs, singular: cog}
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
+`
+
+// A CRD installed after the first reconcile is picked up by the retry.
+func TestCustomKindCRDInstalledLater(t *testing.T) {
+	rbacSetup(t)
+	cogKind := "widgets.example.com/v1/Cog"
+	r, env := fixture(t, chartCommit("apiVersion: widgets.example.com/v1\nkind: Cog\nmetadata: {name: c}\n"), nil)
+	customSetup(t, env.Namespace, customOf(cogKind, "true"))
+	got, res, err := reconcileOnce(t, r, env)
+	if err != nil || res.RequeueAfter != systemRetry {
+		t.Fatalf("res = %+v, err = %v, want a %s retry", res, err, systemRetry)
+	}
+	wantCond(t, got, CondDeployed, metav1.ConditionFalse, v1.ReasonRenderRejected)
+
+	crd := &unstructured.Unstructured{}
+	if err := yaml.Unmarshal([]byte(cogCRD), &crd.Object); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Create(t.Context(), crd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), crd) })
+	reconcileUntil(t, r, env, "the Cog to be applied once its CRD exists", deployedWith("Applied"))
+}
+
+// A custom object that is gone, or whose ready expression fails, is reported by name.
+func TestCustomKindReadinessMessages(t *testing.T) {
+	rbacSetup(t)
+	r, env := fixture(t, chartCommit(widgetTpl(2)), nil)
+	policy := customSetup(t, env.Namespace, customOf(widgetKind, sizeRule))
+	got, _, err := reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := got.Status.Namespace
+
+	k := customOf(widgetKind, sizeRule)
+	k.Ready = "object.status.phase == 'Ready'" // no status yet: the expression errors
+	setCustomKinds(t, policy, k)
+	got = reconcileUntil(t, r, env, "the ready check to fail", func(e *v1.Environment) bool {
+		c := condOf(e, CondReady)
+		return c != nil && strings.Contains(c.Message, "ready check failed")
+	})
+	if m := condOf(got, CondReady).Message; !strings.HasPrefix(m, "waiting for: Widget/w (ready check failed: ") {
+		t.Errorf("Ready message = %q", m)
+	}
+
+	if err := k8s.Delete(t.Context(), widget(ns)); err != nil {
+		t.Fatal(err)
+	}
+	got = reconcileUntil(t, r, env, "the missing Widget to be reported", func(e *v1.Environment) bool {
+		c := condOf(e, CondReady)
+		return c != nil && strings.Contains(c.Message, "(missing)")
+	})
+	if m := condOf(got, CondReady).Message; m != "waiting for: Widget/w (missing)" {
+		t.Errorf("Ready message = %q", m)
+	}
+}
+
+// Reading a custom object can fail: an unserved kind is a waiting entry, anything
+// else marks Ready Unknown and returns the error.
+func TestCustomKindReadinessReadErrors(t *testing.T) {
+	rbacSetup(t)
+	r, env := fixture(t, chartCommit(widgetTpl(2)), nil)
+	policy := customSetup(t, env.Namespace, customOf(widgetKind, sizeRule))
+	got, _, err := reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := v1.InventoryRef{Group: "widgets.example.com", Version: "v1", Kind: "Gizmo", Name: "g"} // no CRD
+	if w, err := r.customWaiting(t.Context(), got, ref, nil); err != nil || w != "Gizmo/g (kind not served)" {
+		t.Errorf("unserved kind: waiting %q, err %v", w, err)
+	}
+
+	// The ceiling loses get on widgets: the apply identity's read is Forbidden.
+	var cr rbacv1.ClusterRole
+	if err := k8s.Get(t.Context(), types.NamespacedName{Name: "stackyard-ceiling-w-" + env.Namespace}, &cr); err != nil {
+		t.Fatal(err)
+	}
+	cr.Rules[0].Verbs = []string{"list", "create", "patch", "delete"}
+	if err := k8s.Update(t.Context(), &cr); err != nil {
+		t.Fatal(err)
+	}
+	var cp v1.ChartPolicy
+	if err := k8s.Get(t.Context(), types.NamespacedName{Name: policy}, &cp); err != nil {
+		t.Fatal(err)
+	}
+	pol, err := decide(env.Namespace, "shop", []v1.ChartPolicy{cp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the read to be forbidden", func() bool {
+		_, err := r.readiness(t.Context(), got, pol)
+		return err != nil
+	})
+	c := wantCond(t, got, CondReady, metav1.ConditionUnknown, ReasonReadFailed)
+	if c.Message != "reading Widget/w failed (details in the manager log)" {
+		t.Errorf("Ready message = %q", c.Message)
 	}
 }

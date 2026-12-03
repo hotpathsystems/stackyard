@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -365,7 +366,30 @@ func validateCustom(o *unstructured.Unstructured, key string, k CustomKind, in I
 			v = append(v, Violation{RuleCustomKind, key, o.GetName(), r.Message})
 		}
 	}
+	walkApplySA(o.Object, "", func(path string) {
+		v = append(v, Violation{RuleApplyServiceAccount, key, o.GetName(), fmt.Sprintf("pods may not run as the %s ServiceAccount (%s)", applyServiceAccount, path)})
+	})
 	return v
+}
+
+// walkApplySA calls found with the path of every serviceAccountName or
+// serviceAccount field set to the apply identity, wherever it nests.
+func walkApplySA(n any, path string, found func(path string)) {
+	switch n := n.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(n)) { // sorted: a stable condition message
+			c := n[k]
+			p := strings.TrimPrefix(path+"."+k, ".")
+			if s, _ := c.(string); s == applyServiceAccount && (k == "serviceAccountName" || k == "serviceAccount") {
+				found(p)
+			}
+			walkApplySA(c, p, found)
+		}
+	case []any:
+		for i, c := range n {
+			walkApplySA(c, fmt.Sprintf("%s[%d]", path, i), found)
+		}
+	}
 }
 
 // validateRoleGrants refuses a chart Role or ClusterRole that names the group

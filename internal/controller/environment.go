@@ -834,6 +834,10 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 			}
 			stop(env, CondDeployed, metav1.ConditionFalse, v1.ReasonRenderRejected, fmt.Sprintf("component %q: %v", c.Name, err))
 			failed("RenderRejected")
+			if missingCRD(custom, err) {
+				// Nothing watches CRDs, so poll: installing one must not leave the environment stuck.
+				return nil, &ctrl.Result{RequeueAfter: systemRetry}, nil
+			}
 			res, err := chartFault(moving(env, c.Name), fmt.Errorf("component %q: %w", c.Name, err))
 			return nil, &res, err
 		}
@@ -928,6 +932,19 @@ func (r *EnvironmentReconciler) inventoryDeployments(ctx context.Context, env *v
 	return deps, missing, nil
 }
 
+const crdMissing = " is not served by this cluster (is its CRD installed?)"
+
+// missingCRD reports whether err refuses an object of a custom kind whose CRD is not installed.
+func missingCRD(custom map[string]render.CustomKind, err error) bool {
+	var ve *render.ViolationsError
+	if !errors.As(err, &ve) {
+		return false
+	}
+	return slices.ContainsFunc(ve.Violations, func(v render.Violation) bool {
+		return strings.HasSuffix(custom[v.Kind].Unusable, crdMissing)
+	})
+}
+
 // customInput is the render input for the policy's custom kinds, each marked
 // unusable when the cluster does not serve it or it is cluster-scoped.
 func (r *EnvironmentReconciler) customInput(policy policyDecision) (map[string]render.CustomKind, error) {
@@ -937,11 +954,11 @@ func (r *EnvironmentReconciler) customInput(policy policyDecision) (map[string]r
 	out := make(map[string]render.CustomKind, len(policy.Custom))
 	for _, c := range policy.Custom {
 		k := c.Render
-		parts := strings.Split(c.Key, "/") // group/version/Kind, checked by the CRD
+		parts := strings.Split(c.Key, "/") // group/version/Kind, checked by decide
 		m, err := r.RESTMapper.RESTMapping(schema.GroupKind{Group: parts[0], Kind: parts[2]}, parts[1])
 		switch {
 		case meta.IsNoMatchError(err):
-			k.Unusable = c.Key + " is not served by this cluster (is its CRD installed?)"
+			k.Unusable = c.Key + crdMissing
 		case err != nil:
 			return nil, fmt.Errorf("map custom kind %s: %w", c.Key, err)
 		case m.Scope.Name() == meta.RESTScopeNameRoot:
@@ -980,6 +997,7 @@ func (r *EnvironmentReconciler) readiness(ctx context.Context, env *v1.Environme
 		}
 		w, err := r.customWaiting(ctx, env, ref, policy.Custom[i].Ready)
 		if err != nil {
+			setCond(env, CondReady, metav1.ConditionUnknown, ReasonReadFailed, "reading "+ref.Kind+"/"+ref.Name+" failed (details in the manager log)")
 			failed("CustomGet")
 			return ctrl.Result{}, err
 		}
@@ -1009,6 +1027,8 @@ func (r *EnvironmentReconciler) customWaiting(ctx context.Context, env *v1.Envir
 	switch err := c.Get(ctx, client.ObjectKey{Namespace: env.Status.Namespace, Name: ref.Name}, obj); {
 	case apierrors.IsNotFound(err):
 		return name + " (missing)", nil
+	case meta.IsNoMatchError(err):
+		return name + " (kind not served)", nil
 	case err != nil:
 		return "", fmt.Errorf("get %s: %w", name, err)
 	}
@@ -1203,7 +1223,11 @@ func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environ
 	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, policy.customKeys())
 	if err != nil {
 		r.log().Error("revoke objects the ChartPolicy no longer allows", "environment", env.Name, "err", err)
-		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, "deleting objects the ChartPolicy no longer allows failed (details in the manager log)")
+		msg := "deleting objects the ChartPolicy no longer allows failed (details in the manager log)"
+		if apierrors.IsForbidden(err) {
+			msg = "deleting objects the ChartPolicy no longer allows failed: " + err.Error()
+		}
+		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, msg)
 		failed("PolicyRevoke")
 		return false, fmt.Errorf("revoke: %w", err)
 	}

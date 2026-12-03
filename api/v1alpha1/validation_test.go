@@ -467,6 +467,28 @@ func TestChartPolicy(t *testing.T) {
 	}
 }
 
+// IsCustomGroup (used by the controller) must agree with the CRD's CEL.
+func TestIsCustomGroupMatchesCRD(t *testing.T) {
+	needEnv(t)
+	sel := v1.ChartPolicySelector{Namespaces: []string{"team"}}
+	for _, g := range []string{"foo.x-k8s.io", "x-k8s.io", "evilk8s.io", "a.k8s.io", "k8s.io", "a.kubernetes.io", "stackyard.dev", "x.stackyard.dev", "example.com", "apps"} {
+		t.Run(g, func(t *testing.T) {
+			p := &v1.ChartPolicy{ObjectMeta: metav1.ObjectMeta{GenerateName: "cp-"}, Spec: v1.ChartPolicySpec{
+				Selector: sel, CustomKinds: []v1.CustomKind{ck(g + "/v1/Thing")}, CeilingClusterRole: "stackyard-ceiling-x",
+			}}
+			err := k8s.Create(context.Background(), p)
+			if err == nil {
+				_ = k8s.Delete(context.Background(), p)
+			} else if !apierrors.IsInvalid(err) {
+				t.Fatal(err)
+			}
+			if accepted := err == nil; v1.IsCustomGroup(g) != accepted {
+				t.Fatalf("IsCustomGroup(%q) = %v but the API server accepted = %v (%v)", g, v1.IsCustomGroup(g), accepted, err)
+			}
+		})
+	}
+}
+
 // ck is a CustomKind with one trivially true rule.
 func ck(kind string) v1.CustomKind {
 	return v1.CustomKind{Kind: kind, Rules: []v1.CustomKindRule{{Expression: "true", Message: "always"}}}

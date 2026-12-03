@@ -10,10 +10,9 @@ import (
 )
 
 const (
-	// celCostLimit and celInterruptFrequency keep a huge object or a
-	// pathological rule from stalling a reconcile.
-	celCostLimit          = 1_000_000
-	celInterruptFrequency = 100
+	// celCostLimit keeps a huge object or a pathological rule from stalling a
+	// reconcile (Eval cannot be interrupted, so cost is the only bound).
+	celCostLimit = 1_000_000
 )
 
 // celStrings are the string variables a rule sees besides object. There is no
@@ -66,7 +65,7 @@ func compileBool(expr string) (cel.Program, error) {
 	if ast.OutputType() != cel.BoolType {
 		return nil, fmt.Errorf("must evaluate to bool, not %s", ast.OutputType())
 	}
-	return celEnv.Program(ast, cel.CostLimit(celCostLimit), cel.InterruptCheckFrequency(celInterruptFrequency))
+	return celEnv.Program(ast, cel.CostLimit(celCostLimit))
 }
 
 func evalBool(p cel.Program, vars map[string]any) (bool, error) {
@@ -96,8 +95,9 @@ func CompileReady(expr string) (*ReadyCheck, error) {
 	return &ReadyCheck{prog}, nil
 }
 
-// Ready evaluates rc on a live object; a nil rc applies the default: ready when the
-// object has no status.conditions entry of type "Ready", or that entry's status is "True".
+// Ready evaluates rc on a live object; a nil rc applies the default: ready when
+// status.conditions is absent, has no "Ready" entry, or that entry's status is "True";
+// malformed conditions are not ready.
 func (rc *ReadyCheck) Ready(obj map[string]any) (bool, error) {
 	if rc == nil {
 		return defaultReady(obj), nil
@@ -111,9 +111,20 @@ func (rc *ReadyCheck) Ready(obj map[string]any) (bool, error) {
 
 func defaultReady(obj map[string]any) bool {
 	status, _ := obj["status"].(map[string]any)
-	conds, _ := status["conditions"].([]any)
+	raw, present := status["conditions"]
+	if !present || raw == nil {
+		return true
+	}
+	conds, ok := raw.([]any)
+	if !ok {
+		return false
+	}
 	for _, c := range conds {
-		if m, _ := c.(map[string]any); m["type"] == "Ready" {
+		m, ok := c.(map[string]any)
+		if !ok {
+			return false
+		}
+		if m["type"] == "Ready" {
 			return m["status"] == "True"
 		}
 	}

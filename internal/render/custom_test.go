@@ -89,6 +89,15 @@ func TestValidateCustomKind(t *testing.T) {
 		}, []string{"namespace: "}},
 		{"cost limit is a violation", rules(t, rule("object.spec.items.all(a, object.spec.items.all(b, a == a || b == b))", "pairs")), huge,
 			[]string{"custom-kind: rule 0 (pairs) could not be evaluated: "}},
+		{"apply identity deep in pod template", rules(t), func(m map[string]any) {
+			m["spec"].(map[string]any)["template"] = map[string]any{"spec": map[string]any{"serviceAccountName": "stackyard-apply"}}
+		}, []string{"apply-service-account: pods may not run as the stackyard-apply ServiceAccount (spec.template.spec.serviceAccountName)"}},
+		{"apply identity in list element", rules(t), func(m map[string]any) {
+			m["spec"].(map[string]any)["templates"] = []any{map[string]any{"serviceAccount": "stackyard-apply"}}
+		}, []string{"apply-service-account: pods may not run as the stackyard-apply ServiceAccount (spec.templates[0].serviceAccount)"}},
+		{"other service account allowed", rules(t), func(m map[string]any) {
+			m["spec"].(map[string]any)["serviceAccountName"] = "app"
+		}, nil},
 		{"unusable refused with reason", CustomKind{Unusable: "CRD external-secrets.io is not installed"}, nil,
 			[]string{"kind-not-allowed: CRD external-secrets.io is not installed"}},
 	}
@@ -108,6 +117,15 @@ func TestValidateCustomKind(t *testing.T) {
 				t.Errorf("namespace %q not defaulted", o.GetNamespace())
 			}
 		})
+	}
+}
+
+func TestValidateCustomKindVersionMismatch(t *testing.T) {
+	o := externalSecret(nil)
+	o.SetAPIVersion("external-secrets.io/v1beta1")
+	got := validate(o, customInput(rules(t, rule("true", "ok"))))
+	if len(got) != 1 || got[0].Rule != RuleKindNotAllowed {
+		t.Fatalf("violations %v, want one kind-not-allowed", got)
 	}
 }
 
@@ -173,6 +191,9 @@ func TestReady(t *testing.T) {
 		{"default: Ready False", "", cond("Ready", "False"), false},
 		{"default: Ready Unknown", "", cond("Ready", "Unknown"), false},
 		{"default: no Ready entry", "", cond("Other", "False"), true},
+		{"default: conditions not a list", "", map[string]any{"status": map[string]any{"conditions": "oops"}}, false},
+		{"default: entry not a map", "", map[string]any{"status": map[string]any{"conditions": []any{"oops"}}}, false},
+		{"default: conditions nil", "", map[string]any{"status": map[string]any{"conditions": nil}}, true},
 		{"custom true", "object.status.phase == 'Healthy'", map[string]any{"status": map[string]any{"phase": "Healthy"}}, true},
 		{"custom false", "object.status.phase == 'Healthy'", map[string]any{"status": map[string]any{"phase": "Pending"}}, false},
 	}

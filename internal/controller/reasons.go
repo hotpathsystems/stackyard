@@ -45,6 +45,7 @@ const (
 	ReasonFetchFailed           = "FetchFailed"
 	ReasonWorkloadsNotAvailable = "WorkloadsNotAvailable"
 	ReasonReady                 = "Ready"
+	ReasonReadFailed            = "ReadFailed"
 	ReasonOrphaned              = "Orphaned"
 	ReasonForeignNamespace      = "ForeignNamespace"
 )
