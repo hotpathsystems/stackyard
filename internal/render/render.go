@@ -58,12 +58,13 @@ type Input struct {
 
 // PreviewInput is the cluster's preview Ingress fence for one environment.
 type PreviewInput struct {
-	Host        string   // the only host the environment may claim; "" turns Ingress off
-	Class       string   // required spec.ingressClassName
-	Annotations []string // the exact annotation keys an Ingress may carry
-	Domain      string   // the preview domain; "" when previews are off
-	Subdomains  bool     // also allow <one DNS label>.Host
-	Prefixes    bool     // also allow <p>-<label>.<domain>, Host being <label>.<domain>
+	Host        string              // the only host the environment may claim; "" turns Ingress off
+	Class       string              // required spec.ingressClassName
+	Annotations []string            // the exact annotation keys an Ingress may carry
+	Domain      string              // the preview domain; "" when previews are off
+	Subdomains  bool                // also allow <one DNS label>.Host
+	Pinned      map[string][]string // key -> the exact values an Ingress may carry for it (compared trimmed)
+	Prefixes    bool                // also allow <p>-<label>.<domain>, Host being <label>.<domain>
 }
 
 // maxShownViolations bounds Error() so a condition message stays far below

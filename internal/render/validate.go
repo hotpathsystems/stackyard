@@ -266,9 +266,16 @@ func validateIngress(o *unstructured.Unstructured, kind string, p PreviewInput) 
 	add := func(rule Rule, format string, a ...any) {
 		v = append(v, Violation{Rule: rule, Kind: kind, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})
 	}
-	for k := range o.GetAnnotations() {
-		if !slices.Contains(p.Annotations, k) {
+	for k, val := range o.GetAnnotations() {
+		// Pinned values are compared trimmed (a YAML block scalar ends in a newline);
+		// the policy does the same with CEL trim().
+		pins := p.Pinned[k]
+		switch {
+		case slices.Contains(p.Annotations, k), slices.Contains(pins, strings.TrimSpace(val)):
+		case len(pins) == 0:
 			add(RuleIngressAnnotation, "annotation %q is not allowed on a preview Ingress (allowed: %q)", k, p.Annotations)
+		default:
+			add(RuleIngressAnnotation, "annotation %q must equal one of its pinned values %q (got %q)", k, pins, val)
 		}
 	}
 	var ing networkingv1.Ingress

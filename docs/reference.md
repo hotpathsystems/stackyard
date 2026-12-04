@@ -268,6 +268,7 @@ You normally set these through Helm values, not flags. The chart's `extraArgs` v
 | `--preview-domain` | empty (previews off) | `preview.domain` | `""` |
 | `--preview-ingress-class` | empty | `preview.ingressClass` | `""` |
 | `--preview-ingress-annotations` | empty | `preview.ingressAnnotations` | `[]` |
+| `--preview-ingress-annotation-values` | empty | `preview.ingressAnnotationValues` | `{}` |
 | `--preview-controller-namespace` | empty | `preview.controllerNamespace` | `""` |
 | `--preview-controller-pod-labels` | empty | `preview.controllerPodLabels` | `{}` |
 | `--preview-subdomains` | `false` | `preview.subdomains` | `false` |
@@ -279,6 +280,7 @@ Notes:
 - The chart fails if `replicas` is greater than 1 and `leaderElection.enabled` is false.
 - The chart fails if `extraArgs` contains `allow-insecure-github`. Use `github.allowInsecure` instead.
 - `--preview-ingress-annotations` refuses keys that contain `snippet`, `kubernetes.io/ingress.class`, Traefik router keys, `mirror*`, `server-alias`, `auth-url`, `auth-tls-secret`, `proxy-ssl-secret` and `use-regex`.
+- `--preview-ingress-annotation-values` takes newline-separated `key=value` lines, one per allowed value, and is not subject to the refused-key list above.
 - `--dependency-timeout` covers the CloudNativePG apply wait and the teardown wait.
 - The chart sets `GOMEMLIMIT` from `goMemLimit`.
 
@@ -301,6 +303,7 @@ Source: `deploy/helm/stackyard/values.yaml`. Unknown keys are rejected by `value
 | `preview.domain` | `""` | Wildcard DNS domain for preview hosts. Empty turns previews off. |
 | `preview.ingressClass` | `""` | IngressClass preview Ingresses must use. |
 | `preview.ingressAnnotations` | `[]` | Annotation keys preview Ingresses may set. |
+| `preview.ingressAnnotationValues` | `{}` | Map of annotation key to a list of exact values an Ingress may carry for it. A key may be one `ingressAnnotations` refuses, but it must still be a valid annotation key. Each list needs at least one value, and values may not start or end with whitespace; the chart rejects bad keys, empty lists and padded values at render time. Needs `preview.domain`. See [preview Ingress](preview-ingress.md#pinned-annotation-values). |
 | `preview.controllerNamespace` | `""` | Namespace of the ingress controller, allowed to reach environment pods. |
 | `preview.controllerPodLabels` | `{}` | Labels selecting the ingress controller pods. |
 | `preview.subdomains` | `false` | Also allow one DNS label in front of the preview host. Needs `preview.domain`. |

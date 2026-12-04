@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,6 +307,55 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	if err := k8s.Update(ctx, stranded); err != nil {
 		t.Errorf("finalizer removal from a stranded Ingress: %v, want allowed", err)
 	}
+
+	// A key pinned to exact values (newline-separated key=value lines; the values
+	// hold commas). The same table drives render.TestValidatePinnedAnnotation, so
+	// Go and CEL are held to one answer per row (trimming included).
+	raw, err := os.ReadFile(filepath.Join("..", "render", "testdata", "pinned_values.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tbl struct {
+		Key   string              `json:"key"`
+		Pins  map[string][]string `json:"pins"`
+		Cases []struct {
+			Name    string `json:"name"`
+			Value   string `json:"value"`
+			Allowed bool   `json:"allowed"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &tbl); err != nil {
+		t.Fatal(err)
+	}
+	mw := tbl.Key
+	withMW := func(v string) func(*networkingv1.Ingress) {
+		return func(i *networkingv1.Ingress) { i.Annotations = map[string]string{mw: v} }
+	}
+	var lines []string
+	for k, vs := range tbl.Pins {
+		for _, v := range vs {
+			lines = append(lines, k+"="+v)
+		}
+	}
+	setCM("ingressAnnotationValues", strings.Join(lines, "\n"))
+	waitFor(t, "a pinned annotation value to take effect", func() bool { return k8s.Create(ctx, ing(ns, withMW(tbl.Cases[0].Value))) == nil })
+	for _, c := range tbl.Cases {
+		err := k8s.Create(ctx, ing(ns, withMW(c.Value)))
+		if c.Allowed && err != nil {
+			t.Errorf("%s (%q): %v, want allowed", c.Name, c.Value, err)
+		}
+		if !c.Allowed && !deniedByPolicy(err) {
+			t.Errorf("%s (%q): err = %v, want denied by %s", c.Name, c.Value, err, previewPolicy)
+		}
+	}
+	if err := k8s.Create(ctx, ing(ns, func(i *networkingv1.Ingress) {
+		i.Annotations = map[string]string{"example.com/unlisted": tbl.Cases[0].Value}
+	})); !deniedByPolicy(err) {
+		t.Errorf("another key with a pinned value: err = %v, want denied by %s", err, previewPolicy)
+	}
+	// Bare allowlisting is unchanged: the key itself, with any value.
+	setCM("ingressAnnotations", "cert-manager.io/cluster-issuer,"+mw)
+	waitFor(t, "a bare key to take effect", func() bool { return k8s.Create(ctx, ing(ns, withMW("anything"))) == nil })
 
 	// Turning the feature off (empty domain) refuses every Ingress, and so does a missing ConfigMap.
 	setCM("domain", "")

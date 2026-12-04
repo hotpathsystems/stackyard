@@ -1,6 +1,8 @@
 package render
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -46,6 +48,9 @@ func path0(m map[string]any) map[string]any {
 }
 func annotate(k string) func(map[string]any) {
 	return func(m map[string]any) { m["metadata"].(map[string]any)["annotations"] = map[string]any{k: "x"} }
+}
+func annotateTo(k, v string) func(map[string]any) {
+	return func(m map[string]any) { m["metadata"].(map[string]any)["annotations"] = map[string]any{k: v} }
 }
 func host(h string) func(map[string]any) { return func(m map[string]any) { rule0(m)["host"] = h } }
 func path(p string) func(map[string]any) { return func(m map[string]any) { path0(m)["path"] = p } }
@@ -157,6 +162,51 @@ func TestValidatePreviewIngress(t *testing.T) {
 			}
 			t.Fatalf("violations %v, want one with rule %s", v, tc.want)
 		})
+	}
+}
+
+// PinnedCases is the table shared with the admission policy test
+// (internal/controller): Go and CEL must agree on every row.
+type PinnedCases struct {
+	Key   string              `json:"key"`
+	Pins  map[string][]string `json:"pins"`
+	Cases []struct {
+		Name    string `json:"name"`
+		Value   string `json:"value"`
+		Allowed bool   `json:"allowed"`
+	} `json:"cases"`
+}
+
+func TestValidatePinnedAnnotation(t *testing.T) {
+	raw, err := os.ReadFile("testdata/pinned_values.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tbl PinnedCases
+	if err := json.Unmarshal(raw, &tbl); err != nil {
+		t.Fatal(err)
+	}
+	in := PreviewInput{Host: previewHost, Class: "nginx", Pinned: tbl.Pins}
+	for _, c := range tbl.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			v := validate(ingress(annotateTo(tbl.Key, c.Value)), Input{Namespace: ns, Preview: in})
+			if c.Allowed != (len(v) == 0) {
+				t.Fatalf("value %q: violations %v, want allowed=%t", c.Value, v, c.Allowed)
+			}
+		})
+	}
+	// A denial names the key and, when it has pins, its allowed values only.
+	pinned := validate(ingress(annotateTo(tbl.Key, "ns-evil@kubernetescrd")), Input{Namespace: ns, Preview: in})
+	if len(pinned) != 1 || !strings.Contains(pinned[0].Detail, `annotation "`+tbl.Key+`" must equal one of its pinned values`) || !strings.Contains(pinned[0].Detail, `(got "ns-evil@kubernetescrd")`) || strings.Contains(pinned[0].Detail, "allowed:") {
+		t.Errorf("pinned key, wrong value: %v", pinned)
+	}
+	bare := validate(ingress(annotateTo("example.com/other", "x")), Input{Namespace: ns, Preview: in})
+	if len(bare) != 1 || bare[0].Detail != `annotation "example.com/other" is not allowed on a preview Ingress (allowed: [])` {
+		t.Errorf("unpinned key keeps the original message: %v", bare)
+	}
+	// The key alone, or its value on another key, never passes.
+	if v := validate(ingress(annotateTo("example.com/other", tbl.Cases[0].Value)), Input{Namespace: ns, Preview: in}); len(v) == 0 {
+		t.Error("a pinned value on another key was allowed")
 	}
 }
 

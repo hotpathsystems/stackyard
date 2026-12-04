@@ -1,0 +1,176 @@
+{
+ "key": "traefik.ingress.kubernetes.io/router.middlewares",
+ "pins": {
+  "traefik.ingress.kubernetes.io/router.middlewares": [
+   "ns-cors@kubernetescrd,ns-a@kubernetescrd",
+   "ns-cors@kubernetescrd,ns-b@kubernetescrd"
+  ]
+ },
+ "cases": [
+  {
+   "name": "first value",
+   "value": "ns-cors@kubernetescrd,ns-a@kubernetescrd",
+   "allowed": true
+  },
+  {
+   "name": "second value",
+   "value": "ns-cors@kubernetescrd,ns-b@kubernetescrd",
+   "allowed": true
+  },
+  {
+   "name": "block-scalar newline",
+   "value": "ns-cors@kubernetescrd,ns-b@kubernetescrd\n",
+   "allowed": true
+  },
+  {
+   "name": "padded",
+   "value": " \tns-cors@kubernetescrd,ns-a@kubernetescrd \n",
+   "allowed": true
+  },
+  {
+   "name": "other value",
+   "value": "ns-evil@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "one value of the chain",
+   "value": "ns-cors@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "empty",
+   "value": "",
+   "allowed": false
+  },
+  {
+   "name": "whitespace only",
+   "value": "\u00a0",
+   "allowed": false
+  },
+  {
+   "name": "inner space after comma",
+   "value": "ns-cors@kubernetescrd, ns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "leading extra element",
+   "value": "x,ns-cors@kubernetescrd,ns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "uppercase",
+   "value": "NS-CORS@KUBERNETESCRD,NS-A@KUBERNETESCRD",
+   "allowed": false
+  },
+  {
+   "name": "two values joined by newline",
+   "value": "ns-cors@kubernetescrd,ns-a@kubernetescrd\nns-cors@kubernetescrd,ns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "value as key=value",
+   "value": "traefik.ingress.kubernetes.io/router.middlewares=ns-cors@kubernetescrd,ns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "space at both ends",
+   "value": " ns-cors@kubernetescrd,ns-a@kubernetescrd ",
+   "allowed": true
+  },
+  {
+   "name": "space inside",
+   "value": "ns-cors@kubernetescrd, ns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "tab at both ends",
+   "value": "\tns-cors@kubernetescrd,ns-a@kubernetescrd\t",
+   "allowed": true
+  },
+  {
+   "name": "tab inside",
+   "value": "ns-cors@kubernetescrd,\tns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "newline at both ends",
+   "value": "\nns-cors@kubernetescrd,ns-a@kubernetescrd\n",
+   "allowed": true
+  },
+  {
+   "name": "newline inside",
+   "value": "ns-cors@kubernetescrd,\nns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "VT at both ends",
+   "value": "\u000bns-cors@kubernetescrd,ns-a@kubernetescrd\u000b",
+   "allowed": true
+  },
+  {
+   "name": "VT inside",
+   "value": "ns-cors@kubernetescrd,\u000bns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "FF at both ends",
+   "value": "\fns-cors@kubernetescrd,ns-a@kubernetescrd\f",
+   "allowed": true
+  },
+  {
+   "name": "FF inside",
+   "value": "ns-cors@kubernetescrd,\fns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "CR at both ends",
+   "value": "\rns-cors@kubernetescrd,ns-a@kubernetescrd\r",
+   "allowed": true
+  },
+  {
+   "name": "CR inside",
+   "value": "ns-cors@kubernetescrd,\rns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "NEL U+0085 at both ends",
+   "value": "\u0085ns-cors@kubernetescrd,ns-a@kubernetescrd\u0085",
+   "allowed": true
+  },
+  {
+   "name": "NEL U+0085 inside",
+   "value": "ns-cors@kubernetescrd,\u0085ns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "NBSP U+00A0 at both ends",
+   "value": "\u00a0ns-cors@kubernetescrd,ns-a@kubernetescrd\u00a0",
+   "allowed": true
+  },
+  {
+   "name": "NBSP U+00A0 inside",
+   "value": "ns-cors@kubernetescrd,\u00a0ns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "em space U+2003 at both ends",
+   "value": "\u2003ns-cors@kubernetescrd,ns-a@kubernetescrd\u2003",
+   "allowed": true
+  },
+  {
+   "name": "em space U+2003 inside",
+   "value": "ns-cors@kubernetescrd,\u2003ns-a@kubernetescrd",
+   "allowed": false
+  },
+  {
+   "name": "ideographic space U+3000 at both ends",
+   "value": "\u3000ns-cors@kubernetescrd,ns-a@kubernetescrd\u3000",
+   "allowed": true
+  },
+  {
+   "name": "ideographic space U+3000 inside",
+   "value": "ns-cors@kubernetescrd,\u3000ns-a@kubernetescrd",
+   "allowed": false
+  }
+ ]
+}

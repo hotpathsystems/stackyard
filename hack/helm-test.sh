@@ -131,6 +131,27 @@ pfx=$(tpl --set preview.domain=preview.example.com --set preview.ingressClass=ng
   --set preview.controllerPodLabels.app=ingress-nginx --set preview.prefixes=true)
 check "prefixes reach the params" has 'prefixes: "true"' <<<"$(grep -A13 'name: stackyard-preview$' <<<"$pfx")"
 check "prefixes reach the manager" has '"--preview-prefixes"' <<<"$pfx"
+pin=(--set preview.domain=preview.example.com --set preview.ingressClass=nginx --set preview.controllerNamespace=ingress-nginx --set preview.controllerPodLabels.app=ingress-nginx)
+mw=traefik.ingress.kubernetes.io/router.middlewares
+out=$(tpl "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"ns-cors@kubernetescrd,ns-a@kubernetescrd\",\"ns-cors@kubernetescrd,ns-b@kubernetescrd\"]}")
+check "pinned values reach the params (key=value lines, commas kept)" has "ingressAnnotationValues: \"$mw=ns-cors@kubernetescrd,ns-a@kubernetescrd\\\\n$mw=ns-cors@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
+check "pinned values reach the manager" has "\"--preview-ingress-annotation-values=$mw=ns-cors@kubernetescrd,ns-a@kubernetescrd\\\\n$mw=ns-cors@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
+check "default: no pinned values in the params" lacks 'ingressAnnotationValues: ' <<<"$default"
+check "preview on without pins: no pinned flag" lacks 'annotation-values' <<<"$(tpl "${pin[@]}")"
+refused "pinned value with surrounding whitespace rejected" "ingressAnnotationValues" "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"a \"]}"
+refused "pinned value with a newline rejected" "ingressAnnotationValues" "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"a\\nb\"]}"
+refused "pinned values without a domain rejected" "ingressAnnotationValues" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"a\"]}"
+check "preview on without pins: no pinned key in the ConfigMap" lacks 'ingressAnnotationValues:' <<<"$(grep -A13 'name: stackyard-preview$' <<<"$(tpl "${pin[@]}")")"
+refused "pin key that is not a qualified name rejected" "invalid propertyName" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"not a key":["a"]}'
+refused "pin key with = rejected" "invalid propertyName" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b=c":["a"]}'
+refused "pin key with an empty name rejected" "invalid propertyName" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/":["a"]}'
+refused "pin with an empty list rejected" "/preview/ingressAnnotationValues" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":[]}'
+refused "pin value padded with NBSP rejected" "/preview/ingressAnnotationValues" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":["a\u00a0"]}'
+refused "pin value led by U+2003 rejected" "/preview/ingressAnnotationValues" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":["\u2003a"]}'
+refused "pin value ending in a vertical tab rejected" "/preview/ingressAnnotationValues" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":["a\u000b"]}'
+refused "pin value ending in NEL rejected" "/preview/ingressAnnotationValues" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":["a\u0085"]}'
+check "pin value with inner NBSP and a valid key renders" tpl "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":["a\u00a0b"]}'
+refused "a key both bare and pinned is rejected" "a.example/b" "${pin[@]}" --set 'preview.ingressAnnotations={a.example/b}' --set-json 'preview.ingressAnnotationValues={"a.example/b":["a"]}'
 refused "prefixes without a domain rejected" "at '/preview/prefixes'" --set preview.prefixes=true
 refused "subdomains without a domain rejected" "at '/preview/subdomains'" --set preview.subdomains=true
 refused "non-boolean prefixes rejected" "at '/preview/prefixes'" --set-string preview.prefixes=yes

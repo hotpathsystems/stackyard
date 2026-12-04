@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -147,32 +148,43 @@ func archiveClient(prefixes string) *github.ArchiveClient {
 	return &github.ArchiveClient{HTTP: &http.Client{Timeout: time.Minute}, Allowed: allowed}
 }
 
+// previewArgs are the raw --preview-* flag values.
+type previewArgs struct {
+	Domain, Class, Annotations, ControllerNS, PodLabels string
+	Subdomains, Prefixes                                bool
+	Pinned                                              string // newline-separated key=value lines
+}
+
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
-// Annotations are exact keys teams may set on their Ingress; keys that let an
-// Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
-func parsePreview(domain, class, annotations, controllerNS, podLabels string, subdomains, prefixes bool) (*apply.Preview, error) {
-	if domain == "" {
-		if subdomains {
+// Bare annotation keys that let an Ingress inject proxy config, claim other
+// hosts or reach other Secrets are refused. A key may still be allowed with an
+// exact value through the annotation-values setting.
+func parsePreview(a previewArgs) (*apply.Preview, error) {
+	if a.Domain == "" {
+		if a.Subdomains {
 			return nil, errors.New("preview-subdomains needs preview-domain")
 		}
-		if prefixes {
+		if a.Prefixes {
 			return nil, errors.New("preview-prefixes needs preview-domain")
+		}
+		if a.Pinned != "" {
+			return nil, errors.New("preview-ingress-annotation-values needs preview-domain")
 		}
 		return nil, nil
 	}
-	if errs := validation.IsDNS1123Subdomain(domain); len(errs) > 0 || !strings.Contains(domain, ".") {
-		return nil, fmt.Errorf("preview-domain %q must be a lowercase DNS name with at least two labels and no leading or trailing dot", domain)
+	if errs := validation.IsDNS1123Subdomain(a.Domain); len(errs) > 0 || !strings.Contains(a.Domain, ".") {
+		return nil, fmt.Errorf("preview-domain %q must be a lowercase DNS name with at least two labels and no leading or trailing dot", a.Domain)
 	}
-	if class == "" || controllerNS == "" || podLabels == "" {
+	if a.Class == "" || a.ControllerNS == "" || a.PodLabels == "" {
 		return nil, errors.New("preview-domain needs preview-ingress-class, preview-controller-namespace and preview-controller-pod-labels")
 	}
-	pods, err := labels.ConvertSelectorToLabelsMap(podLabels)
+	pods, err := labels.ConvertSelectorToLabelsMap(a.PodLabels)
 	if err != nil {
 		return nil, fmt.Errorf("preview-controller-pod-labels: %w", err)
 	}
 	var keys []string
-	if annotations != "" {
-		for k := range strings.SplitSeq(annotations, ",") {
+	if a.Annotations != "" {
+		for k := range strings.SplitSeq(a.Annotations, ",") {
 			if errs := validation.IsQualifiedName(k); len(errs) > 0 {
 				return nil, fmt.Errorf("preview-ingress-annotations: %q: %s", k, strings.Join(errs, "; "))
 			}
@@ -182,7 +194,45 @@ func parsePreview(domain, class, annotations, controllerNS, podLabels string, su
 			keys = append(keys, k)
 		}
 	}
-	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods, Subdomains: subdomains, Prefixes: prefixes}, nil
+	pins, err := parsePinned(a.Pinned)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range keys {
+		if _, ok := pins[k]; ok {
+			return nil, fmt.Errorf("preview-ingress-annotation-values: %q is also in preview-ingress-annotations; list a key in one of them", k)
+		}
+	}
+	return &apply.Preview{Domain: a.Domain, Class: a.Class, Annotations: keys, Pinned: pins, ControllerNamespace: a.ControllerNS, ControllerPodLabels: pods, Subdomains: a.Subdomains, Prefixes: a.Prefixes}, nil
+}
+
+// parsePinned reads newline-separated key=value lines (one line per allowed
+// value; values may hold commas, so "," cannot separate them) into key -> values.
+// A pinned key may be a dangerous one: the admin approved that exact value.
+// Values must already be trimmed, because the comparison trims the Ingress's
+// value. One trailing newline (a YAML block scalar) is tolerated. Values come out
+// sorted and de-duplicated.
+func parsePinned(s string) (map[string][]string, error) {
+	s = strings.TrimSuffix(s, "\n")
+	if s == "" {
+		return nil, nil
+	}
+	pins := map[string][]string{}
+	for line := range strings.SplitSeq(s, "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+			return nil, fmt.Errorf("preview-ingress-annotation-values: %q: want key=value, key: %s", line, strings.Join(errs, "; "))
+		}
+		if v == "" || v != strings.TrimSpace(v) {
+			return nil, fmt.Errorf("preview-ingress-annotation-values: %q: value must be non-empty with no leading or trailing whitespace", line)
+		}
+		pins[k] = append(pins[k], v)
+	}
+	for k, vs := range pins {
+		slices.Sort(vs)
+		pins[k] = slices.Compact(vs)
+	}
+	return pins, nil
 }
 
 // previewFlags registers the --preview-* flags on set; the returned func
@@ -192,13 +242,14 @@ func previewFlags(set *flag.FlagSet) func() (*apply.Preview, error) {
 		pvDomain      = set.String("preview-domain", "", "wildcard DNS domain for preview Ingresses (<hash>.<domain>); empty turns previews off")
 		pvClass       = set.String("preview-ingress-class", "", "ingressClassName preview Ingresses must use")
 		pvAnnotations = set.String("preview-ingress-annotations", "", "comma-separated annotation keys preview Ingresses may set")
+		pvPinned      = set.String("preview-ingress-annotation-values", "", "newline-separated key=value lines: annotation keys preview Ingresses may set only with that exact value")
 		pvCtrlNS      = set.String("preview-controller-namespace", "", "namespace of the ingress controller allowed to reach environment pods")
 		pvCtrlPods    = set.String("preview-controller-pod-labels", "", "k=v,... labels selecting the ingress controller pods")
 		pvSubdomains  = set.Bool("preview-subdomains", false, "also allow preview Ingress hosts of one DNS label in front of the preview host (<label>.<hash>.<domain>)")
 		pvPrefixes    = set.Bool("preview-prefixes", false, "also allow preview Ingress hosts of the form <prefix>-<hash>.<domain>, covered by a *.<domain> wildcard certificate")
 	)
 	return func() (*apply.Preview, error) {
-		return parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods, *pvSubdomains, *pvPrefixes)
+		return parsePreview(previewArgs{Domain: *pvDomain, Class: *pvClass, Annotations: *pvAnnotations, ControllerNS: *pvCtrlNS, PodLabels: *pvCtrlPods, Subdomains: *pvSubdomains, Prefixes: *pvPrefixes, Pinned: *pvPinned})
 	}
 }
 
