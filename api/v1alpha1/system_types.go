@@ -73,6 +73,8 @@ type SystemComponent struct {
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=8
 	// +kubebuilder:validation:items:MaxLength=300
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self.all(i, !i.contains('@') && !i.split('/')[size(i.split('/')) - 1].contains(':'))",message="extraImages must be repositories without tag or digest"
 	// +optional
 	ExtraImages []string `json:"extraImages,omitempty"`
 }
@@ -87,6 +89,7 @@ type ExternalChart struct {
 	// defaults like helm's repeated -f.
 	// +kubebuilder:validation:MaxItems=8
 	// +kubebuilder:validation:items:MaxLength=200
+	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('/') && !p.contains('..'))",message="paths must be relative and must not contain .."
 	// +optional
 	ValuesFiles []string `json:"valuesFiles,omitempty"`
@@ -94,6 +97,7 @@ type ExternalChart struct {
 	// added to the chart's templates/. A pattern that matches nothing is an error.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MaxLength=200
+	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('/') && !p.contains('..'))",message="patterns must be relative and must not contain .."
 	// +optional
 	TemplateFiles []string `json:"templateFiles,omitempty"`

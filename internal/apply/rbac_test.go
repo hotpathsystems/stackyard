@@ -387,8 +387,9 @@ func TestRevokeKindsBindable(t *testing.T) {
 		}
 	}
 	dropped, kept, local := rb("dropped", "ClusterRole", "gone-role"), rb("kept", "ClusterRole", "agones-sdk"), rb("local", "Role", "gone-role")
+	own := rb("own", "ClusterRole", ns+"-reader") // the chart's own prefixed ClusterRole
 	var inv []v1.InventoryRef
-	for _, o := range []*rbacv1.RoleBinding{dropped, kept, local} {
+	for _, o := range []*rbacv1.RoleBinding{dropped, kept, local, own} {
 		if err := k8s.Create(t.Context(), o); err != nil {
 			t.Fatal(err)
 		}
@@ -403,7 +404,8 @@ func TestRevokeKindsBindable(t *testing.T) {
 	if err != nil || len(revoked) != 1 || revoked[0].Name != "dropped" {
 		t.Fatalf("revoked = %+v, %v; want only the binding to gone-role", revoked, err)
 	}
-	if exists(t, client.ObjectKeyFromObject(dropped), dropped) || !exists(t, client.ObjectKeyFromObject(kept), kept) || !exists(t, client.ObjectKeyFromObject(local), local) {
+	if exists(t, client.ObjectKeyFromObject(dropped), dropped) || !exists(t, client.ObjectKeyFromObject(kept), kept) || !exists(t, client.ObjectKeyFromObject(local), local) ||
+		!exists(t, client.ObjectKeyFromObject(own), own) {
 		t.Error("only the RoleBinding to the no-longer-bindable ClusterRole may be deleted")
 	}
 }

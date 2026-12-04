@@ -274,7 +274,7 @@ func resolveComponent(ctx context.Context, c v1.SystemComponent, o v1.ComponentO
 	}
 	if ch := c.Chart; ch != nil {
 		if deps.Archives == nil {
-			return v1.RevisionComponent{}, errors.New("no chart archive client configured")
+			return v1.RevisionComponent{}, fmt.Errorf("%w: chart.url needs the manager flag --chart-url-prefix (Helm value chartUrlPrefixes), which is unset", github.ErrInvalidRef)
 		}
 		d, err := deps.Archives.Digest(ctx, ch.URL)
 		if err != nil {

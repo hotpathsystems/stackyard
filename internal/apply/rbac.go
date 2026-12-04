@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -337,12 +338,14 @@ func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns strin
 			}
 			return false
 		}
-		return rb.RoleRef.Kind == "ClusterRole" && !slices.Contains(bindable, rb.RoleRef.Name)
+		// The chart's own ClusterRoles carry the clusterPrefix and stay bindable.
+		return rb.RoleRef.Kind == "ClusterRole" && !strings.HasPrefix(rb.RoleRef.Name, ns+"-") && !slices.Contains(bindable, rb.RoleRef.Name)
 	})
-	if err == nil && getErr != nil {
-		return nil, inv, getErr
+	if err != nil {
+		return nil, inv, err
 	}
-	return revoked, remaining, err
+	// Report what was revoked even when a lookup failed, so its event is not lost.
+	return revoked, remaining, getErr
 }
 
 // DropIngresses deletes the inventory's Ingresses, like RevokeKinds: for a

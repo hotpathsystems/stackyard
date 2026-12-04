@@ -78,10 +78,14 @@ type ChartArchive struct {
 	Digest string `json:"digest"`
 	// +kubebuilder:validation:MaxItems=8
 	// +kubebuilder:validation:items:MaxLength=200
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('/') && !p.contains('..'))",message="paths must be relative and must not contain .."
 	// +optional
 	ValuesFiles []string `json:"valuesFiles,omitempty"`
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MaxLength=200
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('/') && !p.contains('..'))",message="paths must be relative and must not contain .."
 	// +optional
 	TemplateFiles []string `json:"templateFiles,omitempty"`
 }

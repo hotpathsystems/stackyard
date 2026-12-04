@@ -686,6 +686,10 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 		reason, msg, res.RequeueAfter = ReasonChartNotFound, err.Error(), refRetry
 	case errors.Is(err, github.ErrBadArchive):
 		reason, msg, res.RequeueAfter = ReasonChartRejected, err.Error(), refRetry
+	case errors.As(err, &se) && se.RateLimited:
+		reason, msg, res.RequeueAfter = v1.ReasonRateLimited, err.Error(), max(se.RetryAfter, refRetry)
+	case errors.As(err, &se) && (se.Code == 401 || se.Code == 403):
+		reason, msg, res.RequeueAfter = ReasonFetchUnauthorized, err.Error(), refRetry
 	case errors.Is(err, resolve.ErrUnknownOverride):
 		// Fixed by editing the Environment or System, both of which are watched.
 		reason, msg, res.RequeueAfter = ReasonUnknownOverride, err.Error(), resolveRetry
@@ -885,7 +889,7 @@ func (r *EnvironmentReconciler) fetch(ctx context.Context, c v1.RevisionComponen
 	var vals map[string]any
 	if a := src.Archive; a != nil {
 		if r.Archives == nil {
-			return nil, nil, errors.New("no chart archive client configured")
+			return nil, nil, fmt.Errorf("%w: chart.url needs the manager flag --chart-url-prefix (Helm value chartUrlPrefixes), which is unset", github.ErrInvalidRef)
 		}
 		chart, err := r.Archives.Fetch(ctx, a.URL, a.Digest)
 		if err != nil {
@@ -1274,6 +1278,14 @@ func forbiddenMessage(err error) string {
 // allows, and says so in a Warning Event. It reports whether any went.
 func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (bool, error) {
 	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, policy.customGroupKinds(), policy.Bindable)
+	if len(gone) > 0 { // deleted even if a later lookup failed: record and announce them
+		names := make([]string, len(gone))
+		for i, g := range gone {
+			names[i] = g.Kind + "/" + g.Name
+		}
+		env.Status.Inventory = rest
+		r.event(env, corev1.EventTypeWarning, ReasonPolicyRevoked, "deleted because no ChartPolicy allows them any more: "+strings.Join(names, ", "))
+	}
 	if err != nil {
 		r.log().Error("revoke objects the ChartPolicy no longer allows", "environment", env.Name, "err", err)
 		msg := "deleting objects the ChartPolicy no longer allows failed (details in the manager log)"
@@ -1282,18 +1294,9 @@ func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environ
 		}
 		stop(env, CondDeployed, metav1.ConditionFalse, ReasonGrantsFailed, msg)
 		failed("PolicyRevoke")
-		return false, fmt.Errorf("revoke: %w", err)
+		return len(gone) > 0, fmt.Errorf("revoke: %w", err)
 	}
-	if len(gone) == 0 {
-		return false, nil
-	}
-	names := make([]string, len(gone))
-	for i, g := range gone {
-		names[i] = g.Kind + "/" + g.Name
-	}
-	env.Status.Inventory = rest
-	r.event(env, corev1.EventTypeWarning, ReasonPolicyRevoked, "deleted because no ChartPolicy allows their kind any more: "+strings.Join(names, ", "))
-	return true, nil
+	return len(gone) > 0, nil
 }
 
 // ceilingForbidden reports whether err is the API server refusing an RBAC or
