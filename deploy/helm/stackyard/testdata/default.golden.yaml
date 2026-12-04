@@ -2304,7 +2304,7 @@ spec:
 # (an environment's workload namespace), an Ingress is admitted only if it claims
 # exactly <preview-label>.<domain>, where preview-label is the namespace label the
 # manager stamps (16 hex characters; CEL cannot hash). It must use the configured
-# class, carry only allowlisted annotations, have no default backend, route only to
+# class, carry only allowlisted annotations, or a value pinned for that key, have no default backend, route only to
 # Services, and use Prefix/Exact paths of plain characters. It applies to every
 # user, not only the apply identity: a ChartPolicy-granted workload, or a person
 # with namespace RBAC, is fenced the same way as a rendered chart.
@@ -2314,7 +2314,8 @@ spec:
 # (docs/preview-ingress.md).
 #
 # Settings come from the ConfigMap stackyard-preview (domain, ingressClass,
-# ingressAnnotations as a comma list, subdomains, prefixes), rendered by the Helm chart
+# ingressAnnotations as a comma list, ingressAnnotationValues as newline-separated
+# key=value lines, subdomains, prefixes), rendered by the Helm chart
 # from preview.*. An empty domain, or a missing ConfigMap, refuses every Ingress there.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -2358,6 +2359,8 @@ spec:
       expression: "'subdomains' in variables.setting && variables.setting['subdomains'] == 'true'"
     - name: prefixes
       expression: "'prefixes' in variables.setting && variables.setting['prefixes'] == 'true'"
+    - name: pinned
+      expression: "'ingressAnnotationValues' in variables.setting ? variables.setting['ingressAnnotationValues'].split('\\n') : []"
     - name: allowed
       expression: "'ingressAnnotations' in variables.setting ? variables.setting['ingressAnnotations'].split(',') : []"
   validations:
@@ -2388,8 +2391,16 @@ spec:
         variables.prefixes && h.endsWith('-' + variables.host) &&
         h.substring(0, size(h) - size(variables.domain) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
       message: "spec.tls hosts must be the environment's preview host, or with preview subdomains on, one DNS label in front of it, or with preview prefixes on, a prefix and a hyphen in front of its first label"
-    - expression: "!has(object.metadata.annotations) || object.metadata.annotations.all(k, k in variables.allowed)"
-      message: "Ingress annotations must be on the cluster's preview annotation allowlist"
+    - expression: >-
+        !has(object.metadata.annotations) || object.metadata.annotations.all(k, k in variables.allowed ||
+        (k + '=' + object.metadata.annotations[k].trim()) in variables.pinned)
+      message: "Ingress annotations must be on the cluster's preview annotation allowlist, or carry a value pinned for that key"
+      messageExpression: >-
+        'Ingress annotation not allowed: ' + object.metadata.annotations.filter(k, !(k in variables.allowed) &&
+        !((k + '=' + object.metadata.annotations[k].trim()) in variables.pinned)).map(k, k + ' (' +
+        (variables.pinned.exists(p, p.startsWith(k + '=')) ? 'must equal a pinned value: ' +
+        variables.pinned.filter(p, p.startsWith(k + '=')).map(p, p.substring(size(k) + 1)).join(' | ') :
+        'not on the allowlist') + ')').join('; ')
 
 ---
 # Source: stackyard/templates/policy/manager-vaps.yaml

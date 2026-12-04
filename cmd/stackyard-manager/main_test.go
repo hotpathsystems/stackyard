@@ -4,7 +4,10 @@ import (
 	"flag"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/hotpathsystems/stackyard/internal/apply"
 )
 
 func TestParsePreview(t *testing.T) {
@@ -36,7 +39,7 @@ func TestParsePreview(t *testing.T) {
 		{"traefik router", ok("preview.example.com", "traefik.ingress.kubernetes.io/router.middlewares"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := parsePreview(tc.args[0], tc.args[1], tc.args[2], tc.args[3], tc.args[4], false, false)
+			p, err := parsePreview(previewArgs{Domain: tc.args[0], Class: tc.args[1], Annotations: tc.args[2], ControllerNS: tc.args[3], PodLabels: tc.args[4]})
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %t", err, tc.wantErr)
 			}
@@ -54,26 +57,93 @@ func TestParsePreview(t *testing.T) {
 	}
 }
 
+// okArgs is a valid preview setting; mut edits a copy.
+func okArgs(mut func(*previewArgs)) previewArgs {
+	a := previewArgs{Domain: "preview.example.com", Class: "nginx", ControllerNS: "ingress-nginx", PodLabels: "a=b"}
+	mut(&a)
+	return a
+}
+
 func TestParsePreviewSubdomains(t *testing.T) {
-	p, err := parsePreview("preview.example.com", "nginx", "", "ingress-nginx", "a=b", true, false)
+	p, err := parsePreview(okArgs(func(a *previewArgs) { a.Subdomains = true }))
 	if err != nil || !p.Subdomains {
 		t.Fatalf("on: %+v, %v; want Subdomains", p, err)
 	}
-	if _, err := parsePreview("", "", "", "", "", true, false); err == nil {
+	if _, err := parsePreview(previewArgs{Subdomains: true}); err == nil {
 		t.Error("subdomains without a preview domain: want an error")
 	}
 }
 
 func TestParsePreviewPrefixes(t *testing.T) {
-	p, err := parsePreview("preview.example.com", "nginx", "", "ingress-nginx", "a=b", false, true)
+	p, err := parsePreview(okArgs(func(a *previewArgs) { a.Prefixes = true }))
 	if err != nil || !p.Prefixes || p.Subdomains {
 		t.Fatalf("on: %+v, %v; want Prefixes only", p, err)
 	}
-	if p, err := parsePreview("preview.example.com", "nginx", "", "ingress-nginx", "a=b", true, true); err != nil || !p.Subdomains || !p.Prefixes {
+	if p, err := parsePreview(okArgs(func(a *previewArgs) { a.Subdomains, a.Prefixes = true, true })); err != nil || !p.Subdomains || !p.Prefixes {
 		t.Fatalf("both: %+v, %v; want both set", p, err)
 	}
-	if _, err := parsePreview("", "", "", "", "", false, true); err == nil {
+	if _, err := parsePreview(previewArgs{Prefixes: true}); err == nil {
 		t.Error("prefixes without a preview domain: want an error")
+	}
+}
+
+func TestParsePreviewPinned(t *testing.T) {
+	const mw = "traefik.ingress.kubernetes.io/router.middlewares"
+	parse := func(pins string) (*apply.Preview, error) {
+		return parsePreview(okArgs(func(a *previewArgs) { a.Pinned = pins }))
+	}
+	// Commas stay in the value; a pinned key may be one a bare key may not be.
+	p, err := parse(mw + "=ns-b@kubernetescrd,ns-c@kubernetescrd\n" + mw + "=ns-a@kubernetescrd\n" + mw + "=ns-a@kubernetescrd")
+	want := map[string][]string{mw: {"ns-a@kubernetescrd", "ns-b@kubernetescrd,ns-c@kubernetescrd"}}
+	if err != nil || !maps.EqualFunc(p.Pinned, want, slices.Equal) {
+		t.Fatalf("got %+v, %v; want sorted, de-duplicated %q", p, err, want)
+	}
+	if p, err := parse(""); err != nil || p.Pinned != nil {
+		t.Errorf("no pins: %+v, %v", p, err)
+	}
+	// A block scalar ends in one newline; that is not an empty line.
+	if p, err := parse(mw + "=a\n" + mw + "=b\n"); err != nil || len(p.Pinned[mw]) != 2 {
+		t.Errorf("one trailing newline: %+v, %v; want it tolerated", p, err)
+	}
+	// A bare dangerous key is still refused.
+	if _, err := parsePreview(okArgs(func(a *previewArgs) { a.Annotations = mw })); err == nil {
+		t.Error("bare dangerous key: want an error")
+	}
+	// A key listed bare and pinned is ambiguous: refused.
+	if _, err := parsePreview(okArgs(func(a *previewArgs) {
+		a.Annotations = "cert-manager.io/cluster-issuer"
+		a.Pinned = "cert-manager.io/cluster-issuer=x"
+	})); err == nil || !strings.Contains(err.Error(), "cert-manager.io/cluster-issuer") {
+		t.Errorf("key both bare and pinned: err = %v, want one naming the key", err)
+	}
+	for name, pins := range map[string]string{
+		"no equals":       mw,
+		"empty value":     mw + "=",
+		"padded value":    mw + "= a",
+		"trailing space":  mw + "=a ",
+		"bad key":         "not a key=a",
+		"empty key":       "=a",
+		"empty line":      mw + "=a\n\n" + mw + "=b",
+		"two trailing nl": mw + "=a\n\n",
+	} {
+		if _, err := parse(pins); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if _, err := parsePreview(previewArgs{Pinned: mw + "=a"}); err == nil {
+		t.Error("pins without a preview domain: want an error")
+	}
+}
+
+func TestPreviewFlagsPinned(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	get := previewFlags(fs)
+	if err := fs.Parse([]string{"--preview-domain=preview.test", "--preview-ingress-class=nginx", "--preview-controller-namespace=ingress-nginx", "--preview-controller-pod-labels=a=b", "--preview-ingress-annotation-values=a.example/b=x,y\na.example/b=z"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := get()
+	if err != nil || !maps.EqualFunc(p.Pinned, map[string][]string{"a.example/b": {"x,y", "z"}}, slices.Equal) {
+		t.Fatalf("got %+v, %v", p, err)
 	}
 }
 
