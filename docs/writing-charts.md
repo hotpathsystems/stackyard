@@ -123,6 +123,7 @@ components:
     values:
       namespace: ${stackyard.namespace}
       image: {tag: ${stackyard.commit}}
+      hostSuffix: ${stackyard.host}
       ingress: {enabled: false}
 ```
 
@@ -132,7 +133,7 @@ Values are layered in this order, each over the one before:
 
 1. The archive's own `values.yaml`.
 2. Each file in `chart.valuesFiles`, in order.
-3. The component's `values`, with the `${stackyard.*}` placeholders replaced.
+3. The component's `values`, with the `${stackyard.*}` placeholders (`namespace`, `environment`, `commit` and `host`) replaced. `${stackyard.host}` is the preview host, the same value as `.Values.stackyard.host`, and an empty string when preview Ingress is off.
 4. The injected `stackyard` map.
 
 Files matching `chart.templateFiles` are added to the archive's `templates/` under their base name. A file that would replace one of the archive's templates fails the render, as does a pattern that matches nothing.

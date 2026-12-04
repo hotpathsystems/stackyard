@@ -35,6 +35,7 @@ preview:
     app.kubernetes.io/name: ingress-nginx
   ingressAnnotations: []
   subdomains: false
+  prefixes: false
 ```
 
 | Value | Meaning |
@@ -45,6 +46,7 @@ preview:
 | `preview.controllerPodLabels` | Labels that select the ingress controller's pods. At least one is required when `domain` is set. |
 | `preview.ingressAnnotations` | The annotation keys an environment's Ingress may carry. See [Annotations](#annotations). |
 | `preview.subdomains` | Allow one extra DNS label in front of the host. See [Subdomains](#subdomains). |
+| `preview.prefixes` | Allow `<prefix>-` in front of the host's first label. See [Prefixes](#prefixes). |
 
 The manager refuses to start when `domain` is set without the class, the controller namespace and at least one controller pod label.
 
@@ -72,7 +74,7 @@ A preview Ingress must pass the same fence at two points: when stackyard renders
 
 - `spec.ingressClassName` equals `preview.ingressClass`;
 - `spec.defaultBackend` is not set, because it would catch every host;
-- every rule's `host` equals the environment's preview host, or, with subdomains, one DNS label in front of it;
+- every rule's `host` equals the environment's preview host, or, with subdomains, one DNS label in front of it, or, with prefixes, a prefix and a hyphen in front of its first label;
 - every rule's backends are Services, not other resource types;
 - every path uses `pathType` `Prefix` or `Exact`;
 - every path matches `^/[A-Za-z0-9._~/%-]*$`, so no regex, quoting or controller syntax reaches the ingress controller;
@@ -146,9 +148,30 @@ All of an environment's hosts share the cookie scope of its preview host. A cook
 
 Stackyard applies only the Ingresses in the chart. stackyard does not manage an Ingress a workload creates at runtime, so it is not re-rendered when preview settings change. Its owner must delete it. Until it is deleted, the admission policy refuses changes to its spec and annotations. Updates that change only labels, remove a finalizer, or delete it still go through. That is why an ingress-controller finalizer cannot stall teardown.
 
+## Prefixes
+
+A wildcard certificate for `*.<preview domain>` covers one label only, so [subdomain hosts](#tls-for-subdomains) need a certificate each. With `preview.prefixes: true`, an Ingress host may instead join a prefix to the preview label with a hyphen:
+
+```text
+<prefix>-<16 hex characters>.<preview domain>
+```
+
+The whole first label, `<prefix>-<16 hex characters>`, must be a single RFC 1123 DNS label: lowercase letters, digits and hyphens, starting and ending with a letter or digit, 63 characters at most. The prefix cannot be empty and cannot contain a dot. The host must end in this environment's own preview label, so `x-<another label>.<preview domain>` and `x-<label>.evil.example.com` are refused. The same rule applies to `spec.tls` hosts, in the chart render and in the admission policy.
+
+Because these hosts have one label in front of the preview domain, the `*.<preview domain>` wildcard certificate covers them. This suits an Ingress that a workload creates at runtime, for example one per game server or pod. A component can pass the preview host to the workload with `${stackyard.host}` in its `values` (see [Writing charts](writing-charts.md)), for example `HOST_SUFFIX: ${stackyard.host}`, and the workload builds `<prefix>-${HOST_SUFFIX}`.
+
+Prefixes and subdomains are independent. Either, both or neither can be on. Turn it on with:
+
+```yaml
+preview:
+  prefixes: true
+```
+
+Turning `prefixes` on or off re-renders the chart's Ingresses, as for subdomains. An Ingress a workload created at runtime stays under the policy until its owner deletes it (see [Ingresses created at runtime](#ingresses-created-at-runtime)).
+
 ## Changing preview settings
 
-Changing `preview.domain`, `preview.ingressClass`, `preview.ingressAnnotations` or `preview.subdomains` changes the fingerprint of the settings each environment was rendered against. For each affected environment:
+Changing `preview.domain`, `preview.ingressClass`, `preview.ingressAnnotations`, `preview.subdomains` or `preview.prefixes` changes the fingerprint of the settings each environment was rendered against. For each affected environment:
 
 1. stackyard deletes the Ingresses the chart rendered, and emits a Normal event `PreviewHostChanged`.
 2. It re-renders the chart with the new settings, and applies the Ingresses again.
@@ -156,4 +179,4 @@ Changing `preview.domain`, `preview.ingressClass`, `preview.ingressAnnotations` 
 
 Turning preview off leaves the environment's Ingresses deleted, and the namespace's network policy stops admitting controller traffic.
 
-Turning `subdomains` on or off changes the fingerprint, so environments are re-rendered in the same way. Upgrading the manager without changing these settings does not re-render environments.
+Turning `subdomains` or `prefixes` on or off changes the fingerprint, so environments are re-rendered in the same way. Upgrading the manager without changing these settings does not re-render environments.

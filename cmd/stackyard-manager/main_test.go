@@ -34,7 +34,7 @@ func TestParsePreview(t *testing.T) {
 		{"traefik router", ok("preview.example.com", "traefik.ingress.kubernetes.io/router.middlewares"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := parsePreview(tc.args[0], tc.args[1], tc.args[2], tc.args[3], tc.args[4], false)
+			p, err := parsePreview(tc.args[0], tc.args[1], tc.args[2], tc.args[3], tc.args[4], false, false)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %t", err, tc.wantErr)
 			}
@@ -53,12 +53,22 @@ func TestParsePreview(t *testing.T) {
 }
 
 func TestParsePreviewSubdomains(t *testing.T) {
-	p, err := parsePreview("preview.example.com", "nginx", "", "ingress-nginx", "a=b", true)
+	p, err := parsePreview("preview.example.com", "nginx", "", "ingress-nginx", "a=b", true, false)
 	if err != nil || !p.Subdomains {
 		t.Fatalf("on: %+v, %v; want Subdomains", p, err)
 	}
-	if _, err := parsePreview("", "", "", "", "", true); err == nil {
+	if _, err := parsePreview("", "", "", "", "", true, false); err == nil {
 		t.Error("subdomains without a preview domain: want an error")
+	}
+}
+
+func TestParsePreviewPrefixes(t *testing.T) {
+	p, err := parsePreview("preview.example.com", "nginx", "", "ingress-nginx", "a=b", false, true)
+	if err != nil || !p.Prefixes || p.Subdomains {
+		t.Fatalf("on: %+v, %v; want Prefixes only", p, err)
+	}
+	if _, err := parsePreview("", "", "", "", "", false, true); err == nil {
+		t.Error("prefixes without a preview domain: want an error")
 	}
 }
 

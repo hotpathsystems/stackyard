@@ -35,9 +35,12 @@ func TestLayerRendersAnExternalChart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inline, err := InlineValues([]byte(`{"image":{"tag":"${stackyard.commit}"},"spiffe":"spiffe://td/ns/${stackyard.namespace}/sa/x","stackyard":{"namespace":"forged"}}`), ns, "alice", "abc123")
+	inline, err := InlineValues([]byte(`{"image":{"tag":"${stackyard.commit}"},"spiffe":"spiffe://td/ns/${stackyard.namespace}/sa/x","host":"p-${stackyard.host}","stackyard":{"namespace":"forged"}}`), ns, "alice", "abc123", previewHost)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if inline["host"] != "p-"+previewHost {
+		t.Errorf("host = %v, want ${stackyard.host} replaced by the preview host", inline["host"])
 	}
 	in := input
 	in.Values = MergeValues(vals, inline)
@@ -67,6 +70,16 @@ func TestLayerRendersAnExternalChart(t *testing.T) {
 	}
 }
 
+func TestInlineValuesHostPreviewOff(t *testing.T) {
+	got, err := InlineValues([]byte(`{"suffix":"${stackyard.host}","pre":"p-${stackyard.host}"}`), ns, "e", "c", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["suffix"] != "" || got["pre"] != "p-" {
+		t.Errorf("preview off: %v, want ${stackyard.host} replaced by an empty string", got)
+	}
+}
+
 func TestLayerRefusals(t *testing.T) {
 	dir := map[string][]byte{"values.yaml": []byte("a: 1\n"), "bad.yaml": []byte("a: [\n"), "raw_x.yaml": []byte("x"), "cm.yaml": []byte("x")}
 	chart := map[string][]byte{"Chart.yaml": []byte("name: c\n"), "templates/cm.yaml": []byte("x")}
@@ -81,7 +94,7 @@ func TestLayerRefusals(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrLayer", name, err)
 		}
 	}
-	if _, err := InlineValues([]byte(`{"a":`), ns, "e", "c"); !errors.Is(err, ErrLayer) {
+	if _, err := InlineValues([]byte(`{"a":`), ns, "e", "c", ""); !errors.Is(err, ErrLayer) {
 		t.Errorf("bad inline values: err = %v, want ErrLayer", err)
 	}
 }

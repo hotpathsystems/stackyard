@@ -156,8 +156,9 @@ spec:
                     values:
                       description: |-
                         Values are merged over the chart's values, after chart.valuesFiles. In
-                        string values, ${stackyard.namespace}, ${stackyard.environment} and
-                        ${stackyard.commit} are replaced.
+                        string values, ${stackyard.namespace}, ${stackyard.environment},
+                        ${stackyard.commit} and ${stackyard.host} (the preview host, or empty
+                        when preview Ingress is off) are replaced.
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                   required:

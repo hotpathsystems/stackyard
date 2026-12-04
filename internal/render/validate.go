@@ -235,12 +235,19 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 }
 
 // allows reports whether an Ingress rule or TLS host is within the fence: Host
-// itself or, with Subdomains, exactly one DNS label in front of it. Preview
-// labels have no dot (apply.PreviewLabel), so that is never another
-// environment's host. config/policy/preview-ingress-vap.yaml checks the same.
+// itself or, with Subdomains, exactly one DNS label in front of it or, with
+// Prefixes, Host's first label with "<p>-" in front (a valid DNS label as a
+// whole, so a *.<domain> wildcard covers it). Preview labels have no dot
+// (apply.PreviewLabel), so that is never another environment's host.
+// config/policy/preview-ingress-vap.yaml checks the same.
 func (p PreviewInput) allows(h string) bool {
 	label, ok := strings.CutSuffix(h, "."+p.Host)
-	return h == p.Host || p.Subdomains && ok && len(validation.IsDNS1123Label(label)) == 0
+	if h == p.Host || p.Subdomains && ok && len(validation.IsDNS1123Label(label)) == 0 {
+		return true
+	}
+	pl, _, _ := strings.Cut(p.Host, ".")
+	first, ok := strings.CutSuffix(h, p.Host[len(pl):])
+	return p.Prefixes && ok && strings.HasSuffix(first, "-"+pl) && len(validation.IsDNS1123Label(first)) == 0
 }
 
 // validateIngress fences a preview Ingress to the environment's one host (and,
@@ -251,6 +258,9 @@ func validateIngress(o *unstructured.Unstructured, kind string, p PreviewInput) 
 	want := fmt.Sprintf("%q", p.Host)
 	if p.Subdomains {
 		want += " or one DNS label in front of it"
+	}
+	if p.Prefixes {
+		want += " or a prefix joined to its first label with a hyphen"
 	}
 	var v []Violation
 	add := func(rule Rule, format string, a ...any) {

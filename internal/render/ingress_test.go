@@ -10,8 +10,10 @@ import (
 const previewHost = "0123456789abcdef.preview.example.com"
 
 var (
-	previewOn  = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
-	previewSub = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true}
+	previewOn   = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
+	previewSub  = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true}
+	previewPfx  = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Prefixes: true}
+	previewBoth = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true, Prefixes: true}
 )
 
 // ingress is a valid preview Ingress; mut edits its object before validation.
@@ -106,6 +108,31 @@ func TestValidatePreviewIngress(t *testing.T) {
 		{"subdomains: host as prefix", previewSub, host("gs." + previewHost + ".evil.com"), RuleIngressHost},
 		{"subdomains: tls two labels", previewSub, tlsHost("a.b." + previewHost), RuleIngressTLSHost},
 		{"subdomains: tls wildcard", previewSub, tlsHost("*." + previewHost), RuleIngressTLSHost},
+
+		// preview.prefixes: <p>-<label>.<domain>, covered by a *.<domain> wildcard.
+		{"prefixes: one prefix", previewPfx, host("gs-" + previewHost), ""},
+		{"prefixes: one prefix tls", previewPfx, tlsHost("gs-" + previewHost), ""},
+		{"prefixes: hyphenated prefix", previewPfx, host("gs-1-a-" + previewHost), ""},
+		{"prefixes: the host itself", previewPfx, nil, ""},
+		{"prefixes: 63-char first label", previewPfx, host(strings.Repeat("a", 63-17) + "-" + previewHost), ""},
+		{"prefixes: 64-char first label", previewPfx, host(strings.Repeat("a", 64-17) + "-" + previewHost), RuleIngressHost},
+		{"prefixes: empty prefix", previewPfx, host("-" + previewHost), RuleIngressHost},
+		{"prefixes: uppercase prefix", previewPfx, host("GS-" + previewHost), RuleIngressHost},
+		{"prefixes: dot in prefix", previewPfx, host("a.b-" + previewHost), RuleIngressHost},
+		{"prefixes: dot instead of hyphen is a subdomain", previewPfx, host("gs." + previewHost), RuleIngressHost},
+		{"prefixes: wildcard", previewPfx, host("*-" + previewHost), RuleIngressHost},
+		{"prefixes: another env's label", previewPfx, host("gs-fedcba9876543210.preview.example.com"), RuleIngressHost},
+		{"prefixes: label suffix trick", previewPfx, host("gs-x" + previewHost), RuleIngressHost},
+		{"prefixes: host as prefix of evil", previewPfx, host("gs-" + previewHost + ".evil.com"), RuleIngressHost},
+		{"prefixes: label under another domain", previewPfx, host("gs-0123456789abcdef.evil.example.com"), RuleIngressHost},
+		{"prefixes: tls dot in prefix", previewPfx, tlsHost("a.b-" + previewHost), RuleIngressTLSHost},
+		{"prefixes: tls empty prefix", previewPfx, tlsHost("-" + previewHost), RuleIngressTLSHost},
+		{"prefixes off: prefix refused", previewOn, host("gs-" + previewHost), RuleIngressHost},
+		{"prefixes off: subdomains on does not admit a prefix", previewSub, host("gs-" + previewHost), RuleIngressHost},
+		{"prefixes on: subdomains stay refused", previewPfx, host("gs." + previewHost), RuleIngressHost},
+		{"both: prefix", previewBoth, host("gs-" + previewHost), ""},
+		{"both: subdomain", previewBoth, host("gs." + previewHost), ""},
+		{"both: prefix on a subdomain", previewBoth, host("a.gs-" + previewHost), RuleIngressHost},
 		{"implementation specific", previewOn, func(m map[string]any) { path0(m)["pathType"] = "ImplementationSpecific" }, RuleIngressPath},
 		{"no pathType", previewOn, func(m map[string]any) { delete(path0(m), "pathType") }, RuleIngressPath},
 		{"regex path", previewOn, path("/(.*)"), RuleIngressPath},

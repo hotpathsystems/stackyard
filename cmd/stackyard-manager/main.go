@@ -150,10 +150,13 @@ func archiveClient(prefixes string) *github.ArchiveClient {
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
 // Annotations are exact keys teams may set on their Ingress; keys that let an
 // Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
-func parsePreview(domain, class, annotations, controllerNS, podLabels string, subdomains bool) (*apply.Preview, error) {
+func parsePreview(domain, class, annotations, controllerNS, podLabels string, subdomains, prefixes bool) (*apply.Preview, error) {
 	if domain == "" {
 		if subdomains {
 			return nil, errors.New("preview-subdomains needs preview-domain")
+		}
+		if prefixes {
+			return nil, errors.New("preview-prefixes needs preview-domain")
 		}
 		return nil, nil
 	}
@@ -179,7 +182,7 @@ func parsePreview(domain, class, annotations, controllerNS, podLabels string, su
 			keys = append(keys, k)
 		}
 	}
-	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods, Subdomains: subdomains}, nil
+	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods, Subdomains: subdomains, Prefixes: prefixes}, nil
 }
 
 // dangerousAnnotation reports ingress-nginx and Traefik annotations that break
@@ -229,9 +232,10 @@ func run() error {
 		pvCtrlNS      = flag.String("preview-controller-namespace", "", "namespace of the ingress controller allowed to reach environment pods")
 		pvCtrlPods    = flag.String("preview-controller-pod-labels", "", "k=v,... labels selecting the ingress controller pods")
 		pvSubdomains  = flag.Bool("preview-subdomains", false, "also allow preview Ingress hosts of one DNS label in front of the preview host (<label>.<hash>.<domain>)")
+		pvPrefixes    = flag.Bool("preview-prefixes", false, "also allow preview Ingress hosts of the form <prefix>-<hash>.<domain>, covered by a *.<domain> wildcard certificate")
 	)
 	flag.Parse()
-	preview, err := parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods, *pvSubdomains)
+	preview, err := parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods, *pvSubdomains, *pvPrefixes)
 	if err != nil {
 		return err
 	}

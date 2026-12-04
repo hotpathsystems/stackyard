@@ -56,7 +56,7 @@ func PreviewLabel(ns string) string {
 
 // Preview is the preview Ingress setting; nil means previews are off. Each
 // environment may claim only Host(namespace) (and, with Subdomains, one DNS
-// label in front of it) on Class, with Annotations (exact keys), and only the
+// label in front of it; with Prefixes, <p>-<label>.<domain>) on Class, with Annotations (exact keys), and only the
 // ingress controller's pods (ControllerNamespace, ControllerPodLabels) may
 // reach it, through allow-ingress-controller.
 type Preview struct {
@@ -66,6 +66,7 @@ type Preview struct {
 	ControllerNamespace string
 	ControllerPodLabels map[string]string
 	Subdomains          bool
+	Prefixes            bool
 }
 
 // Host is the preview host an environment in ns may claim; "" when previews are off.
@@ -77,8 +78,8 @@ func (p *Preview) Host(ns string) string {
 }
 
 // Fingerprint identifies the settings an environment's Ingress is rendered
-// against (domain, class, annotations, subdomains); "" when previews are off.
-// A change means applied Ingresses are stale. Subdomains off hashes as before
+// against (domain, class, annotations, subdomains, prefixes); "" when previews are off.
+// A change means applied Ingresses are stale. Subdomains and Prefixes off hash as before
 // the setting existed, so upgrading does not re-render every environment.
 func (p *Preview) Fingerprint() string {
 	if p == nil {
@@ -87,6 +88,9 @@ func (p *Preview) Fingerprint() string {
 	s := p.Domain + "\x00" + p.Class + "\x00" + strings.Join(p.Annotations, ",")
 	if p.Subdomains {
 		s += "\x00subdomains"
+	}
+	if p.Prefixes {
+		s += "\x00prefixes"
 	}
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])

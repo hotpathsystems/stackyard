@@ -141,7 +141,7 @@ func (r *EnvironmentReconciler) previewInput(ns string) render.PreviewInput {
 	if p == nil {
 		return render.PreviewInput{}
 	}
-	return render.PreviewInput{Host: p.Host(ns), Class: p.Class, Annotations: p.Annotations, Domain: p.Domain, Subdomains: p.Subdomains}
+	return render.PreviewInput{Host: p.Host(ns), Class: p.Class, Annotations: p.Annotations, Domain: p.Domain, Subdomains: p.Subdomains, Prefixes: p.Prefixes}
 }
 
 // dropStaleIngresses deletes the applied Ingresses when previews are off or
@@ -900,7 +900,7 @@ func (r *EnvironmentReconciler) fetch(ctx context.Context, c v1.RevisionComponen
 		}
 	}
 	if c.Values != nil {
-		inline, err := render.InlineValues(c.Values.Raw, ns, env, src.Commit)
+		inline, err := render.InlineValues(c.Values.Raw, ns, env, src.Commit, r.preview().Host(ns))
 		if err != nil {
 			return nil, nil, err
 		}

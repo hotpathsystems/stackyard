@@ -122,6 +122,9 @@ spec:
             {{- if .subdomains }}
             - "--preview-subdomains"
             {{- end }}
+            {{- if .prefixes }}
+            - "--preview-prefixes"
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- range .Values.extraArgs }}

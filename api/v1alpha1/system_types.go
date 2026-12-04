@@ -60,8 +60,9 @@ type SystemComponent struct {
 	// +optional
 	Chart *ExternalChart `json:"chart,omitempty"`
 	// Values are merged over the chart's values, after chart.valuesFiles. In
-	// string values, ${stackyard.namespace}, ${stackyard.environment} and
-	// ${stackyard.commit} are replaced.
+	// string values, ${stackyard.namespace}, ${stackyard.environment},
+	// ${stackyard.commit} and ${stackyard.host} (the preview host, or empty
+	// when preview Ingress is off) are replaced.
 	// +kubebuilder:validation:Type=object
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +optional

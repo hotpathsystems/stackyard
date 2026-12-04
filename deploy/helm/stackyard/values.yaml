@@ -46,8 +46,9 @@ policies:
 # at render, and (with policies.install) any Ingress in an environment
 # namespace is refused at admission. controllerNamespace and controllerPodLabels
 # select the ingress controller pods; only they may reach environment pods.
-# subdomains: true also allows one DNS label in front of that host
-# (docs/preview-ingress.md).
+# subdomains: true also allows one DNS label in front of that host.
+# prefixes: true also allows <prefix>-<preview-label>.<domain>, which a
+# *.<domain> wildcard certificate covers (docs/preview-ingress.md).
 preview:
   domain: ""
   ingressClass: ""
@@ -55,6 +56,7 @@ preview:
   controllerNamespace: ""
   controllerPodLabels: {}
   subdomains: false
+  prefixes: false
 
 github:
   apiUrl: https://api.github.com
