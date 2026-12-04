@@ -62,16 +62,23 @@ func Layer(chart, dir map[string][]byte, valuesFiles, templateFiles []string) (m
 
 // InlineValues decodes a component's inline values with the
 // ${stackyard.namespace}, ${stackyard.environment}, ${stackyard.commit} and
-// ${stackyard.host} (the preview host, "" when preview is off) placeholders
-// replaced. The replacements are DNS names and hex, so
+// ${stackyard.host} (the preview host) placeholders replaced. ${stackyard.host}
+// with preview off, or any other ${stackyard.*}, is an error. The replacements are DNS names and hex, so
 // substituting in the JSON text cannot break its quoting.
 func InlineValues(raw []byte, namespace, environment, commit, host string) (map[string]any, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
+	if host == "" && strings.Contains(string(raw), "${stackyard.host}") {
+		return nil, fmt.Errorf("%w: inline values use ${stackyard.host} but preview Ingress is off (no preview domain)", ErrLayer)
+	}
 	r := strings.NewReplacer("${stackyard.namespace}", namespace, "${stackyard.environment}", environment, "${stackyard.commit}", commit, "${stackyard.host}", host)
+	text := r.Replace(string(raw))
+	if i := strings.Index(text, "${stackyard."); i >= 0 {
+		return nil, fmt.Errorf("%w: inline values: unknown placeholder at %q", ErrLayer, text[i:min(len(text), i+30)])
+	}
 	var m map[string]any
-	if err := yaml.Unmarshal([]byte(r.Replace(string(raw))), &m); err != nil {
+	if err := yaml.Unmarshal([]byte(text), &m); err != nil {
 		return nil, fmt.Errorf("%w: inline values: %w", ErrLayer, err)
 	}
 	return m, nil

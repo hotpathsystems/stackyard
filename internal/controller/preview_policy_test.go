@@ -205,6 +205,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		"tls two labels":             tlsIs("a.b." + host),
 		"tls wildcard":               tlsIs("*." + host),
 		"label on a foreign host":    hostIs("gs.evil.example.com"),
+		"prefix form, prefixes off":  hostIs("gs-" + host),
 		"wrong class on a subdomain": func(i *networkingv1.Ingress) { sub("gs." + host)(i); i.Spec.IngressClassName = ptr.To("traefik") },
 	} {
 		if err := k8s.Create(ctx, ing(ns, mutate)); !deniedByPolicy(err) {
@@ -234,6 +235,8 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	for name, mutate := range map[string]func(*networkingv1.Ingress){
 		"63-char first label": pfx(strings.Repeat("a", 63-len(label)-1) + "-" + host),
 		"tls on a prefix":     tlsIs("gs-2-" + host),
+		"hyphenated prefix":   pfx("gs-1-a-" + host),
+		"the host itself":     nil,
 	} {
 		if err := k8s.Create(ctx, ing(ns, mutate)); err != nil {
 			t.Errorf("prefixes on, %s: %v, want allowed", name, err)
@@ -243,6 +246,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		"64-char first label":       hostIs(strings.Repeat("a", 64-len(label)-1) + "-" + host),
 		"dot in the prefix":         hostIs("a.b-" + host),
 		"subdomain form":            hostIs("gs." + host),
+		"prefix on a subdomain":     hostIs("a.gs-" + host),
 		"another env's label":       hostIs("gs-fedcba9876543210." + previewDomain),
 		"label suffix trick":        hostIs("gs-x" + host),
 		"host as a prefix":          hostIs("gs-" + host + ".evil.com"),
@@ -254,7 +258,9 @@ func TestPreviewIngressPolicy(t *testing.T) {
 			t.Errorf("prefixes on, %s: err = %v, want denied by %s", name, err, previewPolicy)
 		}
 	}
-	// The apiserver's own host validation refuses these before the policy runs.
+	// The apiserver's own host validation refuses these before the policy runs
+	// (the render tests cover them against the same regex): an uppercase or empty
+	// prefix, and a wildcard in place of the prefix.
 	for _, h := range []string{"GS-" + host, "-" + host, "*-" + host} {
 		if err := k8s.Create(ctx, ing(ns, hostIs(h))); err == nil {
 			t.Errorf("prefixes on, host %q: allowed, want refused", h)

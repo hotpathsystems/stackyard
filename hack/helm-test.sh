@@ -131,6 +131,8 @@ pfx=$(tpl --set preview.domain=preview.example.com --set preview.ingressClass=ng
   --set preview.controllerPodLabels.app=ingress-nginx --set preview.prefixes=true)
 check "prefixes reach the params" has 'prefixes: "true"' <<<"$(grep -A13 'name: stackyard-preview$' <<<"$pfx")"
 check "prefixes reach the manager" has '"--preview-prefixes"' <<<"$pfx"
+refused "prefixes without a domain rejected" "at '/preview/prefixes'" --set preview.prefixes=true
+refused "subdomains without a domain rejected" "at '/preview/subdomains'" --set preview.subdomains=true
 refused "non-boolean prefixes rejected" "at '/preview/prefixes'" --set-string preview.prefixes=yes
 refused "non-boolean subdomains rejected" "at '/preview/subdomains'" --set-string preview.subdomains=yes
 refused "preview domain without the controller is refused" "controllerNamespace" --set preview.domain=preview.example.com --set preview.ingressClass=nginx

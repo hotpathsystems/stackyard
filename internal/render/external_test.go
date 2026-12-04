@@ -70,13 +70,20 @@ func TestLayerRendersAnExternalChart(t *testing.T) {
 	}
 }
 
-func TestInlineValuesHostPreviewOff(t *testing.T) {
-	got, err := InlineValues([]byte(`{"suffix":"${stackyard.host}","pre":"p-${stackyard.host}"}`), ns, "e", "c", "")
-	if err != nil {
-		t.Fatal(err)
+func TestInlineValuesPlaceholderErrors(t *testing.T) {
+	for name, tc := range map[string]struct{ raw, host string }{
+		"host with preview off": {`{"s":"p-${stackyard.host}"}`, ""},
+		"typo in the name":      {`{"s":"${stackyard.hostt}"}`, "h.example.com"},
+		"unknown placeholder":   {`{"s":"${stackyard.nope}"}`, "h.example.com"},
+		"typo with others fine": {`{"a":"${stackyard.namespace}","b":"${stackyard.commt}"}`, "h.example.com"},
+	} {
+		if _, err := InlineValues([]byte(tc.raw), ns, "e", "c", tc.host); !errors.Is(err, ErrLayer) {
+			t.Errorf("%s: err = %v, want ErrLayer", name, err)
+		}
 	}
-	if got["suffix"] != "" || got["pre"] != "p-" {
-		t.Errorf("preview off: %v, want ${stackyard.host} replaced by an empty string", got)
+	// No host placeholder: preview off is fine.
+	if _, err := InlineValues([]byte(`{"s":"${stackyard.namespace}"}`), ns, "e", "c", ""); err != nil {
+		t.Errorf("preview off without the host placeholder: %v", err)
 	}
 }
 

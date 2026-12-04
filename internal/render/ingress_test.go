@@ -127,6 +127,8 @@ func TestValidatePreviewIngress(t *testing.T) {
 		{"prefixes: label under another domain", previewPfx, host("gs-0123456789abcdef.evil.example.com"), RuleIngressHost},
 		{"prefixes: tls dot in prefix", previewPfx, tlsHost("a.b-" + previewHost), RuleIngressTLSHost},
 		{"prefixes: tls empty prefix", previewPfx, tlsHost("-" + previewHost), RuleIngressTLSHost},
+		{"prefixes: tls another env's label", previewPfx, tlsHost("gs-fedcba9876543210.preview.example.com"), RuleIngressTLSHost},
+		{"prefixes: tls foreign domain", previewPfx, tlsHost("gs-0123456789abcdef.evil.example.com"), RuleIngressTLSHost},
 		{"prefixes off: prefix refused", previewOn, host("gs-" + previewHost), RuleIngressHost},
 		{"prefixes off: subdomains on does not admit a prefix", previewSub, host("gs-" + previewHost), RuleIngressHost},
 		{"prefixes on: subdomains stay refused", previewPfx, host("gs." + previewHost), RuleIngressHost},

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"flag"
 	"maps"
+	"slices"
 	"testing"
 )
 
@@ -67,8 +69,37 @@ func TestParsePreviewPrefixes(t *testing.T) {
 	if err != nil || !p.Prefixes || p.Subdomains {
 		t.Fatalf("on: %+v, %v; want Prefixes only", p, err)
 	}
+	if p, err := parsePreview("preview.example.com", "nginx", "", "ingress-nginx", "a=b", true, true); err != nil || !p.Subdomains || !p.Prefixes {
+		t.Fatalf("both: %+v, %v; want both set", p, err)
+	}
 	if _, err := parsePreview("", "", "", "", "", false, true); err == nil {
 		t.Error("prefixes without a preview domain: want an error")
+	}
+}
+
+func TestPreviewFlags(t *testing.T) {
+	base := []string{"--preview-domain=preview.test", "--preview-ingress-class=nginx", "--preview-controller-namespace=ingress-nginx", "--preview-controller-pod-labels=a=b"}
+	for _, tc := range []struct {
+		name               string
+		extra              []string
+		subdomains, prefix bool
+	}{
+		{"neither", nil, false, false},
+		{"prefixes", []string{"--preview-prefixes"}, false, true},
+		{"subdomains", []string{"--preview-subdomains"}, true, false},
+		{"both", []string{"--preview-subdomains", "--preview-prefixes"}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("t", flag.ContinueOnError)
+			get := previewFlags(fs)
+			if err := fs.Parse(append(slices.Clone(base), tc.extra...)); err != nil {
+				t.Fatal(err)
+			}
+			p, err := get()
+			if err != nil || p.Subdomains != tc.subdomains || p.Prefixes != tc.prefix {
+				t.Fatalf("got %+v, %v; want Subdomains %t Prefixes %t", p, err, tc.subdomains, tc.prefix)
+			}
+		})
 	}
 }
 

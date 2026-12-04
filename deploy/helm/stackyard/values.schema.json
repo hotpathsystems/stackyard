@@ -47,7 +47,8 @@
       "then": {
         "properties": {"ingressClass": {"minLength": 1}, "controllerNamespace": {"minLength": 1}, "controllerPodLabels": {"minProperties": 1}},
         "required": ["ingressClass", "controllerNamespace", "controllerPodLabels"]
-      }
+      },
+      "else": {"properties": {"subdomains": {"const": false}, "prefixes": {"const": false}}}
     },
     "github": {
       "type": "object",

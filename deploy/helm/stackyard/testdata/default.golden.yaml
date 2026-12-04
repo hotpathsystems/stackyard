@@ -1006,7 +1006,7 @@ spec:
               appliedPreview:
                 description: |-
                   AppliedPreview fingerprints the preview Ingress settings (domain, class,
-                  annotations) of the last successful apply; "" when previews were off. A
+                  annotations, subdomains, prefixes) of the last successful apply; "" when previews were off. A
                   difference re-renders, and deletes the Ingresses applied under the old ones.
                 type: string
               appliedRevision:
@@ -1565,9 +1565,10 @@ spec:
                     values:
                       description: |-
                         Values are merged over the chart's values, after chart.valuesFiles. In
-                        string values, ${stackyard.namespace}, ${stackyard.environment},
-                        ${stackyard.commit} and ${stackyard.host} (the preview host, or empty
-                        when preview Ingress is off) are replaced.
+                        text, ${stackyard.namespace}, ${stackyard.environment},
+                        ${stackyard.commit} and ${stackyard.host} (the preview host) are
+                        replaced; use them inside string values. ${stackyard.host} is an error
+                        when preview Ingress is off, and so is any other ${stackyard.*}.
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                   required:

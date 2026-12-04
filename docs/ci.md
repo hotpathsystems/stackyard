@@ -12,7 +12,7 @@ stackyard does not build images. Your normal CI must push the image for each com
 2. The create workflow checks out the pull request's head commit and reads `.github/preview/environment.yaml` from it.
 3. The workflow substitutes `${PR}` and `${SHA}` and applies the result with `kubectl apply`.
 4. The workflow polls the Environment until its `Ready` condition is `True` at the current `metadata.generation`. Each push changes the commit pin, which bumps the generation, so an old `Ready` never passes for a new push.
-5. The workflow writes the workload namespace (`status.namespace`) to the job summary. When previews are enabled, `status.host` holds the preview host.
+5. The workflow writes the workload namespace (`status.namespace`) to the job summary. `status.host` holds the preview host only when previews are enabled and the chart renders an Ingress.
 6. Each push repeats steps 2 to 5 for the new head commit.
 7. When the pull request is closed, or its `preview` label is removed, the delete workflow deletes the same Environment. stackyard tears down the namespace and its dependencies in the cluster, and the workflow does not wait for that.
 

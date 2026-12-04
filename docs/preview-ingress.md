@@ -110,7 +110,7 @@ spec:
 
 The chart needs no `tls` block for the wildcard certificate the controller serves. If your controller needs one, its hosts must be the preview host, as the fence requires.
 
-Each environment may have up to five Ingresses. The `count/ingresses` quota is fixed at 5.
+Each environment may have up to five Ingresses. The `count/ingresses.networking.k8s.io` quota is fixed at 5.
 
 ## Subdomains
 
@@ -120,7 +120,7 @@ Some apps need a host per tenant or per instance, created at runtime by a contro
 <label>.<16 hex characters>.<preview domain>
 ```
 
-The label must be a single RFC 1123 DNS label: lowercase letters, digits and hyphens, 63 characters at most, no dots. Hosts with two or more labels in front, wildcards, and hosts that merely end in the domain without a dot are still refused.
+The label must be a single RFC 1123 DNS label: lowercase letters, digits and hyphens, starting and ending with a letter or digit, 63 characters at most, no dots. Hosts with two or more labels in front, wildcards, and hosts that merely end in the domain without a dot are still refused.
 
 This cannot reach another environment's host. A preview label never contains a dot, so a subdomain of environment A's host has two labels in front of the domain, while environment B's host has one. The two can never be equal. The admission policy enforces the same rule as the chart render.
 
@@ -158,7 +158,7 @@ A wildcard certificate for `*.<preview domain>` covers one label only, so [subdo
 
 The whole first label, `<prefix>-<16 hex characters>`, must be a single RFC 1123 DNS label: lowercase letters, digits and hyphens, starting and ending with a letter or digit, 63 characters at most. The prefix cannot be empty and cannot contain a dot. The host must end in this environment's own preview label, so `x-<another label>.<preview domain>` and `x-<label>.evil.example.com` are refused. The same rule applies to `spec.tls` hosts, in the chart render and in the admission policy.
 
-Because these hosts have one label in front of the preview domain, the `*.<preview domain>` wildcard certificate covers them. This suits an Ingress that a workload creates at runtime, for example one per game server or pod. A component can pass the preview host to the workload with `${stackyard.host}` in its `values` (see [Writing charts](writing-charts.md)), for example `HOST_SUFFIX: ${stackyard.host}`, and the workload builds `<prefix>-${HOST_SUFFIX}`.
+Because these hosts have one label in front of the preview domain, the `*.<preview domain>` wildcard certificate covers them. This suits an Ingress that a workload creates at runtime, for example one per game server or pod. With preview on, a component can pass the preview host to the workload with `${stackyard.host}` in its `values` (see [Writing charts](writing-charts.md)), for example `HOST_SUFFIX: ${stackyard.host}`, and the workload builds `<prefix>-${HOST_SUFFIX}`.
 
 Prefixes and subdomains are independent. Either, both or neither can be on. Turn it on with:
 
