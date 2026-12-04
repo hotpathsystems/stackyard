@@ -16,8 +16,20 @@ import (
 	"time"
 )
 
-// maxArchiveBytes caps a chart archive download (compressed).
-const maxArchiveBytes = 10 << 20
+const (
+	// maxArchiveBytes caps a chart archive download (compressed).
+	maxArchiveBytes = 10 << 20
+	// digestTTL is how long Digest reuses a URL's digest before fetching again,
+	// so resolving on every reconcile does not re-download the archive.
+	digestTTL = 5 * time.Minute
+	// maxRedirects caps the redirects one fetch follows; each hop must be allowed.
+	maxRedirects = 5
+)
+
+type digestAt struct {
+	digest string
+	at     time.Time
+}
 
 // ArchiveClient fetches packaged charts (.tgz) over https, such as Helm
 // repository entries. Only URLs under an Allowed prefix are fetched: the URL
@@ -28,12 +40,22 @@ type ArchiveClient struct {
 	Allowed  []string     // URL prefixes; empty refuses every URL
 	MaxBytes int64        // decompressed cap; DefaultMaxBytes when zero
 
-	mu    sync.Mutex
-	cache map[string]map[string][]byte // digest -> files
+	mu      sync.Mutex
+	cache   map[string]map[string][]byte // digest -> files
+	digests map[string]digestAt          // url -> last digest seen
 }
 
 // Digest fetches the archive at u and returns "sha256:<hex>" of its bytes.
 func (c *ArchiveClient) Digest(ctx context.Context, u string) (string, error) {
+	if err := c.allowed(u); err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	d, ok := c.digests[u]
+	c.mu.Unlock()
+	if ok && time.Since(d.at) < digestTTL {
+		return d.digest, nil
+	}
 	digest, _, err := c.get(ctx, u)
 	return digest, err
 }
@@ -41,6 +63,9 @@ func (c *ArchiveClient) Digest(ctx context.Context, u string) (string, error) {
 // Fetch returns the chart files of the archive at u, keyed by their path
 // below the archive's top-level directory, if its bytes still hash to digest.
 func (c *ArchiveClient) Fetch(ctx context.Context, u, digest string) (map[string][]byte, error) {
+	if err := c.allowed(u); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	files, ok := c.cache[digest]
 	c.mu.Unlock()
@@ -65,7 +90,16 @@ func (c *ArchiveClient) get(ctx context.Context, u string) (string, map[string][
 	if err != nil {
 		return "", nil, fmt.Errorf("build request: %w", err)
 	}
-	resp, err := c.HTTP.Do(req)
+	// Every redirect hop must be allowed too, or one 302 from an allowed host
+	// would aim the manager at any endpoint it can reach.
+	hc := *c.HTTP
+	hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("%w: chart URL %q redirects more than %d times", ErrInvalidRef, u, maxRedirects)
+		}
+		return c.allowed(r.URL.String())
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return "", nil, fmt.Errorf("fetch chart archive: %w", err)
 	}
@@ -96,6 +130,10 @@ func (c *ArchiveClient) get(ctx context.Context, u string) (string, map[string][
 		c.cache = map[string]map[string][]byte{}
 	}
 	c.cache[digest] = files
+	if c.digests == nil || len(c.digests) >= 64 {
+		c.digests = map[string]digestAt{}
+	}
+	c.digests[u] = digestAt{digest, time.Now()}
 	c.mu.Unlock()
 	return digest, files, nil
 }

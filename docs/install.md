@@ -94,7 +94,7 @@ stackyard reads each chart from a GitHub repository, so the manager calls the Gi
 
 Without credentials, GitHub limits the manager to 60 requests per hour, which is too few for a busy cluster.
 
-A GitHub App is the recommended credential. The manager mints its own installation tokens and renews each before it expires, so nothing needs rotating except the App key. Create an App with read-only **Contents** and **Pull requests** permissions, install it on the repositories that hold your charts, and note the App ID and the installation ID (the number at the end of the installation's settings URL). Then:
+A GitHub App is the recommended credential. The manager mints its own installation tokens and renews each before it expires, so nothing needs rotating except the App key. Each token is limited to read-only Contents and Pull requests, even when the App holds more permissions. Create an App with read-only **Contents** and **Pull requests** permissions, install it on the repositories that hold your charts, and note the App ID and the installation ID (the number at the end of the installation's settings URL). Then:
 
 ```sh
 kubectl -n stackyard-system create secret generic stackyard-github-app --from-file=private-key=<app>.private-key.pem

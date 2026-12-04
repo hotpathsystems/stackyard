@@ -310,7 +310,7 @@ Source: `deploy/helm/stackyard/values.yaml`. Unknown keys are rejected by `value
 | `github.app.keySecret` | `""` | Existing Secret in the release namespace with key `private-key`: the App's PEM key. |
 | `chartUrlPrefixes` | `[]` | https URL prefixes a component's `chart.url` may start with, such as a Helm repository's `charts/` path. Matched on host and whole path segments. Empty refuses external charts. |
 | `registry.allowedRegistries` | six defaults (see flags table) | Hosts images may be looked up on, as `hostname[:port]`. |
-| `registry.authSecret` | `""` | Existing Secret with key `config.json` (Docker config JSON). Only static `auths` are used. For `*.pkg.dev` and `gcr.io`, the manager falls back to the pod's Google credentials (Workload Identity), so no key file is needed. Other hosts stay anonymous. |
+| `registry.authSecret` | `""` | Existing Secret with key `config.json` (Docker config JSON). Only static `auths` are used. For `*.pkg.dev` and `gcr.io`, the manager falls back to the pod's Google credentials (Workload Identity), so no key file is needed. Other hosts stay anonymous. A System can then resolve any image those credentials can read, so grant the manager's Google identity read on the repositories your Systems use, not project-wide. |
 | `imageTagTemplate` | `""` | Go template over `.Commit` and `.ShortCommit` that gives the image tag for a commit. Empty uses `sha-{{.Commit}}`. |
 | `resolutionTimeout` | `15m` | Go duration. How long an image may be missing before `ResolutionTimedOut`. |
 | `dependencyTimeout` | `5m` | Go duration. How long CloudNativePG resources may take to be applied (`DependencyFailed`), and how long teardown may wait (`DependencyStuck`). |

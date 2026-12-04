@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,6 +52,9 @@ func TestAppToken(t *testing.T) {
 		_ = json.Unmarshal(raw, &c)
 		if c.Iss != "7" || c.Exp-c.Iat != 600 {
 			t.Errorf("claims = %+v", c)
+		}
+		if body, _ := io.ReadAll(r.Body); string(body) != tokenScope {
+			t.Errorf("token request body = %s, want the read-only scope", body)
 		}
 		n := mints.Add(1)
 		w.WriteHeader(http.StatusCreated)

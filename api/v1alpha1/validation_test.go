@@ -232,6 +232,7 @@ func TestSystem(t *testing.T) {
 		{"image with tag", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "ghcr.io/acme/api:v1" })), "without tag or digest"},
 		{"image with digest", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "ghcr.io/acme/api@" + dig })), "without tag or digest"},
 		{"image with registry port ok", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "localhost:5000/acme/api" })), ""},
+		{"extraImages repeats image", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{c.Image} })), "must not repeat image"},
 		{"uppercase component name", sys(comp("API")), "should match"},
 		{"uppercase dependency name", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("PG", "a", "a")}}, "should match"},
 		{"empty defaultClass", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("pg", "", "a")}}, "should be at least 1"},

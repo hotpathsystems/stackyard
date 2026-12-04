@@ -87,4 +87,37 @@ func TestArchiveClient(t *testing.T) {
 	if _, err := (&ArchiveClient{HTTP: srv.Client()}).Digest(ctx, u); !errors.Is(err, ErrInvalidRef) {
 		t.Errorf("no prefixes: err = %v, want every URL refused", err)
 	}
+
+	before := hits.Load()
+	if d, err := c.Digest(ctx, u); err != nil || d != digest || hits.Load() != before {
+		t.Errorf("repeat Digest = %q, %v, hits +%d; want the cached digest without a fetch", d, err, hits.Load()-before)
+	}
+	c.Allowed = []string{srv.URL + "/elsewhere/"}
+	if _, err := c.Fetch(ctx, u, digest); !errors.Is(err, ErrInvalidRef) {
+		t.Errorf("Fetch after the prefix was removed: err = %v, want ErrInvalidRef even from the cache", err)
+	}
+}
+
+func TestArchiveClientRedirects(t *testing.T) {
+	body := chartTgz(t, map[string]string{"c/Chart.yaml": "name: c\n"})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/charts/inside.tgz":
+			http.Redirect(w, r, "/charts/real.tgz", http.StatusFound)
+		case "/charts/outside.tgz":
+			http.Redirect(w, r, "/private/real.tgz", http.StatusFound)
+		case "/charts/real.tgz", "/private/real.tgz":
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &ArchiveClient{HTTP: srv.Client(), Allowed: []string{srv.URL + "/charts/"}}
+	if _, err := c.Digest(context.Background(), srv.URL+"/charts/inside.tgz"); err != nil {
+		t.Errorf("redirect within the prefix: %v", err)
+	}
+	if _, err := c.Digest(context.Background(), srv.URL+"/charts/outside.tgz"); !errors.Is(err, ErrInvalidRef) {
+		t.Errorf("redirect out of the prefix: err = %v, want ErrInvalidRef", err)
+	}
 }

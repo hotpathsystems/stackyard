@@ -23,6 +23,9 @@ import (
 // TokenSource returns the token for one API request ("" means unauthenticated).
 type TokenSource func(context.Context) (string, error)
 
+// tokenScope is the permission set of every installation token App mints.
+const tokenScope = `{"permissions":{"contents":"read","pull_requests":"read"}}`
+
 // StaticToken always returns token.
 func StaticToken(token string) TokenSource {
 	return func(context.Context) (string, error) { return token, nil }
@@ -80,7 +83,9 @@ func (a *App) Token(ctx context.Context) (string, error) {
 		return "", err
 	}
 	u := strings.TrimSuffix(a.BaseURL, "/") + "/app/installations/" + strconv.FormatInt(a.InstallationID, 10) + "/access_tokens"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, http.NoBody)
+	// Ask for read-only contents and pull requests even if the App holds more:
+	// that is all stackyard reads, so a leaked token can do no more.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(tokenScope))
 	if err != nil {
 		return "", fmt.Errorf("build request: %w", err)
 	}

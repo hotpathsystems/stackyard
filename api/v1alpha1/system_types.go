@@ -22,6 +22,7 @@ type SystemSpec struct {
 }
 
 // SystemComponent is one Helm chart in a git repo plus its image.
+// +kubebuilder:validation:XValidation:rule="!has(self.extraImages) || !(self.image in self.extraImages)",message="extraImages must not repeat image"
 type SystemComponent struct {
 	// Name identifies the component in Environment overrides and in needs lists.
 	// +kubebuilder:validation:MinLength=1

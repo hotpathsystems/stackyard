@@ -162,6 +162,9 @@ spec:
                   - name
                   - repo
                   type: object
+                  x-kubernetes-validations:
+                  - message: extraImages must not repeat image
+                    rule: '!has(self.extraImages) || !(self.image in self.extraImages)'
                 maxItems: 32
                 type: array
                 x-kubernetes-list-map-keys:

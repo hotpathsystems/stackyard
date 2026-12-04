@@ -652,6 +652,7 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 		rl       *github.RateLimitedError
 		ce       *resolve.ClassError
 		le       *registry.LookupError
+		se       *github.StatusError
 		res      ctrl.Result
 		terminal bool
 		retryErr error
@@ -680,6 +681,11 @@ func (r *EnvironmentReconciler) resolveFailure(ctx context.Context, env *v1.Envi
 			r.now().Sub(c.LastTransitionTime.Time) > cmp.Or(r.ResolutionTimeout, DefaultResolutionTimeout) {
 			reason, res.RequeueAfter = ReasonResolutionTimedOut, refRetry
 		}
+	// An external chart archive (System chart.url): wrong URL or a refused archive.
+	case errors.Is(err, github.ErrNoChart), errors.As(err, &se) && se.Code == 404:
+		reason, msg, res.RequeueAfter = ReasonChartNotFound, err.Error(), refRetry
+	case errors.Is(err, github.ErrBadArchive):
+		reason, msg, res.RequeueAfter = ReasonChartRejected, err.Error(), refRetry
 	case errors.Is(err, resolve.ErrUnknownOverride):
 		// Fixed by editing the Environment or System, both of which are watched.
 		reason, msg, res.RequeueAfter = ReasonUnknownOverride, err.Error(), resolveRetry
@@ -1267,7 +1273,7 @@ func forbiddenMessage(err error) string {
 // revokeKinds deletes the applied RBAC and custom objects of kinds the policy no longer
 // allows, and says so in a Warning Event. It reports whether any went.
 func (r *EnvironmentReconciler) revokeKinds(ctx context.Context, env *v1.Environment, ns string, policy policyDecision) (bool, error) {
-	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, policy.customGroupKinds())
+	gone, rest, err := r.Applier.RevokeKinds(ctx, env, ns, env.Status.Inventory, policy.Kinds, policy.customGroupKinds(), policy.Bindable)
 	if err != nil {
 		r.log().Error("revoke objects the ChartPolicy no longer allows", "environment", env.Name, "err", err)
 		msg := "deleting objects the ChartPolicy no longer allows failed (details in the manager log)"
