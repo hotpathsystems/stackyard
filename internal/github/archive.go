@@ -114,11 +114,14 @@ func (c *ArchiveClient) get(ctx context.Context, u string) (string, map[string][
 		return "", nil, fmt.Errorf("read chart archive: %w", err)
 	}
 	if len(raw) > maxArchiveBytes {
-		return "", nil, fmt.Errorf("%s: %w", u, errTooBig)
+		return "", nil, fmt.Errorf("%w: %s is over the %d-byte download size cap", ErrBadArchive, u, maxArchiveBytes)
 	}
 	sum := sha256.Sum256(raw)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
-	files, err := extract(bytes.NewReader(raw), "", cmp.Or(c.MaxBytes, DefaultMaxBytes))
+	// Every file here is kept, so the stream needs only MaxBytes plus tar
+	// headers and padding; twice MaxBytes bounds a gzip bomb with room for those.
+	maxBytes := cmp.Or(c.MaxBytes, DefaultMaxBytes)
+	files, err := extract(bytes.NewReader(raw), "", maxBytes, 2*maxBytes)
 	if err != nil {
 		return "", nil, fmt.Errorf("extract %s: %w", u, err)
 	}

@@ -121,3 +121,26 @@ func TestArchiveClientRedirects(t *testing.T) {
 		t.Errorf("redirect out of the prefix: err = %v, want ErrInvalidRef", err)
 	}
 }
+
+func TestArchiveClientCaps(t *testing.T) {
+	fetch := func(body []byte, maxBytes int64) error {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+		defer srv.Close()
+		c := &ArchiveClient{HTTP: srv.Client(), Allowed: []string{srv.URL + "/"}, MaxBytes: maxBytes}
+		_, err := c.Digest(context.Background(), srv.URL+"/c.tgz")
+		return err
+	}
+	two := chartTgz(t, map[string]string{"c/a": strings.Repeat("x", 2000), "c/b": strings.Repeat("y", 2000)})
+	if err := fetch(two, 3000); !errors.Is(err, ErrBadArchive) || !strings.Contains(err.Error(), "MaxBytes size cap") {
+		t.Fatalf("kept files over MaxBytes: err = %v", err)
+	}
+	if err := fetch(two, 5000); err != nil {
+		t.Fatalf("kept files under MaxBytes: %v", err)
+	}
+	// A top-level entry is skipped, not kept, so only the stream cap
+	// (twice MaxBytes here) stops a bomb hidden in one.
+	bomb := chartTgz(t, map[string]string{"junk": strings.Repeat("\x00", 64<<10), "c/Chart.yaml": "name: c\n"})
+	if err := fetch(bomb, 4096); !errors.Is(err, ErrBadArchive) || !strings.Contains(err.Error(), "stream size cap") {
+		t.Fatalf("skipped bomb: err = %v", err)
+	}
+}

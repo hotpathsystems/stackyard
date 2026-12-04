@@ -133,15 +133,17 @@ func TestFetchChartSingleFileCap(t *testing.T) {
 	}
 }
 
-func TestFetchChartStreamCap(t *testing.T) {
-	defer func(n int64) { maxStreamBytes = n }(maxStreamBytes)
-	maxStreamBytes = 64 << 10
+func TestExtractStreamCap(t *testing.T) {
 	// Skipped bytes still count against the stream cap, which bounds a gzip bomb.
 	bomb := entry{name: "o-r-abc/other/zeros", body: strings.Repeat("\x00", 128<<10)}
 	chart := entry{name: "o-r-abc/deploy/chart/Chart.yaml", body: "name: x"}
-	_, err := serve(t, tarball(t, bomb, chart)).FetchChart(t.Context(), "o/r", sha, "deploy/chart")
-	if !errors.Is(err, ErrBadArchive) || !strings.Contains(err.Error(), "size cap") {
+	body := tarball(t, bomb, chart)
+	_, err := extract(bytes.NewReader(body), "deploy/chart", DefaultMaxBytes, 64<<10)
+	if !errors.Is(err, ErrBadArchive) || !strings.Contains(err.Error(), "stream size cap") {
 		t.Fatalf("err = %v, want the stream size cap", err)
+	}
+	if _, err := extract(bytes.NewReader(body), "deploy/chart", DefaultMaxBytes, 1<<20); err != nil {
+		t.Fatalf("under the stream cap: %v", err)
 	}
 }
 

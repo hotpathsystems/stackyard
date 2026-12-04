@@ -149,7 +149,7 @@ func (c *TarballClient) FetchChart(ctx context.Context, repo, commit, dir string
 	if resp.StatusCode != http.StatusOK {
 		return nil, statusError(resp, time.Now())
 	}
-	files, err := extract(resp.Body, prefix, cmp.Or(c.MaxBytes, DefaultMaxBytes))
+	files, err := extract(resp.Body, prefix, cmp.Or(c.MaxBytes, DefaultMaxBytes), repoStreamBytes)
 	if err != nil {
 		return nil, fmt.Errorf("extract %s@%s: %w", repo, commit, err)
 	}
@@ -163,22 +163,20 @@ func (c *TarballClient) FetchChart(ctx context.Context, repo, commit, dir string
 // property of the commit, so retrying cannot help.
 var ErrBadArchive = errors.New("unacceptable chart archive")
 
-var errTooBig = fmt.Errorf("%w: tarball exceeds size cap", ErrBadArchive)
+// repoStreamBytes caps every decompressed byte of a repository tarball, kept or
+// skipped, so a gzip bomb costs bounded work. It sits far above MaxBytes
+// because a monorepo holds much more than the chart directory taken from it.
+const repoStreamBytes = 1 << 30
 
-// maxStreamBytes caps every decompressed byte of a tarball, kept or skipped,
-// so a gzip bomb costs bounded work. It is far above MaxBytes because a
-// monorepo's tarball holds much more than the chart directory taken from it.
-var maxStreamBytes int64 = 1 << 30
-
-// capReader fails once more than n bytes have been read (bounds gzip bombs).
+// capReader fails once more than limit bytes have been read (bounds gzip bombs).
 type capReader struct {
-	r io.Reader
-	n int64
+	r        io.Reader
+	n, limit int64
 }
 
 func (c *capReader) Read(p []byte) (int, error) {
 	if c.n <= 0 {
-		return 0, errTooBig
+		return 0, fmt.Errorf("%w: decompressed stream exceeds the %d-byte stream size cap", ErrBadArchive, c.limit)
 	}
 	if int64(len(p)) > c.n {
 		p = p[:c.n]
@@ -188,12 +186,15 @@ func (c *capReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func extract(r io.Reader, prefix string, maxBytes int64) (map[string][]byte, error) {
+// extract returns the regular files under prefix. maxBytes is the budget for
+// the files kept, spent file by file; maxStream caps all decompressed bytes,
+// including the entries skipped because they sit outside prefix.
+func extract(r io.Reader, prefix string, maxBytes, maxStream int64) (map[string][]byte, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, fmt.Errorf("gzip: %w", err)
 	}
-	cr := &capReader{r: gz, n: maxStreamBytes}
+	cr := &capReader{r: gz, n: maxStream, limit: maxStream}
 	tr := tar.NewReader(cr)
 	files := map[string][]byte{}
 	for {
@@ -241,8 +242,11 @@ func extract(r io.Reader, prefix string, maxBytes int64) (map[string][]byte, err
 		if ext := strings.ToLower(path.Ext(rel)); ext == ".tgz" || ext == ".tar" || strings.HasSuffix(strings.ToLower(rel), ".tar.gz") {
 			return nil, fmt.Errorf("%w: %q: packaged archives are not allowed", ErrBadArchive, name)
 		}
-		if h.Size > maxFileBytes || h.Size > maxBytes {
-			return nil, fmt.Errorf("%q: %w", name, errTooBig)
+		if h.Size > maxFileBytes {
+			return nil, fmt.Errorf("%w: %q is %d bytes, over the %d-byte per-file size cap", ErrBadArchive, name, h.Size, maxFileBytes)
+		}
+		if h.Size > maxBytes {
+			return nil, fmt.Errorf("%w: %q (%d bytes) takes the kept files over the MaxBytes size cap (%d bytes left)", ErrBadArchive, name, h.Size, maxBytes)
 		}
 		maxBytes -= h.Size
 		if len(files) >= maxFiles {
