@@ -7,6 +7,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+
+	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
 )
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -16,7 +18,7 @@ var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 func TestEnsureNamespacePodSecurity(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	for _, level := range []string{"baseline", "restricted"} {
+	for _, level := range []v1.PodSecurityLevel{"baseline", "restricted"} {
 		ns, err := a.EnsureNamespace(t.Context(), env, nil, level)
 		if err != nil {
 			t.Fatal(err)
@@ -25,7 +27,7 @@ func TestEnsureNamespacePodSecurity(t *testing.T) {
 		if err := k8s.Get(t.Context(), types.NamespacedName{Name: ns}, &nsObj); err != nil {
 			t.Fatal(err)
 		}
-		for k, want := range map[string]string{"enforce": level, "warn": "restricted", "audit": "restricted"} {
+		for k, want := range map[string]string{"enforce": string(level), "warn": "restricted", "audit": "restricted"} {
 			if got := nsObj.Labels["pod-security.kubernetes.io/"+k]; got != want {
 				t.Errorf("after %s: label %s = %q, want %q", level, k, got, want)
 			}

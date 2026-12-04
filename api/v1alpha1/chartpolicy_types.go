@@ -117,10 +117,18 @@ type ChartPolicySpec struct {
 	// pods cannot meet restricted, such as a chart with no securityContext
 	// setting or a pod with an injected sidecar. When the matching policies
 	// disagree, baseline wins.
-	// +kubebuilder:validation:Enum=restricted;baseline
 	// +optional
-	PodSecurity string `json:"podSecurity,omitempty"`
+	PodSecurity PodSecurityLevel `json:"podSecurity,omitempty"`
 }
+
+// PodSecurityLevel is a Pod Security Standard enforce level.
+// +kubebuilder:validation:Enum=restricted;baseline
+type PodSecurityLevel string
+
+const (
+	PodSecurityRestricted PodSecurityLevel = "restricted"
+	PodSecurityBaseline   PodSecurityLevel = "baseline"
+)
 
 // CustomKind allows one namespaced custom resource kind.
 type CustomKind struct {

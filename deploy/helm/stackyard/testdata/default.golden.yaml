@@ -655,9 +655,14 @@ spec:
                             templateFiles:
                               items:
                                 maxLength: 200
+                                minLength: 1
                                 type: string
                               maxItems: 16
                               type: array
+                              x-kubernetes-validations:
+                              - message: paths must be relative and must not contain
+                                  ..
+                                rule: self.all(p, !p.startsWith('/') && !p.contains('..'))
                             url:
                               maxLength: 500
                               pattern: ^https://[^\s]+$
@@ -665,9 +670,14 @@ spec:
                             valuesFiles:
                               items:
                                 maxLength: 200
+                                minLength: 1
                                 type: string
                               maxItems: 8
                               type: array
+                              x-kubernetes-validations:
+                              - message: paths must be relative and must not contain
+                                  ..
+                                rule: self.all(p, !p.startsWith('/') && !p.contains('..'))
                           required:
                           - digest
                           - url
@@ -1459,6 +1469,7 @@ spec:
                             added to the chart's templates/. A pattern that matches nothing is an error.
                           items:
                             maxLength: 200
+                            minLength: 1
                             type: string
                           maxItems: 16
                           type: array
@@ -1476,6 +1487,7 @@ spec:
                             defaults like helm's repeated -f.
                           items:
                             maxLength: 200
+                            minLength: 1
                             type: string
                           maxItems: 8
                           type: array
@@ -1508,10 +1520,15 @@ spec:
                         its digest whatever tag the chart wrote.
                       items:
                         maxLength: 300
+                        minLength: 1
                         type: string
                       maxItems: 8
                       type: array
                       x-kubernetes-list-type: set
+                      x-kubernetes-validations:
+                      - message: extraImages must be repositories without tag or digest
+                        rule: self.all(i, !i.contains('@') && !i.split('/')[size(i.split('/'))
+                          - 1].contains(':'))
                     image:
                       description: Image is the repository without tag or digest.
                       maxLength: 300

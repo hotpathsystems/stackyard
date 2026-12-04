@@ -233,6 +233,9 @@ func TestSystem(t *testing.T) {
 		{"image with digest", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "ghcr.io/acme/api@" + dig })), "without tag or digest"},
 		{"image with registry port ok", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "localhost:5000/acme/api" })), ""},
 		{"extraImages repeats image", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{c.Image} })), "must not repeat image"},
+		{"extraImages with tag", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{"ghcr.io/a/b:1"} })), "without tag or digest"},
+		{"extraImages with digest", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{"ghcr.io/a/b@" + dig} })), "without tag or digest"},
+		{"extraImages empty entry", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{""} })), "should be at least 1"},
 		{"uppercase component name", sys(comp("API")), "should match"},
 		{"uppercase dependency name", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("PG", "a", "a")}}, "should match"},
 		{"empty defaultClass", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("pg", "", "a")}}, "should be at least 1"},
@@ -362,6 +365,12 @@ func TestEnvironmentRevision(t *testing.T) {
 		{"empty path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "" }, "should be at least 1"},
 		{"absolute path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "/x" }, "path must be relative"},
 		{"dotdot path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "../x" }, "path must be relative"},
+		{"archive valuesFiles dotdot", func(r *v1.EnvironmentRevision) {
+			r.Spec.Components[0].ChartSource.Archive = &v1.ChartArchive{URL: "https://x.io/c.tgz", Digest: "sha256:" + strings.Repeat("a", 64), ValuesFiles: []string{"../x"}}
+		}, "paths must be relative"},
+		{"archive templateFiles empty entry", func(r *v1.EnvironmentRevision) {
+			r.Spec.Components[0].ChartSource.Archive = &v1.ChartArchive{URL: "https://x.io/c.tgz", Digest: "sha256:" + strings.Repeat("a", 64), TemplateFiles: []string{""}}
+		}, "should be at least 1"},
 		{"empty image repository", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Image.Repository = "" }, "should be at least 1"},
 		{"image repository with tag", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Image.Repository = "ghcr.io/a/b:v1" }, "without tag or digest"},
 		{"bad component name", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Name = "Api" }, "should match"},

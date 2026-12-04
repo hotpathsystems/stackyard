@@ -72,9 +72,14 @@ spec:
                             templateFiles:
                               items:
                                 maxLength: 200
+                                minLength: 1
                                 type: string
                               maxItems: 16
                               type: array
+                              x-kubernetes-validations:
+                              - message: paths must be relative and must not contain
+                                  ..
+                                rule: self.all(p, !p.startsWith('/') && !p.contains('..'))
                             url:
                               maxLength: 500
                               pattern: ^https://[^\s]+$
@@ -82,9 +87,14 @@ spec:
                             valuesFiles:
                               items:
                                 maxLength: 200
+                                minLength: 1
                                 type: string
                               maxItems: 8
                               type: array
+                              x-kubernetes-validations:
+                              - message: paths must be relative and must not contain
+                                  ..
+                                rule: self.all(p, !p.startsWith('/') && !p.contains('..'))
                           required:
                           - digest
                           - url
