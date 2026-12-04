@@ -351,3 +351,41 @@ func TestResolveExternalChartAndExtraImages(t *testing.T) {
 		t.Error("an external chart without an archive client must fail")
 	}
 }
+
+func TestHashInputs(t *testing.T) {
+	sys := system()
+	sys.Spec.Components = sys.Spec.Components[:1]
+	c := &sys.Spec.Components[0]
+	c.Chart = &v1.ExternalChart{URL: "https://charts.example.com/common-1.tgz"}
+	c.Values = &apiextensionsv1.JSON{Raw: []byte(`{"replicas":1}`)}
+	pinned := env(map[string]v1.ComponentOverride{"web": {Commit: c1, ImageDigest: d1}})
+	hash := func(archive string, values string, extra ...string) string {
+		t.Helper()
+		sys := sys.DeepCopy()
+		c := &sys.Spec.Components[0]
+		c.Values = &apiextensionsv1.JSON{Raw: []byte(values)}
+		c.ExtraImages = extra
+		spec, err := Resolve(t.Context(), pinned, sys, nil, Deps{Images: &fakeImages{digests: map[string]string{"ghcr.io/acme/web-migrations:sha-" + c1: d2}}, Archives: fakeArchives{c.Chart.URL: archive}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := Hash(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := hash(d1, `{"replicas":1}`)
+	if again := hash(d1, `{"replicas":1}`); again != base {
+		t.Errorf("identical inputs hashed %s then %s", base, again)
+	}
+	for name, changed := range map[string]string{
+		"archive digest": hash(d2, `{"replicas":1}`),
+		"values":         hash(d1, `{"replicas":2}`),
+		"extra image":    hash(d1, `{"replicas":1}`, "ghcr.io/acme/web-migrations"),
+	} {
+		if changed == base {
+			t.Errorf("changing only the %s left the hash unchanged", name)
+		}
+	}
+}
