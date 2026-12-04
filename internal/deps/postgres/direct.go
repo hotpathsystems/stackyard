@@ -259,7 +259,7 @@ func admitDirect(ctx context.Context, c conn, s *v1.PostgresClassSpec, self stri
 
 func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[string][]byte, error) {
 	s := req.Class.Spec.Postgres
-	name, uid := Name(req.Env.UID), string(req.Env.UID)
+	name, uid := nameOf(req), string(req.Env.UID)
 
 	a, err := p.readAdmin(ctx, s.Connection)
 	if err != nil {
@@ -392,7 +392,7 @@ func (p *Provider) provisionDirect(ctx context.Context, req deps.Request) (map[s
 // Secret. The role is dropped only if its comment carries the mark; the database only if the environment's role owns it.
 func (p *Provider) deprovisionDirect(ctx context.Context, req deps.Request) error {
 	s := req.Class.Spec.Postgres
-	name, uid := Name(req.Env.UID), string(req.Env.UID)
+	name, uid := nameOf(req), string(req.Env.UID)
 	defer p.notices.Delete(keyOf(req))
 	a, err := p.readAdmin(ctx, s.Connection)
 	if err != nil {
@@ -451,7 +451,7 @@ func (p *Provider) deprovisionDirect(ctx context.Context, req deps.Request) erro
 
 func (p *Provider) existingDirect(ctx context.Context, req deps.Request) ([]string, error) {
 	s := req.Class.Spec.Postgres
-	name, uid := Name(req.Env.UID), string(req.Env.UID)
+	name, uid := nameOf(req), string(req.Env.UID)
 	p.notices.Delete(keyOf(req)) // Existing lists what an orphaned environment leaves behind
 	var out []string
 	sec, err := p.ownedPassword(ctx, s.Connection.SecretNamespace, name, req.Env)

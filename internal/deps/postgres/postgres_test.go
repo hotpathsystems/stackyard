@@ -286,9 +286,10 @@ func req(uid string, mutate func(*v1.PostgresClassSpec)) deps.Request {
 		mutate(s)
 	}
 	return deps.Request{
-		Env:   env(uid),
-		Dep:   v1.RevisionDependency{Name: "postgres", ClassName: "pg-logical", BindingSecretName: "postgres-binding"},
-		Class: v1.DependencyClass{Spec: v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: s}},
+		Env:         env(uid),
+		Dep:         v1.RevisionDependency{Name: "postgres", ClassName: "pg-logical", BindingSecretName: "postgres-binding"},
+		Class:       v1.DependencyClass{Spec: v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: s}},
+		LegacyNames: true, // most tests name things with Name(uid)
 	}
 }
 

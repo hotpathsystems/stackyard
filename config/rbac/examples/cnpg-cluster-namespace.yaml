@@ -4,7 +4,7 @@
 # the Helm chart: the manager's own ClusterRole has no access to CNPG objects or
 # Secrets, so a cluster only becomes usable once an admin binds this Role.
 #
-# - CNPG objects: Database and DatabaseRole (one of each per environment),
+# - CNPG objects: Database and DatabaseRole (one of each per postgres dependency of an environment),
 #   and the Cluster, read-only.
 # - Secrets: `get` the two named ones (the superuser credentials, and the CA
 #   certificate used to verify the server; the CA Secret also holds the CA's key,

@@ -59,6 +59,15 @@ func target(s v1.DependencyClassSpec) string {
 	return string(s.Type)
 }
 
+// legacyNames reports whether the dependency is recorded without scoped names
+// (by an earlier release). Such a dependency keeps them, including when its
+// class is renamed on the same target; any other dependency is scoped.
+func legacyNames(env *v1.Environment, name string, class v1.DependencyClassSpec) bool {
+	return slices.ContainsFunc(env.Status.Dependencies, func(o v1.ProvisionedDependency) bool {
+		return o.Name == name && target(o.Class) == target(class) && !o.ScopedNames
+	})
+}
+
 func sameDependency(a, b v1.ProvisionedDependency) bool {
 	return a.Name == b.Name && a.ClassName == b.ClassName && target(a.Class) == target(b.Class)
 }
@@ -72,7 +81,8 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 	map[string]map[string][]byte, []networkingv1.NetworkPolicyEgressRule, *ctrl.Result, error) {
 	var want []v1.ProvisionedDependency
 	for _, d := range rdeps {
-		want = append(want, v1.ProvisionedDependency{Name: d.Name, ClassName: d.ClassName, Class: classes[d.ClassName].Spec})
+		want = append(want, v1.ProvisionedDependency{Name: d.Name, ClassName: d.ClassName, Class: classes[d.ClassName].Spec,
+			ScopedNames: !legacyNames(env, d.Name, classes[d.ClassName].Spec)})
 	}
 	if len(want) == 0 && len(env.Status.Dependencies) == 0 {
 		setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonNoDependencies, "the System declares no dependencies")
@@ -89,7 +99,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 	}
 	if err := r.record(ctx, env, orig, want); err != nil {
 		failed("DependencyRecord")
-		stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed, "recording dependencies failed (details in the manager log)")
+		stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed, recordFailure(err))
 		r.log().Error("record dependencies", "environment", env.Name, "err", err)
 		return nil, nil, &ctrl.Result{}, fmt.Errorf("record dependencies: %w", err)
 	}
@@ -114,7 +124,8 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		if err := p.Preflight(ctx, class); err != nil {
 			return fail(err)
 		}
-		b, err := p.Provision(ctx, deps.Request{Env: env, Dep: d, Class: class})
+		rq := deps.Request{Env: env, Dep: d, Class: class, LegacyNames: legacyNames(env, d.Name, class.Spec)}
+		b, err := p.Provision(ctx, rq)
 		var pending *deps.PendingError
 		switch {
 		case errors.As(err, &pending):
@@ -124,7 +135,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		default:
 			data[d.BindingSecretName] = b
 			if n, ok := p.(deps.Noter); ok {
-				if msg := n.Notice(deps.Request{Env: env, Dep: d, Class: class}); msg != "" && !slices.Contains(notices, msg) {
+				if msg := n.Notice(rq); msg != "" && !slices.Contains(notices, msg) {
 					notices = append(notices, msg)
 				}
 			}
@@ -158,10 +169,14 @@ func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig
 			res, err := r.depFailure(env, rec.Name, deps.Errorf(v1.ReasonDependencyFailed, "no provider for class type %q to remove the old dependency", rec.Class.Type))
 			return &res, err
 		}
-		// Dependencies on the same target share what the provider made for the
-		// environment (one database and role per cluster): tearing it down while
-		// another wanted dependency uses it would destroy that one's data.
-		shared := slices.ContainsFunc(want, func(w v1.ProvisionedDependency) bool { return target(w.Class) == target(rec.Class) })
+		// A dependency with the same name on the same target (a class change)
+		// uses what the provider made for this one, and so do all dependencies
+		// recorded without scoped names (one database and role per
+		// environment): tearing it down while another wanted dependency uses it
+		// would destroy that one's data.
+		shared := slices.ContainsFunc(want, func(w v1.ProvisionedDependency) bool {
+			return target(w.Class) == target(rec.Class) && (w.Name == rec.Name || !w.ScopedNames && !rec.ScopedNames)
+		})
 		if !shared {
 			err := p.Deprovision(ctx, requestFor(env, rec))
 			switch {
@@ -178,7 +193,7 @@ func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig
 		if err := r.writeDependencies(ctx, env, orig, keep); err != nil {
 			failed("DependencyRecord")
 			r.log().Error("forget dependency", "environment", env.Name, "dependency", rec.Name, "err", err)
-			stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed, "recording dependencies failed (details in the manager log)")
+			stop(env, CondDependenciesReady, metav1.ConditionFalse, v1.ReasonDependencyFailed, recordFailure(err))
 			return &ctrl.Result{}, fmt.Errorf("forget dependency %q: %w", rec.Name, err)
 		}
 		if !slices.ContainsFunc(want, func(w v1.ProvisionedDependency) bool { return w.Name == rec.Name }) && env.Status.Namespace != "" {
@@ -195,9 +210,10 @@ func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig
 
 func requestFor(env *v1.Environment, rec v1.ProvisionedDependency) deps.Request {
 	return deps.Request{
-		Env:   env,
-		Dep:   v1.RevisionDependency{Name: rec.Name, ClassName: rec.ClassName, BindingSecretName: rec.Name + "-binding"},
-		Class: v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: rec.ClassName}, Spec: rec.Class},
+		Env:         env,
+		Dep:         v1.RevisionDependency{Name: rec.Name, ClassName: rec.ClassName, BindingSecretName: rec.Name + "-binding"},
+		Class:       v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: rec.ClassName}, Spec: rec.Class},
+		LegacyNames: !rec.ScopedNames,
 	}
 }
 
@@ -266,15 +282,39 @@ func (r *EnvironmentReconciler) record(ctx context.Context, env, orig *v1.Enviro
 	return r.writeDependencies(ctx, env, orig, all)
 }
 
+// errScopedNamesLost is returned when the API server dropped scopedNames from
+// what was written: the Environment CRD predates the field.
+var errScopedNamesLost = errors.New("Environment CRD is missing status.dependencies[].scopedNames; upgrade the CRD") //nolint:revive,staticcheck // shown to users as a condition message
+
+// recordFailure is the condition message for a failed write of status.dependencies.
+func recordFailure(err error) string {
+	if errors.Is(err, errScopedNamesLost) {
+		return err.Error()
+	}
+	return "recording dependencies failed (details in the manager log)"
+}
+
 // writeDependencies patches status.dependencies immediately. orig is
 // advanced so the reconcile's final, optimistically locked status patch does
-// not conflict with this one.
+// not conflict with this one. The result is read back: a scoped record that
+// comes back unscoped would read as a legacy one from now on, so the write is
+// undone and refused.
 func (r *EnvironmentReconciler) writeDependencies(ctx context.Context, env, orig *v1.Environment, list []v1.ProvisionedDependency) error {
 	// Patch a copy: the response would overwrite the conditions set so far in env.
 	tmp := env.DeepCopy()
-	tmp.Status.Dependencies = list
+	tmp.Status.Dependencies = slices.Clone(list)
 	if err := r.Status().Patch(ctx, tmp, client.MergeFrom(env.DeepCopy())); err != nil {
 		return err
+	}
+	if slices.ContainsFunc(list, func(w v1.ProvisionedDependency) bool {
+		return w.ScopedNames && !slices.ContainsFunc(tmp.Status.Dependencies, func(o v1.ProvisionedDependency) bool { return sameDependency(o, w) && o.ScopedNames })
+	}) {
+		undo := tmp.DeepCopy()
+		undo.Status.Dependencies = env.Status.Dependencies
+		if r.Status().Patch(ctx, undo, client.MergeFrom(tmp)) == nil { // best effort: the error below stops the reconcile
+			env.ResourceVersion, orig.ResourceVersion = undo.ResourceVersion, undo.ResourceVersion
+		}
+		return errScopedNamesLost
 	}
 	env.Status.Dependencies = list
 	env.ResourceVersion, orig.ResourceVersion = tmp.ResourceVersion, tmp.ResourceVersion

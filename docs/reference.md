@@ -87,7 +87,7 @@ Status fields:
 | `status.observedExtend` | string | The `stackyard.dev/extend` value `ttlAnchorTime` was set for. |
 | `status.lastWarningThreshold` | duration | The smallest TTL warning threshold (`24h` or `1h`) an `ExpiringSoon` event was already sent for. |
 | `status.inventory` | list, max 1000 | Objects applied to the cluster, each with `group` (optional), `version`, `kind` and `name`. Used for pruning and teardown. |
-| `status.dependencies` | list, keyed by `name`, max 64 | Dependencies stackyard has started provisioning, with the class name and a snapshot of that class. Written before the provider is first called, so teardown deprovisions exactly these. |
+| `status.dependencies` | list, keyed by `name`, max 64 | Dependencies stackyard has started provisioning, with the class name and a snapshot of that class. Written before the provider is first called, so teardown deprovisions exactly these. `scopedNames` is true when the provider names what it creates from the environment and the dependency name; it is unset on records written by earlier releases, which keep their names (see [dependencies](dependencies.md#naming-and-upgrades)). |
 
 ### EnvironmentRevision
 
@@ -120,13 +120,13 @@ CEL rule: exactly one of `postgres` or `external` must be set, and it must match
 | --- | --- | --- | --- | --- | --- |
 | `spec.type` | enum | yes | none | `postgres` or `external` | Kind of dependency. |
 | `spec.maxEnvironments` | integer (int32) | no | unlimited (apart from the cluster-wide limit) | min 1 | Caps the number of Environments that may use this class. |
-| `spec.postgres.clusterName` | string | with `clusterNamespace` | none | min 1 char | CloudNativePG mode: the `Cluster` name. Set both or neither. |
+| `spec.postgres.clusterName` | string | with `clusterNamespace` | none | min 1 char | CloudNativePG mode: the `Cluster` name. Set both, and only when `connection` is unset. |
 | `spec.postgres.clusterNamespace` | string | with `clusterName` | none | min 1 char | CloudNativePG mode: the `Cluster` namespace. |
 | `spec.postgres.connection.secretName` | string | yes, in direct mode | none | min 1 char | Direct mode: Secret holding the admin connection. |
 | `spec.postgres.connection.secretNamespace` | string | yes, in direct mode | none | min 1 char | Direct mode: namespace of that Secret. |
 | `spec.postgres.egress` | list, max 16 | direct mode only, and then required | none | see [egress entries](#egress-entries) | Destinations environment pods may reach. Only valid with `connection`. |
 | `spec.postgres.template` | string | no | none | | Admin-provided template database to copy. |
-| `spec.postgres.connectionLimit` | integer | no | `10` | min 1 | Connection limit of the role created per Environment. Counts against the cluster's connection budget. |
+| `spec.postgres.connectionLimit` | integer | no | `10` | min 1 | Connection limit of the role created per postgres dependency of an Environment. Counts against the cluster's connection budget. |
 | `spec.postgres.statementTimeout` | duration | no | none | at least `1ms` | Role-level `statement_timeout`. |
 | `spec.postgres.lockTimeout` | duration | no | none | at least `1ms` | Role-level `lock_timeout`. |
 | `spec.postgres.idleInTransactionSessionTimeout` | duration | no | none | at least `1ms` | Role-level `idle_in_transaction_session_timeout`. |

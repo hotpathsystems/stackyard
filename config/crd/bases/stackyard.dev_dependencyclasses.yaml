@@ -117,14 +117,15 @@ spec:
                 type: integer
               postgres:
                 description: |-
-                  PostgresClassSpec provisions a logical database per Environment, either on a
+                  PostgresClassSpec provisions a logical database per postgres dependency of an
+                  Environment, either on a
                   shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
                   Postgres reachable with an admin connection Secret (connection and egress:
                   Cloud SQL, AlloyDB, RDS, a plain server).
                 properties:
                   clusterName:
                     description: ClusterName and ClusterNamespace name the CloudNativePG
-                      Cluster. Both or neither.
+                      Cluster. Both, and only when connection is unset.
                     minLength: 1
                     type: string
                   clusterNamespace:
@@ -150,7 +151,7 @@ spec:
                     default: 10
                     description: |-
                       ConnectionLimit is the connection limit of the role created for each
-                      Environment. It counts against the cluster's connection budget. Defaults to 10.
+                      postgres dependency of an Environment. It counts against the cluster's connection budget. Defaults to 10.
                     format: int32
                     minimum: 1
                     type: integer
@@ -214,7 +215,9 @@ spec:
                     - message: duration must be at least 1ms
                       rule: duration(self) >= duration('1ms')
                   poolerServiceName:
-                    description: PoolerServiceName adds a second DSN to the binding.
+                    description: |-
+                      PoolerServiceName adds a second DSN to the binding. CloudNativePG mode
+                      only. Rejected with connection.
                     type: string
                   reserveConnections:
                     description: |-

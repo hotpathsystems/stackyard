@@ -47,6 +47,8 @@ type Request struct {
 	Env   *v1.Environment
 	Dep   v1.RevisionDependency
 	Class v1.DependencyClass
+	// LegacyNames keeps names derived from the Environment alone (see docs/dependencies.md); the zero value is the current scheme.
+	LegacyNames bool
 }
 
 // PendingError is returned by Provision while the dependency is still being
