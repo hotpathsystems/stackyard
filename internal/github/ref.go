@@ -65,7 +65,7 @@ type PRHead struct {
 // conditional request that GitHub does not count against the rate limit.
 type RefClient struct {
 	BaseURL string
-	Token   string
+	Token   TokenSource // optional
 	// HTTP is required and must have a Timeout (it bounds shared fetches).
 	HTTP *http.Client
 	// RateLimitRemaining, if set, receives X-RateLimit-Remaining from every response.

@@ -138,10 +138,7 @@ func (v Violation) String() string { return fmt.Sprintf("%s %q: %s", v.Kind, v.N
 func validate(o *unstructured.Unstructured, in Input) []Violation {
 	ns := in.Namespace
 	gvk := o.GroupVersionKind()
-	key := gvk.Version + "/" + gvk.Kind
-	if gvk.Group != "" {
-		key = gvk.Group + "/" + key
-	}
+	key := gvkKey(gvk)
 	var v []Violation
 	add := func(rule Rule, format string, a ...any) {
 		v = append(v, Violation{Rule: rule, Kind: key, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})
@@ -189,7 +186,7 @@ func validate(o *unstructured.Unstructured, in Input) []Violation {
 		}
 	}
 	if isRBAC {
-		v = append(v, validateRBAC(o, key, rbac, ns, in.Custom)...)
+		v = append(v, validateRBAC(o, key, rbac, ns, in.Custom, in.BindableClusterRoles)...)
 	}
 	if isCustom {
 		v = append(v, validateCustom(o, key, custom, in)...)
@@ -440,7 +437,7 @@ func validateRoleGrants(o *unstructured.Unstructured, key string, custom map[str
 // validateRBAC applies the ChartPolicy rules (docs/writing-charts.md#what-gets-refused) to
 // one RBAC object. How much a Role may grant is not checked here: the apply
 // identity's ceiling bounds it when it is applied.
-func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, ns string, custom map[string]CustomKind) []Violation {
+func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, ns string, custom map[string]CustomKind, bindable []string) []Violation {
 	var v []Violation
 	add := func(rule Rule, format string, a ...any) {
 		v = append(v, Violation{Rule: rule, Kind: key, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})
@@ -478,8 +475,9 @@ func validateRBAC(o *unstructured.Unstructured, key string, kind v1.ChartKind, n
 		switch {
 		case kind == v1.ChartKindRoleBinding && ref.Kind == "Role":
 		case clusterRef:
+		case kind == v1.ChartKindRoleBinding && ref.Kind == "ClusterRole" && slices.Contains(bindable, ref.Name): // namespaced: the grant stays in this namespace
 		case kind == v1.ChartKindRoleBinding:
-			add(RuleRoleRef, "roleRef must be a Role in the environment namespace or a ClusterRole named with the clusterPrefix %q", prefix)
+			add(RuleRoleRef, "roleRef must be a Role in the environment namespace, a ClusterRole named with the clusterPrefix %q, or a ClusterRole a ChartPolicy lists in bindableClusterRoles", prefix)
 		default:
 			add(RuleRoleRef, "roleRef must be a ClusterRole named with the clusterPrefix %q", prefix)
 		}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -35,8 +36,14 @@ const (
 type Input struct {
 	Environment string
 	Namespace   string
-	Image       string            // <repository>@<digest>
-	Bindings    map[string]string // dependency name -> Secret name
+	Image       string // <repository>@<digest>
+	// Images maps each declared repository (primary and extra images) to its
+	// digest. Render pins the containers of these repositories.
+	Images   map[string]string
+	Bindings map[string]string // dependency name -> Secret name
+	// Values are merged over the chart's defaults (values files, then inline
+	// values); the stackyard key is always stackyard's own.
+	Values map[string]any
 	// System is "<namespace>/<name>" for refusal messages; AllowRBAC the RBAC
 	// kinds the System's ChartPolicies allow (none: the v0.1 allowlist only).
 	System    string
@@ -45,6 +52,8 @@ type Input struct {
 	Preview PreviewInput
 	// Custom are the ChartPolicy custom kinds, keyed by "group/version/Kind".
 	Custom map[string]CustomKind
+	// BindableClusterRoles are existing ClusterRoles a RoleBinding may reference.
+	BindableClusterRoles []string
 }
 
 // PreviewInput is the cluster's preview Ingress fence for one environment.
@@ -98,7 +107,11 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 	for k, v := range in.Bindings {
 		bindings[k] = v
 	}
-	overlay := map[string]any{"stackyard": map[string]any{
+	overlay := maps.Clone(in.Values)
+	if overlay == nil {
+		overlay = map[string]any{}
+	}
+	overlay["stackyard"] = map[string]any{
 		"environment":  in.Environment,
 		"namespace":    in.Namespace,
 		"image":        in.Image,
@@ -107,7 +120,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 		"ingressClass": in.Preview.Class,
 		// Charts name cluster-scoped objects {{ .Values.stackyard.clusterPrefix | default "" }}<name>.
 		"clusterPrefix": in.Namespace + "-",
-	}}
+	}
 	vals, err := chartutil.ToRenderValues(chrt, overlay, common.ReleaseOptions{Name: in.Environment, Namespace: in.Namespace, IsInstall: true, Revision: 1}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("compute values: %w", err)
@@ -134,6 +147,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 		violations []Violation
 		total      int
 	)
+	pinned := normalizeImages(in.Images)
 	for _, n := range names {
 		if !strings.HasSuffix(n, ".yaml") && !strings.HasSuffix(n, ".yml") {
 			continue // NOTES.txt etc.
@@ -147,6 +161,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 			return nil, fmt.Errorf("%s: %w", n, err)
 		}
 		for _, o := range docs {
+			pinImages(o, in, pinned)
 			violations = append(violations, validate(o, in)...)
 			objs = append(objs, o)
 		}

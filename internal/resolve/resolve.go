@@ -103,16 +103,23 @@ type Refs interface {
 }
 
 // Images turns repository:tag into a digest (registry.Client).
-type Images interface {
+type Images interface { //nolint:iface // same shape as Archives, different dependency
 	Digest(ctx context.Context, imageRef string) (string, error)
 }
 
+// Archives pins an external chart archive (github.ArchiveClient).
+type Archives interface { //nolint:iface // same shape as Images, different dependency
+	Digest(ctx context.Context, url string) (string, error)
+}
+
 // Deps are what Resolve needs from the outside world. Refs and Images may be
-// nil when everything is pinned by commit and imageDigest.
+// nil when everything is pinned by commit and imageDigest; Archives when no
+// component uses an external chart.
 type Deps struct {
-	Refs   Refs
-	Images Images
-	Tag    *template.Template // image tag template; DefaultTagTemplate when nil
+	Refs     Refs
+	Images   Images
+	Archives Archives
+	Tag      *template.Template // image tag template; DefaultTagTemplate when nil
 }
 
 // NewTagTemplate parses an image tag template over .Commit and .ShortCommit
@@ -235,24 +242,47 @@ func resolveComponent(ctx context.Context, c v1.SystemComponent, o v1.ComponentO
 	if !commitRE.MatchString(commit) {
 		return v1.RevisionComponent{}, fmt.Errorf("%w: commit %q is not 40 hex characters", github.ErrInvalidRef, commit)
 	}
-	digest := o.ImageDigest
-	if digest == "" {
+	lookup := func(repo string) (string, error) {
 		if deps.Images == nil {
-			return v1.RevisionComponent{}, errors.New("no registry client configured")
+			return "", errors.New("no registry client configured")
 		}
 		t, err := renderTag(tag, commit)
 		if err != nil {
-			return v1.RevisionComponent{}, err
+			return "", err
 		}
-		if digest, err = deps.Images.Digest(ctx, c.Image+":"+t); err != nil {
+		return deps.Images.Digest(ctx, repo+":"+t)
+	}
+	digest := o.ImageDigest
+	if digest == "" {
+		var err error
+		if digest, err = lookup(c.Image); err != nil {
 			return v1.RevisionComponent{}, err
 		}
 	}
-	return v1.RevisionComponent{
+	rc := v1.RevisionComponent{
 		Name:        c.Name,
 		ChartSource: v1.ChartSource{Repo: c.Repo, Commit: commit, Path: c.ChartPath},
 		Image:       v1.RevisionImage{Repository: c.Image, Digest: digest},
-	}, nil
+		Values:      c.Values,
+	}
+	for _, repo := range slices.Sorted(slices.Values(c.ExtraImages)) {
+		d, err := lookup(repo)
+		if err != nil {
+			return v1.RevisionComponent{}, err
+		}
+		rc.ExtraImages = append(rc.ExtraImages, v1.RevisionImage{Repository: repo, Digest: d})
+	}
+	if ch := c.Chart; ch != nil {
+		if deps.Archives == nil {
+			return v1.RevisionComponent{}, fmt.Errorf("%w: chart.url needs the manager flag --chart-url-prefix (Helm value chartUrlPrefixes), which is unset", github.ErrInvalidRef)
+		}
+		d, err := deps.Archives.Digest(ctx, ch.URL)
+		if err != nil {
+			return v1.RevisionComponent{}, err
+		}
+		rc.ChartSource.Archive = &v1.ChartArchive{URL: ch.URL, Digest: d, ValuesFiles: ch.ValuesFiles, TemplateFiles: ch.TemplateFiles}
+	}
+	return rc, nil
 }
 
 // hashVersion prefixes the hashed bytes. Bump it if the encoding ever has to

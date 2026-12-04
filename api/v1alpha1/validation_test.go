@@ -232,6 +232,10 @@ func TestSystem(t *testing.T) {
 		{"image with tag", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "ghcr.io/acme/api:v1" })), "without tag or digest"},
 		{"image with digest", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "ghcr.io/acme/api@" + dig })), "without tag or digest"},
 		{"image with registry port ok", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.Image = "localhost:5000/acme/api" })), ""},
+		{"extraImages repeats image", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{c.Image} })), "must not repeat image"},
+		{"extraImages with tag", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{"ghcr.io/a/b:1"} })), "without tag or digest"},
+		{"extraImages with digest", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{"ghcr.io/a/b@" + dig} })), "without tag or digest"},
+		{"extraImages empty entry", sys(mod(comp("api"), func(c *v1.SystemComponent) { c.ExtraImages = []string{""} })), "should be at least 1"},
 		{"uppercase component name", sys(comp("API")), "should match"},
 		{"uppercase dependency name", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("PG", "a", "a")}}, "should match"},
 		{"empty defaultClass", v1.SystemSpec{Dependencies: []v1.SystemDependency{dep("pg", "", "a")}}, "should be at least 1"},
@@ -361,6 +365,12 @@ func TestEnvironmentRevision(t *testing.T) {
 		{"empty path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "" }, "should be at least 1"},
 		{"absolute path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "/x" }, "path must be relative"},
 		{"dotdot path", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].ChartSource.Path = "../x" }, "path must be relative"},
+		{"archive valuesFiles dotdot", func(r *v1.EnvironmentRevision) {
+			r.Spec.Components[0].ChartSource.Archive = &v1.ChartArchive{URL: "https://x.io/c.tgz", Digest: "sha256:" + strings.Repeat("a", 64), ValuesFiles: []string{"../x"}}
+		}, "paths must be relative"},
+		{"archive templateFiles empty entry", func(r *v1.EnvironmentRevision) {
+			r.Spec.Components[0].ChartSource.Archive = &v1.ChartArchive{URL: "https://x.io/c.tgz", Digest: "sha256:" + strings.Repeat("a", 64), TemplateFiles: []string{""}}
+		}, "should be at least 1"},
 		{"empty image repository", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Image.Repository = "" }, "should be at least 1"},
 		{"image repository with tag", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Image.Repository = "ghcr.io/a/b:v1" }, "without tag or digest"},
 		{"bad component name", func(r *v1.EnvironmentRevision) { r.Spec.Components[0].Name = "Api" }, "should match"},
@@ -421,6 +431,9 @@ func TestEnvironmentRevision(t *testing.T) {
 func TestChartPolicy(t *testing.T) {
 	needEnv(t)
 	sel := v1.ChartPolicySelector{Namespaces: []string{"team"}}
+	bindable := func(n ...string) v1.ChartPolicySpec {
+		return v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"RoleBinding"}, CeilingClusterRole: "stackyard-ceiling-x", BindableClusterRoles: n}
+	}
 	tests := []struct {
 		name    string
 		spec    v1.ChartPolicySpec
@@ -458,6 +471,17 @@ func TestChartPolicy(t *testing.T) {
 		{"custom duplicate kind", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("traefik.io/v1alpha1/IngressRoute"), ck("traefik.io/v1alpha1/IngressRoute")}, CeilingClusterRole: "stackyard-ceiling-x"}, "Duplicate value"},
 		{"custom no rules", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{{Kind: "traefik.io/v1alpha1/IngressRoute"}}, CeilingClusterRole: "stackyard-ceiling-x"}, "rules"},
 		{"custom empty list", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"Role"}, CustomKinds: []v1.CustomKind{}, CeilingClusterRole: "stackyard-ceiling-x"}, ""},
+		{"bindable ok", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"RoleBinding"}, CeilingClusterRole: "stackyard-ceiling-x", BindableClusterRoles: []string{"agones-sdk", "team.gs-allocate"}}, ""},
+		{"bindable cluster-admin", bindable("cluster-admin"), "must not be a reserved name"},
+		{"bindable admin", bindable("admin"), "must not be a reserved name"},
+		{"bindable edit", bindable("edit"), "must not be a reserved name"},
+		{"bindable system:", bindable("system:controller:x"), "bindableClusterRoles"},
+		{"bindable stackyard-", bindable("stackyard-env-apply"), "must not be a reserved name"},
+		{"bindable ceiling suffix", bindable("sy-12345678-a-ceiling"), "must not be a reserved name"},
+		{"bindable rbac-writer suffix", bindable("sy-12345678-a-rbac-writer"), "must not be a reserved name"},
+		{"bindable not a DNS name", bindable("Bad_Name"), "bindableClusterRoles"},
+		{"bindable duplicate", bindable("a", "a"), "Duplicate value"},
+		{"bindable too many", bindable(manyNames(17)...), "bindableClusterRoles"},
 		{"no namespaces", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: []string{}}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at least 1"},
 	}
 	for _, tc := range tests {

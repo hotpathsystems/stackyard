@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/v1/google"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -92,6 +94,59 @@ func loadToken(path string) (string, error) {
 	return token, nil
 }
 
+// githubAuth picks the GitHub credential: a GitHub App when --github-app-id is
+// set (installation tokens minted and renewed by stackyard), otherwise the
+// optional static token file.
+func githubAuth(apiURL, tokenFile string, appID, installID int64, keyFile string) (github.TokenSource, error) {
+	if appID == 0 {
+		if installID != 0 || keyFile != "" {
+			return nil, errors.New("--github-app-installation-id and --github-app-key-file need --github-app-id")
+		}
+		token, err := loadToken(tokenFile)
+		if err != nil {
+			return nil, err
+		}
+		return github.StaticToken(token), nil
+	}
+	if tokenFile != "" {
+		return nil, errors.New("--github-token-file and --github-app-id are mutually exclusive")
+	}
+	if installID == 0 || keyFile == "" {
+		return nil, errors.New("--github-app-id needs --github-app-installation-id and --github-app-key-file")
+	}
+	pemBytes, err := os.ReadFile(keyFile) //nolint:gosec // G304: the operator supplies this path by flag
+	if err != nil {
+		return nil, fmt.Errorf("read github app key: %w", err)
+	}
+	key, err := github.ParseAppKey(pemBytes)
+	if err != nil {
+		return nil, err
+	}
+	app := &github.App{BaseURL: apiURL, AppID: appID, InstallationID: installID, Key: key, HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return app.Token, nil
+}
+
+// splitList splits a comma-separated flag, trimming spaces and dropping empties.
+func splitList(s string) []string {
+	var out []string
+	for p := range strings.SplitSeq(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// archiveClient returns the external chart client, or nil when no
+// --chart-url-prefix is set (a System naming a chart URL then fails to resolve).
+func archiveClient(prefixes string) *github.ArchiveClient {
+	allowed := splitList(prefixes)
+	if len(allowed) == 0 {
+		return nil
+	}
+	return &github.ArchiveClient{HTTP: &http.Client{Timeout: time.Minute}, Allowed: allowed}
+}
+
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
 // Annotations are exact keys teams may set on their Ingress; keys that let an
 // Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
@@ -153,12 +208,16 @@ func run() error {
 		maxConcurrent = flag.Int("max-concurrent-reconciles", 4, "concurrent Environment reconciles")
 		githubAPI     = flag.String("github-api-url", "https://api.github.com", "GitHub API base URL")
 		insecureGH    = flag.Bool("allow-insecure-github", false, "allow a non-https --github-api-url (tests only)")
-		githubToken   = flag.String("github-token-file", "", "file holding a GitHub token (optional)")
+		githubToken   = flag.String("github-token-file", "", "file holding a GitHub token (optional; not with --github-app-id)")
+		ghAppID       = flag.Int64("github-app-id", 0, "authenticate as this GitHub App (with --github-app-installation-id and --github-app-key-file)")
+		ghAppInstall  = flag.Int64("github-app-installation-id", 0, "the GitHub App's installation ID")
+		ghAppKey      = flag.String("github-app-key-file", "", "file holding the GitHub App's PEM private key")
 		quotaPods     = flag.String("env-quota-pods", "50", "ResourceQuota pods per environment namespace")
 		quotaCPU      = flag.String("env-quota-requests-cpu", "8", "ResourceQuota requests.cpu per environment namespace")
 		quotaMemory   = flag.String("env-quota-requests-memory", "16Gi", "ResourceQuota requests.memory per environment namespace")
 		tagTemplate   = flag.String("image-tag-template", resolve.DefaultTagTemplate, "image tag template over .Commit and .ShortCommit")
 		resolveWait   = flag.Duration("resolution-timeout", controller.DefaultResolutionTimeout, "how long an image may be missing before Resolved reports ResolutionTimedOut")
+		chartURLs     = flag.String("chart-url-prefix", "", "comma-separated https URL prefixes external chart archives may be fetched from (empty: none)")
 		allowedRegs   = flag.String("allowed-registries", "ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io", "comma-separated registry hosts images may be looked up on")
 		registryAuth  = flag.String("registry-auth-file", "", "Docker config JSON with registry credentials (optional; anonymous otherwise)")
 		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
@@ -222,21 +281,23 @@ func run() error {
 		return err
 	}
 	images := &registry.Client{Observe: controller.ObserveRegistryLookup}
-	for h := range strings.SplitSeq(*allowedRegs, ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			images.Allowed = append(images.Allowed, h)
-		}
-	}
+	images.Allowed = splitList(*allowedRegs)
+	// The auth file comes first; Google credentials (Workload Identity) are the
+	// fallback for *.pkg.dev and gcr.io. Other hosts stay anonymous without
+	// touching the metadata server.
+	keychains := []authn.Keychain{}
 	if *registryAuth != "" {
-		var warnings []string
-		if images.Keychain, warnings, err = registry.KeychainFromFile(*registryAuth); err != nil {
+		kc, warnings, err := registry.KeychainFromFile(*registryAuth)
+		if err != nil {
 			return err
 		}
 		for _, w := range warnings {
 			slog.Warn("registry auth file", "warning", w)
 		}
+		keychains = append(keychains, kc)
 	}
-	token, err := loadToken(*githubToken)
+	images.Keychain = authn.NewMultiKeychain(append(keychains, google.Keychain)...)
+	token, err := githubAuth(*githubAPI, *githubToken, *ghAppID, *ghAppInstall, *ghAppKey)
 	if err != nil {
 		return err
 	}
@@ -296,6 +357,7 @@ func run() error {
 			BaseURL: *githubAPI, Token: token, HTTP: &http.Client{Timeout: time.Minute},
 			RateLimitRemaining: controller.ObserveRateLimit,
 		},
+		Archives: archiveClient(*chartURLs),
 		Refs: &github.RefClient{
 			BaseURL: *githubAPI, Token: token, HTTP: &http.Client{Timeout: 30 * time.Second},
 			RateLimitRemaining: controller.ObserveRateLimit,

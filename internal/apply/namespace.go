@@ -158,7 +158,10 @@ func (a *Applier) apply(ctx context.Context, c client.Client, obj runtime.Object
 // guardrails, and returns the namespace name. egress is what the environment's
 // dependencies need reachable (allow-dependencies). It fails with
 // ErrNamespaceConflict if the namespace exists without this environment's UID label.
-func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egress []networkingv1.NetworkPolicyEgressRule) (string, error) {
+func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egress []networkingv1.NetworkPolicyEgressRule, podSecurity v1.PodSecurityLevel) (string, error) {
+	if podSecurity == "" {
+		podSecurity = v1.PodSecurityRestricted
+	}
 	ns := NamespaceName(env.UID, env.Name)
 	var reader client.Reader = a.Client
 	if a.Reader != nil {
@@ -193,8 +196,11 @@ func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egre
 				LabelEnvUID:                          string(env.UID),
 				LabelEnv:                             truncateLabel(env.Namespace + "." + env.Name),
 				LabelPreview:                         PreviewLabel(ns),
-				"pod-security.kubernetes.io/enforce": "restricted",
+				"pod-security.kubernetes.io/enforce": string(podSecurity),
 				"pod-security.kubernetes.io/enforce-version": "latest",
+				// Under baseline, restricted violations still show as warnings and audit events.
+				"pod-security.kubernetes.io/warn":  "restricted",
+				"pod-security.kubernetes.io/audit": "restricted",
 			}},
 		},
 		&networkingv1.NetworkPolicy{

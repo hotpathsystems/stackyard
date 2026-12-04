@@ -44,12 +44,51 @@ spec:
 | `allowKinds` | Any of `ServiceAccount`, `Role`, `RoleBinding`, `ClusterRole`, `ClusterRoleBinding`. Nothing else. |
 | `ceilingClusterRole` | Required if `customKinds` is set or any kind except ServiceAccount is allowed. Must not be set when only ServiceAccount is allowed. Must start with `stackyard-ceiling-`. |
 | `customKinds` | Covered below. Requires a ceiling. |
+| `bindableClusterRoles` | Optional, up to 16 names. Covered in [Bindable ClusterRoles](#bindable-clusterroles). |
 
 The CRD rejects a policy that breaks these rules. CRDs, webhooks, and every other cluster-scoped kind cannot be allowed.
 
+### Bindable ClusterRoles
+
+Some roles already exist in the cluster, such as the `agones-sdk` ClusterRole of Agones. A chart cannot name them in a `roleRef`, because they lack the environment prefix. List them in `bindableClusterRoles` and a chart's RoleBinding may reference them.
+
+- Only a RoleBinding may use them. The grant stays inside the environment namespace. A ClusterRoleBinding to one is still refused.
+- You create the ClusterRole. stackyard does not.
+- The CRD refuses `stackyard-*`, `system:*`, `*-ceiling`, `*-rbac-writer`, `cluster-admin`, `admin` and `edit`.
+- `RoleBinding` must be in `allowKinds`.
+- The ceiling must grant every rule of each bindable role. The ceiling may not hold `bind` (see below), so Kubernetes' escalation check wants the apply identity to hold the rules itself. If the ceiling is short, the binding is reported as `Deployed=False/ApplyForbidden`.
+
+A chart's own Roles still may not name a fenced custom group. A bindable ClusterRole is how a chart gets such access. For example, a traffic director needs to patch Agones GameServers and create allocations:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gs-allocate            # you make this one
+rules:
+  - apiGroups: [allocation.agones.dev]
+    resources: [gameserverallocations]
+    verbs: [create]
+  - apiGroups: [agones.dev]
+    resources: [gameservers]
+    verbs: [get, list, watch, patch]
+---
+apiVersion: stackyard.dev/v1alpha1
+kind: ChartPolicy
+metadata:
+  name: agones
+spec:
+  selector: {namespaces: [team]}
+  allowKinds: [RoleBinding]
+  bindableClusterRoles: [agones-sdk, gs-allocate]
+  ceilingClusterRole: stackyard-ceiling-agones   # must also grant the rules of both roles
+```
+
+The chart then has a RoleBinding with `roleRef: {kind: ClusterRole, name: agones-sdk}` and a ServiceAccount of the environment as subject.
+
 ### Combining policies
 
-Several ChartPolicies can match one System. Their `allowKinds` are unioned. Their ceilings are never merged:
+Several ChartPolicies can match one System. Their `allowKinds` and `bindableClusterRoles` are unioned, and `podSecurity: baseline` on any of them applies. Their ceilings are never merged:
 
 - If two matching policies name different ceilings, the System fails with `Resolved=False/PolicyConflict`. The message names the policies and the ceilings.
 - If the same custom kind is allowed by two matching policies, the System fails with `PolicyConflict`.
@@ -107,6 +146,20 @@ Charts may not render objects with these names. Those are listed in [writing-cha
 A policy applies to a System when the System's namespace is in `selector.namespaces`, and either `selector.systems` is empty or it lists the System's name. The match happens on every reconcile, so adding a new System to a selected namespace is enough to bring it under the policy.
 
 Name the `selector.namespaces` after the namespaces where your Systems live, not after the environments' workload namespaces.
+
+## Pod security level: podSecurity
+
+The workload namespace enforces the Pod Security Standard `restricted` by default. Set `podSecurity: baseline` for Systems whose pods cannot meet it, such as a chart that offers no `securityContext` setting, or a pod that gets a sidecar injected by an operator you do not control:
+
+```yaml
+spec:
+  selector: {namespaces: [games]}
+  podSecurity: baseline
+```
+
+`baseline` still refuses privileged pods, host namespaces, host paths and host ports, and stackyard's render checks still refuse privileged containers, an explicit `allowPrivilegeEscalation: true` and added capabilities. It is still a real weakening: pods may run as root, keep the default capabilities, run without a seccomp profile, and leave privilege escalation unset, so setuid binaries work. That applies to every pod in the namespace, including pods an operator creates for a custom kind.
+
+Because `baseline` on any matching policy wins, give such a policy a `selector.systems` list rather than selecting whole namespaces. stackyard always sets the namespace's `warn` and `audit` Pod Security labels to `restricted`, so pods that would fail `restricted` still show as API warnings and audit events. The enforced level is a namespace label: a policy change updates it on the next reconcile, and running pods are not restarted.
 
 ## Custom kinds
 

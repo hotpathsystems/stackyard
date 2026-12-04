@@ -44,6 +44,40 @@ func policyOf(name string, namespaces, systems []string, ceiling string, kinds .
 	}
 }
 
+func TestDecideBindableUnion(t *testing.T) {
+	a := policyOf("a", []string{"team"}, nil, "stackyard-ceiling-a", "RoleBinding")
+	a.Spec.BindableClusterRoles = []string{"agones-sdk", "gs-allocate"}
+	b := policyOf("b", []string{"team"}, nil, "stackyard-ceiling-a", "RoleBinding")
+	b.Spec.BindableClusterRoles = []string{"agones-sdk", "another"}
+	c := policyOf("c", []string{"elsewhere"}, nil, "stackyard-ceiling-a", "RoleBinding")
+	c.Spec.BindableClusterRoles = []string{"not-mine"}
+	d, err := decide("team", "shop", []v1.ChartPolicy{a, b, c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(d.Bindable); got != "[agones-sdk another gs-allocate]" {
+		t.Errorf("bindable = %s", got)
+	}
+}
+
+func TestDecidePodSecurity(t *testing.T) {
+	a := policyOf("a", []string{"team"}, nil, "")
+	d, err := decide("team", "shop", []v1.ChartPolicy{a})
+	if err != nil || d.PodSecurity != "restricted" {
+		t.Fatalf("default = %q, %v", d.PodSecurity, err)
+	}
+	b := policyOf("b", []string{"team"}, nil, "")
+	b.Spec.PodSecurity = "baseline"
+	c := policyOf("c", []string{"elsewhere"}, nil, "")
+	c.Spec.PodSecurity = "baseline"
+	if d, _ := decide("team", "shop", []v1.ChartPolicy{a, b}); d.PodSecurity != "baseline" {
+		t.Errorf("any baseline = %q", d.PodSecurity)
+	}
+	if d, _ := decide("team", "shop", []v1.ChartPolicy{a, c}); d.PodSecurity != "restricted" {
+		t.Errorf("non-matching baseline = %q", d.PodSecurity)
+	}
+}
+
 func TestDecide(t *testing.T) {
 	tests := []struct {
 		name     string

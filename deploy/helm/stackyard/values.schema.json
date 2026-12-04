@@ -54,8 +54,21 @@
       "properties": {
         "apiUrl": {"type": "string", "pattern": "^https?://.+"},
         "allowInsecure": {"type": "boolean"},
-        "tokenSecret": {"type": "string"}
+        "tokenSecret": {"type": "string"},
+        "app": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {"type": "integer", "minimum": 0},
+            "installationId": {"type": "integer", "minimum": 0},
+            "keySecret": {"type": "string"}
+          }
+        }
       }
+    },
+    "chartUrlPrefixes": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^https://[^\\s,]+$"}
     },
     "registry": {
       "type": "object",

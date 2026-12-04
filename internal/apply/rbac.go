@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -313,14 +314,38 @@ func (a *Applier) checkClusterObject(ctx context.Context, env *v1.Environment, o
 // environment's apply identity, so call it before its grants are narrowed;
 // cluster-scoped ones are deleted by the manager. Only objects carrying the
 // environment's label and UID go.
-func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []v1.ChartKind, allowedCustom []schema.GroupKind) (revoked, remaining []v1.InventoryRef, err error) {
-	return a.revokeWhere(ctx, env, ns, inv, func(r v1.InventoryRef) bool {
+func (a *Applier) RevokeKinds(ctx context.Context, env *v1.Environment, ns string, inv []v1.InventoryRef, allowed []v1.ChartKind, allowedCustom []schema.GroupKind, bindable []string) (revoked, remaining []v1.InventoryRef, err error) {
+	var getErr error
+	revoked, remaining, err = a.revokeWhere(ctx, env, ns, inv, func(r v1.InventoryRef) bool {
 		if v1.IsCustomGroup(r.Group) {
 			return !slices.Contains(allowedCustom, schema.GroupKind{Group: r.Group, Kind: r.Kind})
 		}
 		kind, isRBAC := RBACKind(r)
-		return isRBAC && !slices.Contains(allowed, kind)
+		if !isRBAC {
+			return false
+		}
+		if !slices.Contains(allowed, kind) {
+			return true
+		}
+		if kind != v1.ChartKindRoleBinding {
+			return false
+		}
+		// A RoleBinding to a ClusterRole the policy no longer lists as bindable.
+		var rb rbacv1.RoleBinding
+		if gerr := a.Client.Get(ctx, types.NamespacedName{Namespace: ns, Name: r.Name}, &rb); gerr != nil {
+			if !apierrors.IsNotFound(gerr) {
+				getErr = errors.Join(getErr, fmt.Errorf("RoleBinding %q: %w", r.Name, gerr))
+			}
+			return false
+		}
+		// The chart's own ClusterRoles carry the clusterPrefix and stay bindable.
+		return rb.RoleRef.Kind == "ClusterRole" && !strings.HasPrefix(rb.RoleRef.Name, ns+"-") && !slices.Contains(bindable, rb.RoleRef.Name)
 	})
+	if err != nil {
+		return nil, inv, err
+	}
+	// Report what was revoked even when a lookup failed, so its event is not lost.
+	return revoked, remaining, getErr
 }
 
 // DropIngresses deletes the inventory's Ingresses, like RevokeKinds: for a

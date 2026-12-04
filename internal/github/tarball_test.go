@@ -110,7 +110,7 @@ func TestFetchChart(t *testing.T) {
 				_, _ = w.Write(body)
 			}))
 			defer srv.Close()
-			c := &TarballClient{BaseURL: srv.URL, Token: "tok", MaxBytes: tc.maxBytes}
+			c := &TarballClient{BaseURL: srv.URL, Token: StaticToken("tok"), MaxBytes: tc.maxBytes}
 			got, err := c.FetchChart(t.Context(), "o/r", sha, tc.dir)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

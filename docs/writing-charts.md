@@ -24,7 +24,7 @@ Limits:
 | Files in the chart archive | 2000 |
 | One file in the chart archive | 5 MiB |
 
-Links, devices and nested archives in the chart archive are rejected. If nothing exists under `chartPath`, the Environment reports `Resolved=False/ChartNotFound`.
+Links, devices and nested archives in the chart archive are rejected. If nothing exists under `chartPath`, the Environment reports `Deployed=False/ChartNotFound` (an external chart archive, a System `chart.url`, that holds no files or answers 404 reports `Resolved=False/ChartNotFound` instead).
 
 Helm hooks are refused. Any object with a `helm.sh/hook` annotation fails the render.
 
@@ -44,7 +44,7 @@ stackyard injects seven values under `.Values.stackyard` into every chart. Your 
 
 ### image
 
-Every container image must come from `stackyard.image`:
+Use `stackyard.image` for the primary image:
 
 ```yaml
 containers:
@@ -53,6 +53,10 @@ containers:
 ```
 
 The value is already pinned by digest. How it is chosen is covered in [Images](#images).
+
+You do not have to use it. stackyard pins every declared image after rendering. Declared images are the System component's `image` and its `extraImages`. Write `image: "<repository>:<tag>"` and stackyard rewrites it to `<repository>@sha256:<digest>`, whatever tag or digest the chart wrote. This covers containers and initContainers, in workloads and in custom kinds. A shared chart can use its normal tags, and an init container can run a second declared image.
+
+An image from any other repository is left as written. If it is not pinned by digest, the chart is refused.
 
 ### bindings
 
@@ -100,6 +104,41 @@ Outside stackyard the name becomes `informer`. Inside stackyard it becomes `sy-<
 
 You can also set defaults under `stackyard:` in your chart's `values.yaml`. stackyard's injected values replace them when it renders.
 
+## A shared chart from a Helm repository
+
+Some teams deploy every service with one shared chart and keep only values files in each repo. A component can render that chart directly. Set `chart.url` to the packaged chart and point `chartPath` at the directory holding the repo's values files:
+
+```yaml
+components:
+  - name: api
+    repo: acme/api
+    defaultRef: main
+    chartPath: deploy/helm            # values files and extra templates, no Chart.yaml
+    image: ghcr.io/acme/api
+    extraImages: [ghcr.io/acme/api-migrations]
+    chart:
+      url: https://charts.example.com/charts/service-1.4.0.tgz
+      valuesFiles: [values.yaml, dev.yaml]
+      templateFiles: ["raw_*.yaml"]
+    values:
+      namespace: ${stackyard.namespace}
+      image: {tag: ${stackyard.commit}}
+      ingress: {enabled: false}
+```
+
+The manager must allow the URL with `--chart-url-prefix` (Helm value `chartUrlPrefixes`). The archive's sha256 is recorded in each EnvironmentRevision, so a chart republished under the same URL does not change running environments. A new revision with the changed archive is needed for that.
+
+Values are layered in this order, each over the one before:
+
+1. The archive's own `values.yaml`.
+2. Each file in `chart.valuesFiles`, in order.
+3. The component's `values`, with the `${stackyard.*}` placeholders replaced.
+4. The injected `stackyard` map.
+
+Files matching `chart.templateFiles` are added to the archive's `templates/` under their base name. A file that would replace one of the archive's templates fails the render, as does a pattern that matches nothing.
+
+Lists replace lists, as in Helm, so overriding one entry of a list in a values file means restating the whole list in `values`.
+
 ## Allowed kinds
 
 Without any ChartPolicy, a chart may render only these kinds:
@@ -137,7 +176,7 @@ Each row is one guardrail. The message in the condition names the object and the
 | `hostPath` volume | Reads the node's filesystem. | Use a ConfigMap, Secret, emptyDir or PVC. |
 | A projected `serviceAccountToken` volume | Mounts a token. | Remove it. |
 | `hostPort` on a container | Binds a node port. | Remove it, and use a Service. |
-| An image not pinned to `@sha256:<64 hex>` | Tags can move. | Use `stackyard.image`. |
+| An image not pinned to `@sha256:<64 hex>` | Tags can move. | Declare the repository in the System component's `image` or `extraImages`, or pin it by digest. |
 | `privileged: true` | Full host access. | Remove it. |
 | `allowPrivilegeEscalation: true` | Lets a process gain privileges. | Set it to `false`. |
 | Added capabilities | Extends what the container can do. | Drop all, and add none. |
@@ -150,7 +189,7 @@ Each row is one guardrail. The message in the condition names the object and the
 | ClusterRole or ClusterRoleBinding not named with `clusterPrefix` | Keeps cluster objects per environment. | Prefix the name with `{{ .Values.stackyard.clusterPrefix }}`. |
 | ClusterRoleBinding named `<clusterPrefix>ceiling` or `<clusterPrefix>rbac-writer` | Reserved for stackyard's grants. | Pick another name. |
 | A ClusterRole with `aggregationRule`, or an `rbac.authorization.k8s.io/aggregate-to-*` label | Would add rules to built-in roles such as `admin` and `edit`. | Remove them. |
-| A RoleBinding `roleRef` that is not a Role in the namespace or a prefixed ClusterRole | Binds to something you do not own. | Bind to a Role in the namespace or a prefixed ClusterRole. |
+| A RoleBinding `roleRef` that is not a Role in the namespace, a prefixed ClusterRole, or a ClusterRole a ChartPolicy lists in `bindableClusterRoles` | Binds to something you do not own. | Bind to a Role in the namespace, a prefixed ClusterRole, or ask your admin to list the ClusterRole as bindable. A ClusterRoleBinding may never use a bindable role. |
 | A RoleBinding or ClusterRoleBinding subject that is not a ServiceAccount in the environment namespace | Grants to users, groups or other namespaces. | Use a ServiceAccount in the environment namespace. |
 | A Role or ClusterRole rule that grants `*` or the API group of a custom kind, when the System's ChartPolicy allows custom kinds | Custom kinds are fenced by their CEL rules, which a broad grant would bypass. | Remove the rule. See [chart-policy.md](chart-policy.md). |
 | A custom resource that fails a ChartPolicy rule | The platform's CEL rules fence the kind. | Change the object to satisfy the rule. The rule's message says what it wants. |
@@ -167,7 +206,9 @@ Each component's image is resolved like this:
 3. stackyard asks the registry for the digest of that tag. A multi-architecture image resolves to its index digest.
 4. The result is injected as `stackyard.image`, as `<repository>@sha256:<digest>`.
 
-The registry host must be on the cluster's allowlist. The default allowlist is `ghcr.io`, `docker.io`, `index.docker.io`, `registry.k8s.io`, `quay.io` and `gcr.io`. Private and link-local addresses are refused.
+The same steps run for each repository in `extraImages`. After rendering, stackyard pins every container image from `image` or `extraImages` to its digest.
+
+The registry host must be on the cluster's allowlist. The default allowlist is `ghcr.io`, `docker.io`, `index.docker.io`, `registry.k8s.io`, `quay.io` and `gcr.io`. Add `*.pkg.dev` hosts such as `europe-docker.pkg.dev` to the allowlist to use Artifact Registry. Private and link-local addresses are refused.
 
 An Environment can set `imageDigest` on a component to skip the registry lookup for that component. The CI setup for building and pushing images is in [ci.md](ci.md).
 
@@ -220,6 +261,8 @@ securityContext:
 ```
 
 Set `automountServiceAccountToken: false` on pods that do not call the Kubernetes API.
+
+If a chart cannot set these, an admin can lower the namespace to `baseline` with the ChartPolicy's `podSecurity` field. See [chart-policy.md](chart-policy.md#pod-security-level-podsecurity).
 
 ## Network policies
 

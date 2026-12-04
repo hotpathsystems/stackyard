@@ -63,7 +63,7 @@ With `policies.install=false`, none of these policies are installed, the manager
 
 ### ChartPolicy
 
-With no ChartPolicy, RBAC kinds and custom kinds are refused. A ChartPolicy is cluster-scoped and written by an admin. It lets the charts of selected Systems render a subset of the RBAC kinds and namespaced custom resources, bounded by an admin-written ceiling ClusterRole. The API server's escalation check enforces the ceiling, not stackyard. Rules, the ceiling requirements and revocation are in [chart-policy.md](chart-policy.md).
+With no ChartPolicy, RBAC kinds and custom kinds are refused. A ChartPolicy is cluster-scoped and written by an admin. It lets the charts of selected Systems render a subset of the RBAC kinds and namespaced custom resources, bounded by an admin-written ceiling ClusterRole. The API server's escalation check enforces the ceiling, not stackyard. Rules, the ceiling requirements and revocation are in [chart-policy.md](chart-policy.md). A policy may also list existing ClusterRoles as `bindableClusterRoles`. A chart RoleBinding may then reference them, so the grant stays in the environment namespace. The admin must make sure the ceiling covers their rules.
 
 ### Secrets
 

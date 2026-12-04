@@ -85,11 +85,30 @@ stackyard reads each chart from a GitHub repository, so the manager calls the Gi
 
 | Value | Default | Meaning |
 |---|---|---|
-| `github.tokenSecret` | `""` | Name of a Secret in the release namespace with a key `token`. Use a read-only token for the repositories that hold your charts. |
+| `github.app.id` | `0` | GitHub App ID. Set with `installationId` and `keySecret` to authenticate as an App. |
+| `github.app.installationId` | `0` | The App's installation ID on the account that owns your chart repositories. |
+| `github.app.keySecret` | `""` | Name of a Secret in the release namespace with a key `private-key` holding the App's PEM private key. |
+| `github.tokenSecret` | `""` | Instead of an App: name of a Secret in the release namespace with a key `token`. Use a read-only token for the repositories that hold your charts. |
 | `github.apiUrl` | `https://api.github.com` | API root. For GitHub Enterprise Server, use the API root of your instance, for example `https://ghe.example.com/api/v3`. |
 | `github.allowInsecure` | `false` | Allows an `http://` API URL. For tests only. The token would travel in plain text. |
 
-Without a token, GitHub limits the manager to 60 requests per hour, which is too few for a busy cluster. Create the Secret and point the chart at it:
+Without credentials, GitHub limits the manager to 60 requests per hour, which is too few for a busy cluster.
+
+A GitHub App is the recommended credential. The manager mints its own installation tokens and renews each before it expires, so nothing needs rotating except the App key. Each token is limited to read-only Contents and Pull requests, even when the App holds more permissions. Create an App with read-only **Contents** and **Pull requests** permissions, install it on the repositories that hold your charts, and note the App ID and the installation ID (the number at the end of the installation's settings URL). Then:
+
+```sh
+kubectl -n stackyard-system create secret generic stackyard-github-app --from-file=private-key=<app>.private-key.pem
+
+helm upgrade stackyard oci://ghcr.io/hotpathsystems/charts/stackyard \
+  --version 0.1.0 -n stackyard-system --reuse-values \
+  --set github.app.id=<app id> \
+  --set github.app.installationId=<installation id> \
+  --set github.app.keySecret=stackyard-github-app
+```
+
+To rotate the App key, update the Secret and restart the manager.
+
+To use a personal or fine-grained access token instead:
 
 ```sh
 kubectl -n stackyard-system create secret generic stackyard-github --from-literal=token=<token>

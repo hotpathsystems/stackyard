@@ -154,7 +154,7 @@ func exists(t *testing.T, key types.NamespacedName, obj client.Object) bool {
 func TestApplyPrunesAndLabels(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestApplyPrunesAndLabels(t *testing.T) {
 func TestApplyBindings(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestApplyBindings(t *testing.T) {
 func TestPruneSkipsForeignLabelled(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestEnsureNamespaceRefusesForeignUID(t *testing.T) {
 			if err := k8s.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: labels}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := newApplier().EnsureNamespace(t.Context(), env, nil); !errors.Is(err, ErrNamespaceConflict) {
+			if _, err := newApplier().EnsureNamespace(t.Context(), env, nil, ""); !errors.Is(err, ErrNamespaceConflict) {
 				t.Fatalf("err = %v, want ErrNamespaceConflict", err)
 			}
 			var got corev1.Namespace
@@ -323,7 +323,7 @@ func scheme0(t *testing.T) *runtime.Scheme {
 func TestApplyOrdersObjectsByKind(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

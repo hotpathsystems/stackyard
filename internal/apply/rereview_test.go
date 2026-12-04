@@ -24,7 +24,7 @@ import (
 func TestEnsureGrantsRefusesForeignBindings(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestCheckClusterObject(t *testing.T) {
 		needEnv(t)
 		a := newApplier()
 		env := testEnv()
-		ns, err := a.EnsureNamespace(t.Context(), env, nil)
+		ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +129,7 @@ func (failDelete) Delete(context.Context, client.Object, ...client.DeleteOption)
 func TestRevokeKindsKeepsWhatItCannotOrMustNotDelete(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestRevokeKindsKeepsWhatItCannotOrMustNotDelete(t *testing.T) {
 		return v1.InventoryRef{Group: rbacGroup, Version: "v1", Kind: "ClusterRole", Name: name}
 	}
 	// An inventory entry naming another environment's object is a no-op: the object stays.
-	if _, _, err := a.RevokeKinds(t.Context(), env, ns, []v1.InventoryRef{cr(foreignUID.Name)}, nil, nil); err != nil {
+	if _, _, err := a.RevokeKinds(t.Context(), env, ns, []v1.InventoryRef{cr(foreignUID.Name)}, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !exists(t, client.ObjectKeyFromObject(foreignUID), foreignUID) {
@@ -153,7 +153,7 @@ func TestRevokeKindsKeepsWhatItCannotOrMustNotDelete(t *testing.T) {
 	// A delete that fails keeps the object in the inventory, so the next pass retries.
 	a.Client = failDelete{k8s}
 	inv := []v1.InventoryRef{cr(mine.Name)}
-	revoked, remaining, err := a.RevokeKinds(t.Context(), env, ns, inv, nil, nil)
+	revoked, remaining, err := a.RevokeKinds(t.Context(), env, ns, inv, nil, nil, nil)
 	if err == nil || len(revoked) != 0 || len(remaining) != 1 || remaining[0].Name != mine.Name {
 		t.Errorf("revoked = %v, remaining = %v, err = %v; want it kept and the error returned", revoked, remaining, err)
 	}

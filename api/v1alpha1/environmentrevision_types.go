@@ -1,6 +1,9 @@
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 // EnvironmentRevisionSpec is the immutable, fully resolved content of an Environment:
 // commits and digests only, never tags or branches.
@@ -35,6 +38,16 @@ type RevisionComponent struct {
 	Name        string        `json:"name"`
 	ChartSource ChartSource   `json:"chartSource"`
 	Image       RevisionImage `json:"image"`
+	// Values are the System's inline values for the component, as written there.
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +optional
+	Values *apiextensionsv1.JSON `json:"values,omitempty"`
+	// +listType=map
+	// +listMapKey=repository
+	// +kubebuilder:validation:MaxItems=8
+	// +optional
+	ExtraImages []RevisionImage `json:"extraImages,omitempty"`
 }
 
 // ChartSource is the chart of a component: a directory in a repo at an exact commit.
@@ -50,6 +63,31 @@ type ChartSource struct {
 	// +kubebuilder:validation:MaxLength=200
 	// +kubebuilder:validation:XValidation:rule="!self.startsWith('/') && !self.contains('..')",message="path must be relative and must not contain .."
 	Path string `json:"path"`
+	// Archive, when set, is the chart rendered; path then holds only the values
+	// and template files layered on it.
+	// +optional
+	Archive *ChartArchive `json:"archive,omitempty"`
+}
+
+// ChartArchive is an external chart archive pinned by the digest of its bytes.
+type ChartArchive struct {
+	// +kubebuilder:validation:MaxLength=500
+	// +kubebuilder:validation:Pattern=`^https://[^\s]+$`
+	URL string `json:"url"`
+	// +kubebuilder:validation:Pattern=`^sha256:[0-9a-f]{64}$`
+	Digest string `json:"digest"`
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MaxLength=200
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('/') && !p.contains('..'))",message="paths must be relative and must not contain .."
+	// +optional
+	ValuesFiles []string `json:"valuesFiles,omitempty"`
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=200
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('/') && !p.contains('..'))",message="paths must be relative and must not contain .."
+	// +optional
+	TemplateFiles []string `json:"templateFiles,omitempty"`
 }
 
 // RevisionImage is a component's image, pinned by digest.

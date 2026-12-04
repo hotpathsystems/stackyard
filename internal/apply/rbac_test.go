@@ -84,7 +84,7 @@ func bindings(t *testing.T, ns string) [5]bool {
 func TestEnsureGrantsConvergesBothWays(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestEnsureGrantsConvergesBothWays(t *testing.T) {
 func TestEnsureGrantsReplacesChangedCeiling(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func clusterRole(name string, labels map[string]string) *rbacv1.ClusterRole {
 func TestDeleteClusterObjects(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func unstructuredRole(name string) *unstructured.Unstructured {
 func TestApplyRefusesToStealClusterObjects(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestApplyRefusesToStealClusterObjects(t *testing.T) {
 func TestRevokeKinds(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestRevokeKinds(t *testing.T) {
 	var revoked, rest []v1.InventoryRef
 	err = retryRBAC(t, func() error {
 		var err error
-		revoked, rest, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"}, nil)
+		revoked, rest, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"}, nil, nil)
 		return err
 	})
 	if err != nil {
@@ -360,9 +360,53 @@ func TestRevokeKinds(t *testing.T) {
 		t.Error("an object without the environment's label must stay")
 	}
 	// Allowed kinds stay.
-	revoked, _, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"ServiceAccount", "ClusterRole"}, nil)
+	revoked, _, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"ServiceAccount", "ClusterRole"}, nil, nil)
 	if err != nil || len(revoked) != 0 {
 		t.Errorf("nothing is revoked while the kinds are allowed: %+v, %v", revoked, err)
+	}
+}
+
+// A chart RoleBinding to a ClusterRole the policy stopped listing as bindable
+// is revoked; one to a listed ClusterRole or to a namespaced Role stays.
+func TestRevokeKindsBindable(t *testing.T) {
+	needEnv(t)
+	a, env := newApplier(), testEnv()
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.EnsureGrants(t.Context(), env, ns, Grants{Ceiling: "stackyard-ceiling-x", Roles: true}); err != nil {
+		t.Fatal(err)
+	}
+	mine := map[string]string{LabelEnvUID: string(env.UID)}
+	rb := func(name, kind, role string) *rbacv1.RoleBinding {
+		return &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: mine},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacGroup, Kind: kind, Name: role},
+			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "web", Namespace: ns}},
+		}
+	}
+	dropped, kept, local := rb("dropped", "ClusterRole", "gone-role"), rb("kept", "ClusterRole", "agones-sdk"), rb("local", "Role", "gone-role")
+	own := rb("own", "ClusterRole", ns+"-reader") // the chart's own prefixed ClusterRole
+	var inv []v1.InventoryRef
+	for _, o := range []*rbacv1.RoleBinding{dropped, kept, local, own} {
+		if err := k8s.Create(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+		inv = append(inv, v1.InventoryRef{Group: rbacGroup, Version: "v1", Kind: "RoleBinding", Name: o.Name})
+	}
+	var revoked []v1.InventoryRef
+	err = retryRBAC(t, func() error {
+		var err error
+		revoked, _, err = a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"RoleBinding"}, nil, []string{"agones-sdk"})
+		return err
+	})
+	if err != nil || len(revoked) != 1 || revoked[0].Name != "dropped" {
+		t.Fatalf("revoked = %+v, %v; want only the binding to gone-role", revoked, err)
+	}
+	if exists(t, client.ObjectKeyFromObject(dropped), dropped) || !exists(t, client.ObjectKeyFromObject(kept), kept) || !exists(t, client.ObjectKeyFromObject(local), local) ||
+		!exists(t, client.ObjectKeyFromObject(own), own) {
+		t.Error("only the RoleBinding to the no-longer-bindable ClusterRole may be deleted")
 	}
 }
 
@@ -372,7 +416,7 @@ func TestRevokeKinds(t *testing.T) {
 func TestRevokeKindsCustom(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +434,7 @@ func TestRevokeKindsCustom(t *testing.T) {
 		{"all allowed", []schema.GroupKind{{Group: "external-secrets.io", Kind: "ExternalSecret"}, {Group: "traefik.io", Kind: "IngressRoute"}}, nil},
 		{"same kind other group", []schema.GroupKind{{Group: "other.io", Kind: "ExternalSecret"}}, []v1.InventoryRef{es, ir}},
 	} {
-		revoked, rest, err := a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"}, tc.allowed)
+		revoked, rest, err := a.RevokeKinds(t.Context(), env, ns, inv, []v1.ChartKind{"Role"}, tc.allowed, nil)
 		if err != nil || !reflect.DeepEqual(revoked, tc.revoked) {
 			t.Errorf("%s: revoked = %v, %v; want %v", tc.name, revoked, err, tc.revoked)
 		}

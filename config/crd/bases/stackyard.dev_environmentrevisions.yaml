@@ -61,6 +61,44 @@ spec:
                       description: 'ChartSource is the chart of a component: a directory
                         in a repo at an exact commit.'
                       properties:
+                        archive:
+                          description: |-
+                            Archive, when set, is the chart rendered; path then holds only the values
+                            and template files layered on it.
+                          properties:
+                            digest:
+                              pattern: ^sha256:[0-9a-f]{64}$
+                              type: string
+                            templateFiles:
+                              items:
+                                maxLength: 200
+                                minLength: 1
+                                type: string
+                              maxItems: 16
+                              type: array
+                              x-kubernetes-validations:
+                              - message: paths must be relative and must not contain
+                                  ..
+                                rule: self.all(p, !p.startsWith('/') && !p.contains('..'))
+                            url:
+                              maxLength: 500
+                              pattern: ^https://[^\s]+$
+                              type: string
+                            valuesFiles:
+                              items:
+                                maxLength: 200
+                                minLength: 1
+                                type: string
+                              maxItems: 8
+                              type: array
+                              x-kubernetes-validations:
+                              - message: paths must be relative and must not contain
+                                  ..
+                                rule: self.all(p, !p.startsWith('/') && !p.contains('..'))
+                          required:
+                          - digest
+                          - url
+                          type: object
                         commit:
                           pattern: ^[0-9a-f]{40}$
                           type: string
@@ -84,6 +122,31 @@ spec:
                       - path
                       - repo
                       type: object
+                    extraImages:
+                      items:
+                        description: RevisionImage is a component's image, pinned
+                          by digest.
+                        properties:
+                          digest:
+                            pattern: ^sha256:[0-9a-f]{64}$
+                            type: string
+                          repository:
+                            maxLength: 300
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: image must be a repository without tag or digest
+                              rule: '!self.contains(''@'') && !self.split(''/'')[size(self.split(''/''))
+                                - 1].contains('':'')'
+                        required:
+                        - digest
+                        - repository
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - repository
+                      x-kubernetes-list-type: map
                     image:
                       description: RevisionImage is a component's image, pinned by
                         digest.
@@ -108,6 +171,11 @@ spec:
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
+                    values:
+                      description: Values are the System's inline values for the component,
+                        as written there.
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                   required:
                   - chartSource
                   - image

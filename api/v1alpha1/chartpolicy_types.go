@@ -97,7 +97,38 @@ type ChartPolicySpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.startsWith('stackyard-ceiling-')",message="must start with stackyard-ceiling-"
 	// +optional
 	CeilingClusterRole string `json:"ceilingClusterRole,omitempty"`
+
+	// BindableClusterRoles names existing ClusterRoles that a chart's
+	// RoleBinding may reference. The binding is namespaced, so the grant stays
+	// in the environment namespace. A ClusterRoleBinding may never reference
+	// them. The ceiling must itself grant everything these roles hold,
+	// because Kubernetes' escalation check applies to the apply identity.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=set
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:items:XValidation:rule="!self.startsWith('stackyard-') && !self.startsWith('system:') && !self.endsWith('-ceiling') && !self.endsWith('-rbac-writer') && !(self in ['cluster-admin', 'admin', 'edit'])",message="must not be a reserved name (stackyard-*, system:*, *-ceiling, *-rbac-writer, cluster-admin, admin, edit)"
+	// +optional
+	BindableClusterRoles []string `json:"bindableClusterRoles,omitempty"`
+
+	// PodSecurity is the Pod Security Standard the environment namespace
+	// enforces: restricted (the default) or baseline, for workloads whose
+	// pods cannot meet restricted, such as a chart with no securityContext
+	// setting or a pod with an injected sidecar. When the matching policies
+	// disagree, baseline wins.
+	// +optional
+	PodSecurity PodSecurityLevel `json:"podSecurity,omitempty"`
 }
+
+// PodSecurityLevel is a Pod Security Standard enforce level.
+// +kubebuilder:validation:Enum=restricted;baseline
+type PodSecurityLevel string
+
+const (
+	PodSecurityRestricted PodSecurityLevel = "restricted"
+	PodSecurityBaseline   PodSecurityLevel = "baseline"
+)
 
 // CustomKind allows one namespaced custom resource kind.
 type CustomKind struct {
