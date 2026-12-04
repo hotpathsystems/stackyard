@@ -32,7 +32,7 @@ To use an example against real GitHub:
 2. In `system.yaml`, change `repo` to your repository and `defaultRef` to a branch that exists.
 3. In `environment.yaml`, replace each `commit` with a real 40-character SHA from that repository. Use `ref` instead if you want a branch to be followed.
 4. Make sure an image exists for each commit: stackyard looks up the `sha-<commit>` tag. Alternatively, set `imageDigest` on each component to a digest you have.
-5. If the repository is private, give the manager read access with `github.tokenSecret`. See [install](../docs/install.md).
+5. If the repository is private, give the manager read access with a GitHub App (`github.app`) or `github.tokenSecret`. See [install](../docs/install.md).
 
 The workloads still run agnhost from `registry.k8s.io`. The examples pin it by digest: `registry.k8s.io/e2e-test-images/agnhost:2.53`, the multi-arch index `sha256:99c6b4bb4a1e1df3f0b3752168c89358794d02258ebebc26bf21c29399011a85`. Charts take their image from `{{ .Values.stackyard.image }}`, so you do not have to change the charts when the image changes.
 

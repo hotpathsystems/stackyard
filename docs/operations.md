@@ -185,7 +185,7 @@ The manager could not find the image for the component's commit.
 GitHub limits the manager's calls.
 
 1. Check `stackyard_github_ratelimit_remaining`. If `stackyard_github_ratelimit_observed_timestamp_seconds` is old, the reading is stale.
-2. Without a token, the limit is 60 requests per hour. Set `github.tokenSecret` (see [install.md](install.md#github)).
+2. Without a token, the limit is 60 requests per hour. Configure a GitHub App (`github.app`) or `github.tokenSecret` (see [install.md](install.md#github)).
 3. With a token, the manager waits until the reset time and then continues. Pinning `commit` on a component avoids the ref lookup for that component.
 
 ### RenderRejected

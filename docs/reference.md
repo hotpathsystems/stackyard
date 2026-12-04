@@ -245,6 +245,9 @@ You normally set these through Helm values, not flags. The chart's `extraArgs` v
 | `--github-api-url` | `https://api.github.com` | `github.apiUrl` | `https://api.github.com` |
 | `--allow-insecure-github` | `false` | `github.allowInsecure` | `false` |
 | `--github-token-file` | empty | `github.tokenSecret` | `""` (unauthenticated, 60 requests per hour) |
+| `--github-app-id` | `0` | `github.app.id` | `0` (no App) |
+| `--github-app-installation-id` | `0` | `github.app.installationId` | `0` |
+| `--github-app-key-file` | empty | `github.app.keySecret` | `""` |
 | `--registry-auth-file` | empty | `registry.authSecret` | `""` (anonymous) |
 | `--allowed-registries` | `ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io` | `registry.allowedRegistries` | the same six hosts |
 | `--image-tag-template` | `sha-{{.Commit}}` | `imageTagTemplate` | `""` (use the binary default) |
@@ -295,6 +298,8 @@ Source: `deploy/helm/stackyard/values.yaml`. Unknown keys are rejected by `value
 | `github.apiUrl` | `https://api.github.com` | GitHub API base URL. |
 | `github.allowInsecure` | `false` | Allow a non-https GitHub URL. For tests only. |
 | `github.tokenSecret` | `""` | Existing Secret in the release namespace with key `token`. Read-only access to the chart repos. |
+| `github.app.id`, `github.app.installationId` | `0` | Authenticate as this GitHub App installation (not with `tokenSecret`). |
+| `github.app.keySecret` | `""` | Existing Secret in the release namespace with key `private-key`: the App's PEM key. |
 | `registry.allowedRegistries` | six defaults (see flags table) | Hosts images may be looked up on, as `hostname[:port]`. |
 | `registry.authSecret` | `""` | Existing Secret with key `config.json` (Docker config JSON). Only static `auths` are used. |
 | `imageTagTemplate` | `""` | Go template over `.Commit` and `.ShortCommit` that gives the image tag for a commit. Empty uses `sha-{{.Commit}}`. |

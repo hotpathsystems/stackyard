@@ -36,7 +36,7 @@ func TestCommitSHA(t *testing.T) {
 	defer srv.Close()
 	var remaining int
 	now := time.Now()
-	c := &RefClient{BaseURL: srv.URL, Token: "tok", HTTP: testHTTP, Now: func() time.Time { return now }, RateLimitRemaining: func(n int) { remaining = n }}
+	c := &RefClient{BaseURL: srv.URL, Token: StaticToken("tok"), HTTP: testHTTP, Now: func() time.Time { return now }, RateLimitRemaining: func(n int) { remaining = n }}
 
 	for range 3 {
 		now = now.Add(time.Minute) // past the freshness window: forces a conditional request

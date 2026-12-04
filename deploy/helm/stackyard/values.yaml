@@ -64,6 +64,15 @@ github:
   # (read-only access to the repos that hold your charts). Empty: GitHub is
   # called unauthenticated and rate-limited to 60 requests/hour.
   tokenSecret: ""
+  # Authenticate as a GitHub App instead (recommended): stackyard mints and
+  # renews its own installation tokens. Give the App read-only Contents and
+  # Pull requests access to the repos that hold your charts. keySecret names
+  # an existing Secret in the release namespace with key "private-key" (the
+  # App's PEM key). Not with tokenSecret.
+  app:
+    id: 0
+    installationId: 0
+    keySecret: ""
 
 registry:
   # Hosts images may be looked up on (comma-joined into --allowed-registries).

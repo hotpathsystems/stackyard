@@ -92,14 +92,20 @@ func observeRateLimit(h http.Header, f func(int)) {
 	f(n)
 }
 
-// newRequest builds an authenticated GET for an API path.
-func newRequest(ctx context.Context, baseURL, token, apiPath, accept string) (*http.Request, error) {
+// newRequest builds a GET for an API path, authenticated when tokens is set.
+func newRequest(ctx context.Context, baseURL string, tokens TokenSource, apiPath, accept string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+apiPath, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if tokens != nil {
+		token, err := tokens(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
 	}
 	req.Header.Set("Accept", accept)
 	return req, nil
@@ -107,8 +113,8 @@ func newRequest(ctx context.Context, baseURL, token, apiPath, accept string) (*h
 
 // TarballClient downloads a repository at a commit and extracts one directory.
 type TarballClient struct {
-	BaseURL  string // e.g. https://api.github.com
-	Token    string // optional
+	BaseURL  string      // e.g. https://api.github.com
+	Token    TokenSource // optional
 	HTTP     *http.Client
 	MaxBytes int64 // decompressed cap; DefaultMaxBytes when zero
 	// RateLimitRemaining, if set, receives X-RateLimit-Remaining from every response.

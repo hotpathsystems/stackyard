@@ -136,7 +136,7 @@ func TestFetchChartSingleFileCap(t *testing.T) {
 func TestStatusErrorNamesTheRequestNotTheQuery(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	defer srv.Close()
-	c := &TarballClient{BaseURL: srv.URL, Token: "s3cret-token"}
+	c := &TarballClient{BaseURL: srv.URL, Token: StaticToken("s3cret-token")}
 	_, err := c.FetchChart(t.Context(), "o/r", sha, "x")
 	var se *StatusError
 	if !errors.As(err, &se) {

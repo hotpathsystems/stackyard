@@ -3,6 +3,14 @@
 {{- fail "use github.allowInsecure, not extraArgs, to allow an http GitHub URL" }}
 {{- end }}
 {{- end }}
+{{- $app := .Values.github.app }}
+{{- if and $app.keySecret .Values.github.tokenSecret }}
+{{- fail "set github.tokenSecret or github.app, not both" }}
+{{- end }}
+{{- if and $app.keySecret (or (not $app.id) (not $app.installationId)) }}
+{{- fail "github.app.keySecret needs github.app.id and github.app.installationId" }}
+{{- end }}
+{{- $githubSecret := .Values.github.tokenSecret | default $app.keySecret }}
 {{- if and (gt (int .Values.replicas) 1) (not .Values.leaderElection.enabled) }}
 {{- fail "replicas > 1 requires leaderElection.enabled" }}
 {{- end }}
@@ -81,6 +89,10 @@ spec:
             {{- end }}
             {{- if .Values.github.tokenSecret }}
             - --github-token-file=/var/run/stackyard/github/token
+            {{- else if $app.keySecret }}
+            - {{ printf "--github-app-id=%v" (int64 $app.id) | quote }}
+            - {{ printf "--github-app-installation-id=%v" (int64 $app.installationId) | quote }}
+            - --github-app-key-file=/var/run/stackyard/github/private-key
             {{- end }}
             {{- if .Values.registry.authSecret }}
             - --registry-auth-file=/var/run/stackyard/registry/config.json
@@ -128,9 +140,9 @@ spec:
             httpGet:
               path: /readyz
               port: {{ .Values.health.port }}
-          {{- if or .Values.github.tokenSecret .Values.registry.authSecret }}
+          {{- if or $githubSecret .Values.registry.authSecret }}
           volumeMounts:
-            {{- if .Values.github.tokenSecret }}
+            {{- if $githubSecret }}
             - name: github
               mountPath: /var/run/stackyard/github
               readOnly: true
@@ -148,12 +160,12 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-      {{- if or .Values.github.tokenSecret .Values.registry.authSecret }}
+      {{- if or $githubSecret .Values.registry.authSecret }}
       volumes:
-        {{- if .Values.github.tokenSecret }}
+        {{- if $githubSecret }}
         - name: github
           secret:
-            secretName: {{ .Values.github.tokenSecret }}
+            secretName: {{ $githubSecret }}
         {{- end }}
         {{- if .Values.registry.authSecret }}
         - name: registry

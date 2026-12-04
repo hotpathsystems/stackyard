@@ -92,6 +92,38 @@ func loadToken(path string) (string, error) {
 	return token, nil
 }
 
+// githubAuth picks the GitHub credential: a GitHub App when --github-app-id is
+// set (installation tokens minted and renewed by stackyard), otherwise the
+// optional static token file.
+func githubAuth(apiURL, tokenFile string, appID, installID int64, keyFile string) (github.TokenSource, error) {
+	if appID == 0 {
+		if installID != 0 || keyFile != "" {
+			return nil, errors.New("--github-app-installation-id and --github-app-key-file need --github-app-id")
+		}
+		token, err := loadToken(tokenFile)
+		if err != nil {
+			return nil, err
+		}
+		return github.StaticToken(token), nil
+	}
+	if tokenFile != "" {
+		return nil, errors.New("--github-token-file and --github-app-id are mutually exclusive")
+	}
+	if installID == 0 || keyFile == "" {
+		return nil, errors.New("--github-app-id needs --github-app-installation-id and --github-app-key-file")
+	}
+	pemBytes, err := os.ReadFile(keyFile) //nolint:gosec // G304: the operator supplies this path by flag
+	if err != nil {
+		return nil, fmt.Errorf("read github app key: %w", err)
+	}
+	key, err := github.ParseAppKey(pemBytes)
+	if err != nil {
+		return nil, err
+	}
+	app := &github.App{BaseURL: apiURL, AppID: appID, InstallationID: installID, Key: key, HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return app.Token, nil
+}
+
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
 // Annotations are exact keys teams may set on their Ingress; keys that let an
 // Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
@@ -153,7 +185,10 @@ func run() error {
 		maxConcurrent = flag.Int("max-concurrent-reconciles", 4, "concurrent Environment reconciles")
 		githubAPI     = flag.String("github-api-url", "https://api.github.com", "GitHub API base URL")
 		insecureGH    = flag.Bool("allow-insecure-github", false, "allow a non-https --github-api-url (tests only)")
-		githubToken   = flag.String("github-token-file", "", "file holding a GitHub token (optional)")
+		githubToken   = flag.String("github-token-file", "", "file holding a GitHub token (optional; not with --github-app-id)")
+		ghAppID       = flag.Int64("github-app-id", 0, "authenticate as this GitHub App (with --github-app-installation-id and --github-app-key-file)")
+		ghAppInstall  = flag.Int64("github-app-installation-id", 0, "the GitHub App's installation ID")
+		ghAppKey      = flag.String("github-app-key-file", "", "file holding the GitHub App's PEM private key")
 		quotaPods     = flag.String("env-quota-pods", "50", "ResourceQuota pods per environment namespace")
 		quotaCPU      = flag.String("env-quota-requests-cpu", "8", "ResourceQuota requests.cpu per environment namespace")
 		quotaMemory   = flag.String("env-quota-requests-memory", "16Gi", "ResourceQuota requests.memory per environment namespace")
@@ -236,7 +271,7 @@ func run() error {
 			slog.Warn("registry auth file", "warning", w)
 		}
 	}
-	token, err := loadToken(*githubToken)
+	token, err := githubAuth(*githubAPI, *githubToken, *ghAppID, *ghAppInstall, *ghAppKey)
 	if err != nil {
 		return err
 	}

@@ -139,6 +139,15 @@ check "tokenSecret mounts the token" has 'secretName: gh-token' <<<"$out"
 check "tokenSecret sets the flag" has '--github-token-file=/var/run/stackyard/github/token' <<<"$out"
 check "authSecret sets the flag" has '--registry-auth-file=/var/run/stackyard/registry/config.json' <<<"$out"
 
+out=$(tpl --set github.app.id=2345678 --set github.app.installationId=98765432 --set github.app.keySecret=gh-app)
+check "app mounts the key Secret" has 'secretName: gh-app' <<<"$out"
+check "app sets the id flags" has '"--github-app-id=2345678"' <<<"$out"
+check "app sets the installation flag" has '"--github-app-installation-id=98765432"' <<<"$out"
+check "app sets the key flag" has '--github-app-key-file=/var/run/stackyard/github/private-key' <<<"$out"
+check "app sets no token flag" lacks 'github-token-file' <<<"$out"
+refused "app with tokenSecret is refused" "not both" --set github.tokenSecret=t --set github.app.id=1 --set github.app.installationId=2 --set github.app.keySecret=k
+refused "app key without ids is refused" "needs github.app.id" --set github.app.keySecret=k
+
 out=$(tpl --set 'registry.allowedRegistries={ghcr.io,example.com}' --set maxEnvironments=7 --set replicas=1 --set leaderElection.enabled=false --set goMemLimit=)
 check "allowedRegistries joined" has '--allowed-registries=ghcr.io,example.com' <<<"$out"
 check "maxEnvironments flag" has '--max-environments=7' <<<"$out"
