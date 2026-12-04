@@ -1,23 +1,21 @@
 package render
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-const mw = "traefik.ingress.kubernetes.io/router.middlewares"
-
 const previewHost = "0123456789abcdef.preview.example.com"
 
 var (
-	previewOn = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
-	// One key pinned to two values that contain commas, as a middleware chain does.
-	previewPinned = PreviewInput{Host: previewHost, Class: "nginx", Pinned: []string{mw + "=ns-cors@kubernetescrd,ns-a@kubernetescrd", mw + "=ns-cors@kubernetescrd,ns-b@kubernetescrd"}}
-	previewSub    = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true}
-	previewPfx    = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Prefixes: true}
-	previewBoth   = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true, Prefixes: true}
+	previewOn   = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
+	previewSub  = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true}
+	previewPfx  = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Prefixes: true}
+	previewBoth = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true, Prefixes: true}
 )
 
 // ingress is a valid preview Ingress; mut edits its object before validation.
@@ -79,14 +77,6 @@ func TestValidatePreviewIngress(t *testing.T) {
 		{"snippet annotation", previewOn, annotate("nginx.ingress.kubernetes.io/server-snippet"), RuleIngressAnnotation},
 		{"legacy class annotation", previewOn, annotate("kubernetes.io/ingress.class"), RuleIngressAnnotation},
 		{"allowlist is exact, not prefix", previewOn, annotate("cert-manager.io/cluster-issuer-x"), RuleIngressAnnotation},
-		{"pinned value", previewPinned, annotateTo(mw, "ns-cors@kubernetescrd,ns-a@kubernetescrd"), ""},
-		{"pinned value, block-scalar newline", previewPinned, annotateTo(mw, "ns-cors@kubernetescrd,ns-b@kubernetescrd\n"), ""},
-		{"pinned value, padded", previewPinned, annotateTo(mw, " ns-cors@kubernetescrd,ns-a@kubernetescrd \t\n"), ""},
-		{"pinned key, other value", previewPinned, annotateTo(mw, "ns-evil@kubernetescrd"), RuleIngressAnnotation},
-		{"pinned key, one value of the chain", previewPinned, annotateTo(mw, "ns-cors@kubernetescrd"), RuleIngressAnnotation},
-		{"pinned key, empty value", previewPinned, annotateTo(mw, ""), RuleIngressAnnotation},
-		{"pinned key, inner whitespace differs", previewPinned, annotateTo(mw, "ns-cors@kubernetescrd, ns-a@kubernetescrd"), RuleIngressAnnotation},
-		{"pinned value on another key", previewPinned, annotateTo("traefik.ingress.kubernetes.io/router.entrypoints", "ns-cors@kubernetescrd,ns-a@kubernetescrd"), RuleIngressAnnotation},
 		{"no class", previewOn, func(m map[string]any) { delete(spec(m), "ingressClassName") }, RuleIngressClass},
 		{"other class", previewOn, func(m map[string]any) { spec(m)["ingressClassName"] = "public" }, RuleIngressClass},
 		{"default backend", previewOn, func(m map[string]any) {
@@ -172,6 +162,42 @@ func TestValidatePreviewIngress(t *testing.T) {
 			}
 			t.Fatalf("violations %v, want one with rule %s", v, tc.want)
 		})
+	}
+}
+
+// PinnedCases is the table shared with the admission policy test
+// (internal/controller): Go and CEL must agree on every row.
+type PinnedCases struct {
+	Key   string
+	Pins  []string
+	Cases []struct {
+		Name    string
+		Value   string
+		Allowed bool
+	}
+}
+
+func TestValidatePinnedAnnotation(t *testing.T) {
+	raw, err := os.ReadFile("testdata/pinned_values.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tbl PinnedCases
+	if err := json.Unmarshal(raw, &tbl); err != nil {
+		t.Fatal(err)
+	}
+	in := PreviewInput{Host: previewHost, Class: "nginx", Pinned: tbl.Pins}
+	for _, c := range tbl.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			v := validate(ingress(annotateTo(tbl.Key, c.Value)), Input{Namespace: ns, Preview: in})
+			if c.Allowed != (len(v) == 0) {
+				t.Fatalf("value %q: violations %v, want allowed=%t", c.Value, v, c.Allowed)
+			}
+		})
+	}
+	// The key alone, or its value on another key, never passes.
+	if v := validate(ingress(annotateTo("example.com/other", tbl.Cases[0].Value)), Input{Namespace: ns, Preview: in}); len(v) == 0 {
+		t.Error("a pinned value on another key was allowed")
 	}
 }
 

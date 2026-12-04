@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -308,34 +309,42 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	}
 
 	// A key pinned to exact values (newline-separated key=value lines; the values
-	// hold commas). Only those values pass, after trimming surrounding whitespace
-	// (a YAML block scalar ends in a newline); the key stays refused bare.
-	const mw = "traefik.ingress.kubernetes.io/router.middlewares"
-	const chain = "ns-cors@kubernetescrd,ns-a@kubernetescrd"
+	// hold commas). The same table drives render.TestValidatePinnedAnnotation, so
+	// Go and CEL are held to one answer per row (trimming included).
+	raw, err := os.ReadFile(filepath.Join("..", "render", "testdata", "pinned_values.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tbl struct {
+		Key   string
+		Pins  []string
+		Cases []struct {
+			Name    string
+			Value   string
+			Allowed bool
+		}
+	}
+	if err := json.Unmarshal(raw, &tbl); err != nil {
+		t.Fatal(err)
+	}
+	mw := tbl.Key
 	withMW := func(v string) func(*networkingv1.Ingress) {
 		return func(i *networkingv1.Ingress) { i.Annotations = map[string]string{mw: v} }
 	}
-	setCM("ingressAnnotationValues", mw+"="+chain+"\n"+mw+"=ns-cors@kubernetescrd,ns-b@kubernetescrd")
-	waitFor(t, "a pinned annotation value to take effect", func() bool { return k8s.Create(ctx, ing(ns, withMW(chain))) == nil })
-	for _, v := range []string{"ns-cors@kubernetescrd,ns-b@kubernetescrd", chain + "\n", " \t" + chain + " \n"} {
-		if err := k8s.Create(ctx, ing(ns, withMW(v))); err != nil {
-			t.Errorf("pinned value %q: %v, want allowed", v, err)
+	setCM("ingressAnnotationValues", strings.Join(tbl.Pins, "\n"))
+	waitFor(t, "a pinned annotation value to take effect", func() bool { return k8s.Create(ctx, ing(ns, withMW(tbl.Cases[0].Value))) == nil })
+	for _, c := range tbl.Cases {
+		err := k8s.Create(ctx, ing(ns, withMW(c.Value)))
+		if c.Allowed && err != nil {
+			t.Errorf("%s (%q): %v, want allowed", c.Name, c.Value, err)
+		}
+		if !c.Allowed && !deniedByPolicy(err) {
+			t.Errorf("%s (%q): err = %v, want denied by %s", c.Name, c.Value, err, previewPolicy)
 		}
 	}
-	for name, v := range map[string]string{
-		"other value":        "ns-evil@kubernetescrd",
-		"one of the chain":   "ns-cors@kubernetescrd",
-		"empty":              "",
-		"inner whitespace":   "ns-cors@kubernetescrd, ns-a@kubernetescrd",
-		"value with a lead":  "x," + chain,
-		"two values joined":  chain + "\n" + chain,
-		"value as key=value": mw + "=" + chain,
-	} {
-		if err := k8s.Create(ctx, ing(ns, withMW(v))); !deniedByPolicy(err) {
-			t.Errorf("pinned key, %s: err = %v, want denied by %s", name, err, previewPolicy)
-		}
-	}
-	if err := k8s.Create(ctx, ing(ns, func(i *networkingv1.Ingress) { i.Annotations = map[string]string{"example.com/unlisted": chain} })); !deniedByPolicy(err) {
+	if err := k8s.Create(ctx, ing(ns, func(i *networkingv1.Ingress) {
+		i.Annotations = map[string]string{"example.com/unlisted": tbl.Cases[0].Value}
+	})); !deniedByPolicy(err) {
 		t.Errorf("another key with a pinned value: err = %v, want denied by %s", err, previewPolicy)
 	}
 	// Bare allowlisting is unchanged: the key itself, with any value.
