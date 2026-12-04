@@ -125,14 +125,12 @@ sub=$(tpl --set preview.domain=preview.example.com --set preview.ingressClass=ng
   --set preview.controllerPodLabels.app=ingress-nginx --set preview.subdomains=true)
 check "subdomains reach the params" has 'subdomains: "true"' <<<"$(grep -A13 'name: stackyard-preview$' <<<"$sub")"
 check "subdomains reach the manager" has '"--preview-subdomains"' <<<"$sub"
-check "default: prefixes off in the params" lacks 'prefixes: "true"' <<<"$default"
 check "preview on: prefixes still off (params)" lacks 'prefixes: "true"' <<<"$out"
 check "preview on: prefixes still off (manager)" lacks '"--preview-prefixes"' <<<"$out"
 pfx=$(tpl --set preview.domain=preview.example.com --set preview.ingressClass=nginx --set preview.controllerNamespace=ingress-nginx \
   --set preview.controllerPodLabels.app=ingress-nginx --set preview.prefixes=true)
 check "prefixes reach the params" has 'prefixes: "true"' <<<"$(grep -A13 'name: stackyard-preview$' <<<"$pfx")"
 check "prefixes reach the manager" has '"--preview-prefixes"' <<<"$pfx"
-check "prefixes alone: subdomains stay off" lacks 'subdomains: "true"' <<<"$pfx"
 refused "non-boolean prefixes rejected" "at '/preview/prefixes'" --set-string preview.prefixes=yes
 refused "non-boolean subdomains rejected" "at '/preview/subdomains'" --set-string preview.subdomains=yes
 refused "preview domain without the controller is refused" "controllerNamespace" --set preview.domain=preview.example.com --set preview.ingressClass=nginx

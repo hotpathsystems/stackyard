@@ -80,6 +80,16 @@ func TestInlineValuesHostPreviewOff(t *testing.T) {
 	}
 }
 
+func TestInlineValuesAllPlaceholders(t *testing.T) {
+	got, err := InlineValues([]byte(`{"v":"${stackyard.namespace}|${stackyard.environment}|${stackyard.commit}|${stackyard.host}"}`), "ns-1", "env-2", "abc3", "host-4.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ns-1|env-2|abc3|host-4.example.com"; got["v"] != want {
+		t.Errorf("v = %v, want %q", got["v"], want)
+	}
+}
+
 func TestLayerRefusals(t *testing.T) {
 	dir := map[string][]byte{"values.yaml": []byte("a: 1\n"), "bad.yaml": []byte("a: [\n"), "raw_x.yaml": []byte("x"), "cm.yaml": []byte("x")}
 	chart := map[string][]byte{"Chart.yaml": []byte("name: c\n"), "templates/cm.yaml": []byte("x")}

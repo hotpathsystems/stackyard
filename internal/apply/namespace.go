@@ -56,9 +56,10 @@ func PreviewLabel(ns string) string {
 
 // Preview is the preview Ingress setting; nil means previews are off. Each
 // environment may claim only Host(namespace) (and, with Subdomains, one DNS
-// label in front of it; with Prefixes, <p>-<label>.<domain>) on Class, with Annotations (exact keys), and only the
-// ingress controller's pods (ControllerNamespace, ControllerPodLabels) may
-// reach it, through allow-ingress-controller.
+// label in front of it; with Prefixes, <p>-<label>.<domain>) on Class, with
+// Annotations (exact keys), and only the ingress controller's pods
+// (ControllerNamespace, ControllerPodLabels) may reach it, through
+// allow-ingress-controller.
 type Preview struct {
 	Domain              string
 	Class               string

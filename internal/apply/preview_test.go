@@ -37,6 +37,22 @@ func TestPreviewLabel(t *testing.T) {
 	}
 }
 
+// Subdomains, Prefixes and both give four different fingerprints with the baseline.
+func TestPreviewFingerprintModesDistinct(t *testing.T) {
+	seen := map[string]string{}
+	for name, p := range map[string]*Preview{
+		"baseline":   {Domain: "preview.test", Class: "nginx"},
+		"subdomains": {Domain: "preview.test", Class: "nginx", Subdomains: true},
+		"prefixes":   {Domain: "preview.test", Class: "nginx", Prefixes: true},
+		"both":       {Domain: "preview.test", Class: "nginx", Subdomains: true, Prefixes: true},
+	} {
+		if other, dup := seen[p.Fingerprint()]; dup {
+			t.Errorf("%s and %s share fingerprint %q", name, other, p.Fingerprint())
+		}
+		seen[p.Fingerprint()] = name
+	}
+}
+
 // The preview label is always stamped; allow-ingress-controller is always
 // applied, admits only the controller's pods while preview is on, and nothing
 // (zero rules, never an empty From) while it is off.
