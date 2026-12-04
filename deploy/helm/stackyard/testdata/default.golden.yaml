@@ -424,14 +424,15 @@ spec:
                 type: integer
               postgres:
                 description: |-
-                  PostgresClassSpec provisions a logical database per Environment, either on a
+                  PostgresClassSpec provisions a logical database per postgres dependency of an
+                  Environment, either on a
                   shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
                   Postgres reachable with an admin connection Secret (connection and egress:
                   Cloud SQL, AlloyDB, RDS, a plain server).
                 properties:
                   clusterName:
                     description: ClusterName and ClusterNamespace name the CloudNativePG
-                      Cluster. Both or neither.
+                      Cluster. Both, and only when connection is unset.
                     minLength: 1
                     type: string
                   clusterNamespace:
@@ -457,7 +458,7 @@ spec:
                     default: 10
                     description: |-
                       ConnectionLimit is the connection limit of the role created for each
-                      Environment. It counts against the cluster's connection budget. Defaults to 10.
+                      postgres dependency of an Environment. It counts against the cluster's connection budget. Defaults to 10.
                     format: int32
                     minimum: 1
                     type: integer
@@ -521,7 +522,9 @@ spec:
                     - message: duration must be at least 1ms
                       rule: duration(self) >= duration('1ms')
                   poolerServiceName:
-                    description: PoolerServiceName adds a second DSN to the binding.
+                    description: |-
+                      PoolerServiceName adds a second DSN to the binding. CloudNativePG mode
+                      only. Rejected with connection.
                     type: string
                   reserveConnections:
                     description: |-
@@ -1161,14 +1164,16 @@ spec:
                           type: integer
                         postgres:
                           description: |-
-                            PostgresClassSpec provisions a logical database per Environment, either on a
+                            PostgresClassSpec provisions a logical database per postgres dependency of an
+                            Environment, either on a
                             shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
                             Postgres reachable with an admin connection Secret (connection and egress:
                             Cloud SQL, AlloyDB, RDS, a plain server).
                           properties:
                             clusterName:
                               description: ClusterName and ClusterNamespace name the
-                                CloudNativePG Cluster. Both or neither.
+                                CloudNativePG Cluster. Both, and only when connection
+                                is unset.
                               minLength: 1
                               type: string
                             clusterNamespace:
@@ -1194,7 +1199,7 @@ spec:
                               default: 10
                               description: |-
                                 ConnectionLimit is the connection limit of the role created for each
-                                Environment. It counts against the cluster's connection budget. Defaults to 10.
+                                postgres dependency of an Environment. It counts against the cluster's connection budget. Defaults to 10.
                               format: int32
                               minimum: 1
                               type: integer
@@ -1262,8 +1267,9 @@ spec:
                               - message: duration must be at least 1ms
                                 rule: duration(self) >= duration('1ms')
                             poolerServiceName:
-                              description: PoolerServiceName adds a second DSN to
-                                the binding.
+                              description: |-
+                                PoolerServiceName adds a second DSN to the binding. CloudNativePG mode
+                                only. Rejected with connection.
                               type: string
                             reserveConnections:
                               description: |-
@@ -1320,6 +1326,14 @@ spec:
                       type: string
                     name:
                       type: string
+                    scopedNames:
+                      description: |-
+                        ScopedNames is set by the controller and must not be edited. True means
+                        the provider names what it creates from the Environment and this
+                        dependency's name. False or omitted means the legacy name, derived from
+                        the Environment alone: records written by earlier releases read that way
+                        and keep their names, so an upgrade never re-provisions or drops them.
+                      type: boolean
                   required:
                   - class
                   - className

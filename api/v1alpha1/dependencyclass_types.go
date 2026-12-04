@@ -23,12 +23,13 @@ type DependencyClassSpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.connection) || (has(self.egress) && size(self.egress) > 0)",message="connection requires a non-empty egress"
 // +kubebuilder:validation:XValidation:rule="!has(self.connection) || !has(self.poolerServiceName)",message="connection does not support poolerServiceName"
 // +kubebuilder:validation:XValidation:rule="has(self.connection) || !has(self.egress)",message="egress is only valid with connection"
-// PostgresClassSpec provisions a logical database per Environment, either on a
+// PostgresClassSpec provisions a logical database per postgres dependency of an
+// Environment, either on a
 // shared CloudNativePG cluster (clusterName and clusterNamespace) or on any
 // Postgres reachable with an admin connection Secret (connection and egress:
 // Cloud SQL, AlloyDB, RDS, a plain server).
 type PostgresClassSpec struct {
-	// ClusterName and ClusterNamespace name the CloudNativePG Cluster. Both or neither.
+	// ClusterName and ClusterNamespace name the CloudNativePG Cluster. Both, and only when connection is unset.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	ClusterName string `json:"clusterName,omitempty"`
@@ -51,7 +52,7 @@ type PostgresClassSpec struct {
 	// +optional
 	Template string `json:"template,omitempty"`
 	// ConnectionLimit is the connection limit of the role created for each
-	// Environment. It counts against the cluster's connection budget. Defaults to 10.
+	// postgres dependency of an Environment. It counts against the cluster's connection budget. Defaults to 10.
 	// +kubebuilder:default=10
 	// +kubebuilder:validation:Minimum=1
 	// +optional
@@ -65,7 +66,8 @@ type PostgresClassSpec struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1ms')",message="duration must be at least 1ms"
 	// +optional
 	IdleInTransactionSessionTimeout *metav1.Duration `json:"idleInTransactionSessionTimeout,omitempty"`
-	// PoolerServiceName adds a second DSN to the binding.
+	// PoolerServiceName adds a second DSN to the binding. CloudNativePG mode
+	// only. Rejected with connection.
 	// +optional
 	PoolerServiceName string `json:"poolerServiceName,omitempty"`
 	// ReserveConnections is admission headroom on the cluster, on top of

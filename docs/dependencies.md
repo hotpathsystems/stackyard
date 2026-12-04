@@ -2,7 +2,7 @@
 
 **Audience:** cluster administrators who define DependencyClasses and grant the manager access to them, and application teams whose charts read the binding Secrets stackyard creates.
 
-A dependency is something an environment needs that is not part of its own charts, such as a PostgreSQL database. stackyard provisions one per environment, or hands over a shared credential, and puts the connection details in a Secret that the environment's charts read. This page covers the three provider types. The worked example is [`examples/shop-pg`](../examples/shop-pg).
+A dependency is something an environment needs that is not part of its own charts, such as a PostgreSQL database. stackyard provisions one per postgres dependency of an environment, or hands over a shared credential, and puts the connection details in a Secret that the environment's charts read. This page covers the three provider types. The worked example is [`examples/shop-pg`](../examples/shop-pg).
 
 ## The model
 
@@ -10,7 +10,7 @@ A dependency is something an environment needs that is not part of its own chart
 - An **Environment** may pick a class for each dependency with `spec.dependencies.<name>.className`. If it picks none, the default applies.
 - A **DependencyClass** is cluster-scoped. It holds the provider settings: where the database lives, how many connections a role may use, and so on. Only admins create these.
 - For each environment, stackyard creates the binding Secret `<dependency name>-binding` in the environment's namespace. Charts read its name from `.Values.stackyard.bindings.<dependency name>`.
-- Within one environment, dependencies whose classes point at the same cluster or Secret share one database and role.
+- Within one environment, every `postgres` dependency gets its own database and role, even when several point at the same cluster or instance. A System can declare `db` and `cache-db` and each gets its own. See [naming and upgrades](#naming-and-upgrades).
 
 ```yaml
 apiVersion: stackyard.dev/v1alpha1
@@ -64,7 +64,7 @@ The class used for each dependency is recorded in the Environment's status befor
 
 ## Postgres, CloudNativePG mode
 
-In this mode, stackyard creates a database and a login role for each environment through the CloudNativePG `Database` and `DatabaseRole` resources.
+In this mode, stackyard creates a database and a login role for each postgres dependency of an environment through the CloudNativePG `Database` and `DatabaseRole` resources.
 
 ### Prerequisites
 
@@ -82,13 +82,23 @@ The chart does not grant any of this.
 
 ### What is created for each environment
 
-Each environment gets, in the cluster's namespace:
+Each `postgres` dependency of an environment gets, in the cluster's namespace:
 
 - a database and a login role named `sy_<12 hex>`;
 - a `Database` and a `DatabaseRole` resource named `sy-<12 hex>`;
 - a password Secret named `sy-<12 hex>-password`.
 
 Treat these names as internal. Use the binding Secret, not these objects, from your charts.
+
+### Naming and upgrades
+
+The `<12 hex>` is the first 12 hex characters of the SHA-256 of the environment's UID and the dependency's name. It never depends on anything else a user can edit, and it is a valid PostgreSQL identifier and Kubernetes name whatever the dependency is called. Removing a dependency from the System, or changing its class so that it points elsewhere, drops only that dependency's database and role. Deleting the environment drops all of them. Changing a dependency's class while it points at the same cluster or instance keeps its database.
+
+Environments created before this rule existed have one `postgres` dependency whose database, role and Secrets are named from the environment's UID alone. They keep those names: stackyard records on the environment's `status.dependencies` that a dependency uses the old names, and never changes that. Nothing is re-provisioned or dropped on upgrade. A dependency added to such an environment later gets the new, per-dependency names. If an environment had two `postgres` dependencies before the upgrade, they were sharing one database and role and still do; they are released together.
+
+N `postgres` dependencies mean N roles, each with the class's `connectionLimit`, all counted against the instance's connection budget.
+
+Rolling back to a release before this one is not supported once an environment has a dependency with per-dependency names: an older manager would address it by the legacy name, and would create or drop the wrong database. The `scopedNames` field in `status.dependencies` is written by stackyard and must not be edited. If the Environment CRD is not upgraded with the manager, stackyard refuses to record dependencies and reports `Environment CRD is missing status.dependencies[].scopedNames; upgrade the CRD`.
 
 ### Hardening
 
@@ -129,7 +139,7 @@ spec:
 | `lockTimeout` | unset | Role-level `lock_timeout`. |
 | `idleInTransactionSessionTimeout` | unset | Role-level `idle_in_transaction_session_timeout`. |
 | `poolerServiceName` | unset | Adds a `pooler-uri` key that points at this pooler Service. See [Pooler](#pooler). |
-| `template` | unset | A database to copy when creating each environment's database. See [Template databases](#template-databases). |
+| `template` | unset | A database to copy when creating each dependency's database. See [Template databases](#template-databases). |
 | `maxEnvironments` | unset | Cap on environments using this class. |
 
 The cluster's `max_connections` and `superuser_reserved_connections` are read from the Cluster's PostgreSQL parameters. If `max_connections` is not set there, 100 is assumed; `superuser_reserved_connections` defaults to 3.
@@ -206,7 +216,7 @@ kubectl -n cloudsql create secret generic cloudsql-admin \
   --from-literal=sslmode=verify-ca
 ```
 
-Use a namespace for this Secret that holds nothing else. stackyard creates each environment's password Secret, named `sy-<12 hex>-password`, in the same namespace.
+Use a namespace for this Secret that holds nothing else. stackyard creates each dependency's password Secret, named `sy-<12 hex>-password`, in the same namespace.
 
 ### Privileges
 
@@ -243,9 +253,13 @@ Each egress entry is a CIDR with 1 to 16 TCP ports. The CIDR must not be `/0` an
 
 ### What is created for each environment
 
+For each `postgres` dependency:
+
 - a role named `sy_<12 hex>`, created with a SCRAM-SHA-256 verifier so the password never appears in SQL, and marked with a comment that records the environment;
 - a database named `sy_<12 hex>` owned by that role;
 - the password Secret `sy-<12 hex>-password`, in the admin Secret's namespace.
+
+The names follow the rule in [naming and upgrades](#naming-and-upgrades).
 
 stackyard refuses to adopt a role or database that it did not create, and it refuses to drop one it did not create. A name collision is reported as a failure, not overwritten.
 

@@ -157,6 +157,13 @@ type ProvisionedDependency struct {
 	Name      string              `json:"name"`
 	ClassName string              `json:"className"`
 	Class     DependencyClassSpec `json:"class"`
+	// ScopedNames is set by the controller and must not be edited. True means
+	// the provider names what it creates from the Environment and this
+	// dependency's name. False or omitted means the legacy name, derived from
+	// the Environment alone: records written by earlier releases read that way
+	// and keep their names, so an upgrade never re-provisions or drops them.
+	// +optional
+	ScopedNames bool `json:"scopedNames,omitempty"`
 }
 
 // +kubebuilder:object:root=true

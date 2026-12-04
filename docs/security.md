@@ -75,7 +75,7 @@ With no ChartPolicy, RBAC kinds and custom kinds are refused. A ChartPolicy is c
 
 ### Dependencies
 
-- **Postgres, CloudNativePG mode.** Each environment gets its own database and login role, with names derived from the environment UID, never from spec input. PUBLIC is revoked from the database, the role has connection limits and timeouts, and it has no superuser, createdb, createrole, replication or bypassrls. The manager verifies the server certificate (`verify-full` against the cluster CA), and admission refuses to overcommit `max_connections`. Teardown drops the database and the role.
+- **Postgres, CloudNativePG mode.** Each postgres dependency of an environment gets its own database and login role, with names derived from the environment UID and the dependency name, never from other spec input. PUBLIC is revoked from the database, the role has connection limits and timeouts, and it has no superuser, createdb, createrole, replication or bypassrls. The manager verifies the server certificate (`verify-full` against the cluster CA), and admission refuses to overcommit `max_connections`. Teardown drops the database and the role.
 - **Postgres, direct mode.** The same isolation, with the admin connection Secret as the trust anchor. The admin role's requirements and the non-superuser caveats are in [dependencies.md](dependencies.md).
 - **external.** Copies one admin Secret into the environment's binding. Egress is limited to the CIDRs and ports the class declares.
 
