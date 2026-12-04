@@ -83,7 +83,7 @@ preview:
 
 - The Ingress's value must equal one of the listed values, after trimming leading and trailing whitespace from the Ingress's value (a YAML block scalar ends in a newline). Inner whitespace and case must match exactly. The render check and the admission policy apply the same rule.
 - A pinned key may be one the startup check refuses bare. A bare dangerous key in `preview.ingressAnnotations` is still refused.
-- If a key is both listed bare and pinned, any value is allowed.
+- A key may be in only one of `ingressAnnotations` and `ingressAnnotationValues`. Listing it in both is refused (by the chart at render time, and by the manager at startup).
 - Pin keys must still be valid annotation keys (an optional DNS-name prefix and `/`, then a name of at most 63 characters, never containing `=`). Values may contain commas. They must be non-empty, on one line, and have no leading or trailing whitespace, including Unicode whitespace such as U+00A0. Each list needs at least one value, and the setting needs `preview.domain`. The chart rejects bad keys, empty lists and whitespace-padded values at render time, so a mistake fails `helm template` rather than the manager at startup.
 - The manager receives the pins as `--preview-ingress-annotation-values` and the policy as `ingressAnnotationValues` in the `stackyard-preview` ConfigMap, both as newline-separated `key=value` lines.
 

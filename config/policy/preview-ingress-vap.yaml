@@ -4,7 +4,7 @@
 # (an environment's workload namespace), an Ingress is admitted only if it claims
 # exactly <preview-label>.<domain>, where preview-label is the namespace label the
 # manager stamps (16 hex characters; CEL cannot hash). It must use the configured
-# class, carry only allowlisted annotations, have no default backend, route only to
+# class, carry only allowlisted annotations, or a value pinned for that key, have no default backend, route only to
 # Services, and use Prefix/Exact paths of plain characters. It applies to every
 # user, not only the apply identity: a ChartPolicy-granted workload, or a person
 # with namespace RBAC, is fenced the same way as a rendered chart.
@@ -95,6 +95,12 @@ spec:
         !has(object.metadata.annotations) || object.metadata.annotations.all(k, k in variables.allowed ||
         (k + '=' + object.metadata.annotations[k].trim()) in variables.pinned)
       message: "Ingress annotations must be on the cluster's preview annotation allowlist, or carry a value pinned for that key"
+      messageExpression: >-
+        'Ingress annotation not allowed: ' + object.metadata.annotations.filter(k, !(k in variables.allowed) &&
+        !((k + '=' + object.metadata.annotations[k].trim()) in variables.pinned)).map(k, k + ' (' +
+        (variables.pinned.exists(p, p.startsWith(k + '=')) ? 'must equal a pinned value: ' +
+        variables.pinned.filter(p, p.startsWith(k + '=')).map(p, p.substring(size(k) + 1)).join(' | ') :
+        'not on the allowlist') + ')').join('; ')
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -112,6 +112,9 @@ spec:
             - {{ printf "--env-quota-secrets=%v" (.Values.envQuota.secrets) | quote }}
             {{- with .Values.preview }}
             {{- if .domain }}
+            {{- range .ingressAnnotations }}
+            {{- if hasKey $.Values.preview.ingressAnnotationValues . }}{{ fail (printf "preview.ingressAnnotations and preview.ingressAnnotationValues both list %s; list a key in one of them" .) }}{{ end }}
+            {{- end }}
             - {{ printf "--preview-domain=%v" .domain | quote }}
             - {{ printf "--preview-ingress-class=%v" .ingressClass | quote }}
             - {{ printf "--preview-ingress-annotations=%v" (join "," .ingressAnnotations) | quote }}
