@@ -538,7 +538,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 			return *res, err
 		}
 	}
-	ns, err := r.Applier.EnsureNamespace(ctx, env, egress)
+	ns, err := r.Applier.EnsureNamespace(ctx, env, egress, policy.PodSecurity)
 	if err != nil {
 		reason := ReasonNamespaceFailed
 		if errors.Is(err, apply.ErrNamespaceConflict) {

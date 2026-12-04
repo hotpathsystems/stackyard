@@ -88,7 +88,7 @@ The chart then has a RoleBinding with `roleRef: {kind: ClusterRole, name: agones
 
 ### Combining policies
 
-Several ChartPolicies can match one System. Their `allowKinds` and `bindableClusterRoles` are unioned. Their ceilings are never merged:
+Several ChartPolicies can match one System. Their `allowKinds` and `bindableClusterRoles` are unioned, and `podSecurity: baseline` on any of them applies. Their ceilings are never merged:
 
 - If two matching policies name different ceilings, the System fails with `Resolved=False/PolicyConflict`. The message names the policies and the ceilings.
 - If the same custom kind is allowed by two matching policies, the System fails with `PolicyConflict`.
@@ -146,6 +146,18 @@ Charts may not render objects with these names. Those are listed in [writing-cha
 A policy applies to a System when the System's namespace is in `selector.namespaces`, and either `selector.systems` is empty or it lists the System's name. The match happens on every reconcile, so adding a new System to a selected namespace is enough to bring it under the policy.
 
 Name the `selector.namespaces` after the namespaces where your Systems live, not after the environments' workload namespaces.
+
+## Pod security level: podSecurity
+
+The workload namespace enforces the Pod Security Standard `restricted` by default. Set `podSecurity: baseline` for Systems whose pods cannot meet it, such as a chart that offers no `securityContext` setting, or a pod that gets a sidecar injected by an operator you do not control:
+
+```yaml
+spec:
+  selector: {namespaces: [games]}
+  podSecurity: baseline
+```
+
+`baseline` still refuses privileged pods, host namespaces, host paths and host ports, and stackyard's render checks still refuse privileged containers, privilege escalation and added capabilities. What it drops is the `restricted` requirement for non-root users, a seccomp profile and dropping all capabilities. The level is a namespace label, so changing the policy changes it on the next reconcile, and running pods are not restarted.
 
 ## Custom kinds
 

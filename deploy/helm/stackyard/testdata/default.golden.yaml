@@ -241,6 +241,17 @@ spec:
                 x-kubernetes-list-map-keys:
                 - kind
                 x-kubernetes-list-type: map
+              podSecurity:
+                description: |-
+                  PodSecurity is the Pod Security Standard the environment namespace
+                  enforces: restricted (the default) or baseline, for workloads whose
+                  pods cannot meet restricted, such as a chart with no securityContext
+                  setting or a pod with an injected sidecar. When the matching policies
+                  disagree, baseline wins.
+                enum:
+                - restricted
+                - baseline
+                type: string
               selector:
                 description: ChartPolicySelector picks Systems by namespace and, optionally,
                   name.

@@ -43,7 +43,7 @@ func TestPreviewLabel(t *testing.T) {
 func TestPreviewIngressPolicy(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 
 	pods := map[string]string{"app.kubernetes.io/name": "ingress-nginx"}
 	a.Preview = &Preview{Domain: "preview.test", Class: "nginx", ControllerNamespace: "ingress-nginx", ControllerPodLabels: pods}
-	if _, err := a.EnsureNamespace(t.Context(), env, nil); err != nil {
+	if _, err := a.EnsureNamespace(t.Context(), env, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	on := func(what string) {
@@ -90,13 +90,13 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	if err := k8s.Delete(t.Context(), &np); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.EnsureNamespace(t.Context(), env, nil); err != nil {
+	if _, err := a.EnsureNamespace(t.Context(), env, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	on("recreated")
 
 	a.Preview = nil
-	if _, err := a.EnsureNamespace(t.Context(), env, nil); err != nil {
+	if _, err := a.EnsureNamespace(t.Context(), env, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if np := policy(); len(np.Spec.Ingress) != 0 {

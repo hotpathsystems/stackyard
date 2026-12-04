@@ -111,6 +111,15 @@ type ChartPolicySpec struct {
 	// +kubebuilder:validation:items:XValidation:rule="!self.startsWith('stackyard-') && !self.startsWith('system:') && !self.endsWith('-ceiling') && !self.endsWith('-rbac-writer') && !(self in ['cluster-admin', 'admin', 'edit'])",message="must not be a reserved name (stackyard-*, system:*, *-ceiling, *-rbac-writer, cluster-admin, admin, edit)"
 	// +optional
 	BindableClusterRoles []string `json:"bindableClusterRoles,omitempty"`
+
+	// PodSecurity is the Pod Security Standard the environment namespace
+	// enforces: restricted (the default) or baseline, for workloads whose
+	// pods cannot meet restricted, such as a chart with no securityContext
+	// setting or a pod with an injected sidecar. When the matching policies
+	// disagree, baseline wins.
+	// +kubebuilder:validation:Enum=restricted;baseline
+	// +optional
+	PodSecurity string `json:"podSecurity,omitempty"`
 }
 
 // CustomKind allows one namespaced custom resource kind.

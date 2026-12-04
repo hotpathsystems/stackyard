@@ -37,6 +37,10 @@ Only `Environment` has a status subresource. `EnvironmentRevision` objects are c
 | `spec.components[].extraImages` | list of strings | no | none | repositories only, no tag or digest | Other repositories the chart runs, such as an init container's. stackyard resolves each digest per commit and pins containers that use them. |
 | `spec.components[].defaultRef` | string | yes | none | 1-200 chars | Branch or tag used when an `Environment` does not pin the component. |
 | `spec.components[].needs` | set of strings | no | none | max 16; each at most 63 chars | Names of `spec.dependencies` entries this component needs. |
+| `spec.components[].chart.url` | string | with `chart` | none | max 500 chars, `https://`; must match a `--chart-url-prefix` | A packaged chart (`.tgz`) to render instead of the chart at `chartPath`. `chartPath` then holds only the files below. stackyard pins the archive's sha256 per revision. |
+| `spec.components[].chart.valuesFiles` | list of strings | no | none | max 8; relative, no `..` | Files under `chartPath`, merged in order over the archive's values like repeated `helm -f`. |
+| `spec.components[].chart.templateFiles` | list of strings | no | none | max 16; relative, no `..`; `path.Match` patterns | Files under `chartPath` added to the archive's `templates/`. A pattern that matches nothing fails the render. |
+| `spec.components[].values` | object | no | none | any YAML object | Merged over the chart's values, after `chart.valuesFiles`. In strings, `${stackyard.namespace}`, `${stackyard.environment}` and `${stackyard.commit}` are replaced. The `stackyard` key is always stackyard's own. |
 | `spec.dependencies` | list of dependency, keyed by `name` | no | none | max 16 | Dependencies an `Environment` can bind. |
 | `spec.dependencies[].name` | string | yes | none | 1-63 chars, DNS label | Dependency name. |
 | `spec.dependencies[].type` | enum | yes | none | `postgres` or `external` | Kind of dependency. |
@@ -170,6 +174,7 @@ CEL rules on the spec:
 | `spec.customKinds[].ready` | string | no | empty | max 4096 chars; CEL over `object` | Readiness of the live object. Empty means ready when there is no `Ready` condition or it is `True`. An error means not ready. |
 | `spec.ceilingClusterRole` | string | with RBAC kinds or `customKinds` | none | 19-253 chars, starts with `stackyard-ceiling-` | The most any environment of the selected Systems may grant. |
 | `spec.bindableClusterRoles` | set of strings | no | none | max 16; DNS subdomain names; not `stackyard-*`, `system:*`, `*-ceiling`, `*-rbac-writer`, `cluster-admin`, `admin` or `edit` | Existing ClusterRoles a chart RoleBinding may reference. The ceiling must cover their rules. |
+| `spec.podSecurity` | enum | no | `restricted` | `restricted` or `baseline` | Pod Security Standard enforced on the environment namespaces. `baseline` on any matching policy wins. |
 
 CEL variables available to `rules[].expression`:
 
@@ -250,6 +255,7 @@ You normally set these through Helm values, not flags. The chart's `extraArgs` v
 | `--github-app-id` | `0` | `github.app.id` | `0` (no App) |
 | `--github-app-installation-id` | `0` | `github.app.installationId` | `0` |
 | `--github-app-key-file` | empty | `github.app.keySecret` | `""` |
+| `--chart-url-prefix` | empty | `chartUrlPrefixes` | `[]` (external charts refused) |
 | `--registry-auth-file` | empty | `registry.authSecret` | `""` (anonymous) |
 | `--allowed-registries` | `ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io` | `registry.allowedRegistries` | the same six hosts |
 | `--image-tag-template` | `sha-{{.Commit}}` | `imageTagTemplate` | `""` (use the binary default) |
@@ -302,6 +308,7 @@ Source: `deploy/helm/stackyard/values.yaml`. Unknown keys are rejected by `value
 | `github.tokenSecret` | `""` | Existing Secret in the release namespace with key `token`. Read-only access to the chart repos. |
 | `github.app.id`, `github.app.installationId` | `0` | Authenticate as this GitHub App installation (not with `tokenSecret`). |
 | `github.app.keySecret` | `""` | Existing Secret in the release namespace with key `private-key`: the App's PEM key. |
+| `chartUrlPrefixes` | `[]` | https URL prefixes a component's `chart.url` may start with, such as a Helm repository's `charts/` path. Matched on host and whole path segments. Empty refuses external charts. |
 | `registry.allowedRegistries` | six defaults (see flags table) | Hosts images may be looked up on, as `hostname[:port]`. |
 | `registry.authSecret` | `""` | Existing Secret with key `config.json` (Docker config JSON). Only static `auths` are used. For `*.pkg.dev` and `gcr.io`, the manager falls back to the pod's Google credentials (Workload Identity), so no key file is needed. Other hosts stay anonymous. |
 | `imageTagTemplate` | `""` | Go template over `.Commit` and `.ShortCommit` that gives the image tag for a commit. Empty uses `sha-{{.Commit}}`. |

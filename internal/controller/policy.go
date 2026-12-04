@@ -46,6 +46,9 @@ type policyDecision struct {
 	Custom   []customKind   // union of customKinds, sorted by key
 	Ceiling  string         // "" when no matching policy names one
 	Bindable []string       // union of bindableClusterRoles, sorted
+	// PodSecurity is the namespace's Pod Security Standard: baseline when any
+	// matching policy asks for it, otherwise restricted.
+	PodSecurity string
 }
 
 // fingerprint identifies the custom kinds' rules and ready checks; "" when there are none.
@@ -86,6 +89,9 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 		}
 		d.Kinds = append(d.Kinds, p.Spec.AllowKinds...)
 		d.Bindable = append(d.Bindable, p.Spec.BindableClusterRoles...)
+		if p.Spec.PodSecurity == "baseline" {
+			d.PodSecurity = "baseline"
+		}
 		for _, k := range p.Spec.CustomKinds {
 			gvk, ok := v1.ParseCustomKind(k.Kind)
 			if !ok {
@@ -128,6 +134,9 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 	}
 	for c := range ceilings {
 		d.Ceiling = c
+	}
+	if d.PodSecurity == "" {
+		d.PodSecurity = "restricted"
 	}
 	return d, nil
 }

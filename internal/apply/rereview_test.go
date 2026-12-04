@@ -24,7 +24,7 @@ import (
 func TestEnsureGrantsRefusesForeignBindings(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestCheckClusterObject(t *testing.T) {
 		needEnv(t)
 		a := newApplier()
 		env := testEnv()
-		ns, err := a.EnsureNamespace(t.Context(), env, nil)
+		ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +129,7 @@ func (failDelete) Delete(context.Context, client.Object, ...client.DeleteOption)
 func TestRevokeKindsKeepsWhatItCannotOrMustNotDelete(t *testing.T) {
 	needEnv(t)
 	a, env := newApplier(), testEnv()
-	ns, err := a.EnsureNamespace(t.Context(), env, nil)
+	ns, err := a.EnsureNamespace(t.Context(), env, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

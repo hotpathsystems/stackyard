@@ -104,6 +104,41 @@ Outside stackyard the name becomes `informer`. Inside stackyard it becomes `sy-<
 
 You can also set defaults under `stackyard:` in your chart's `values.yaml`. stackyard's injected values replace them when it renders.
 
+## A shared chart from a Helm repository
+
+Some teams deploy every service with one shared chart and keep only values files in each repo. A component can render that chart directly. Set `chart.url` to the packaged chart and point `chartPath` at the directory holding the repo's values files:
+
+```yaml
+components:
+  - name: api
+    repo: acme/api
+    defaultRef: main
+    chartPath: deploy/helm            # values files and extra templates, no Chart.yaml
+    image: ghcr.io/acme/api
+    extraImages: [ghcr.io/acme/api-migrations]
+    chart:
+      url: https://charts.example.com/charts/service-1.4.0.tgz
+      valuesFiles: [values.yaml, dev.yaml]
+      templateFiles: ["raw_*.yaml"]
+    values:
+      namespace: ${stackyard.namespace}
+      image: {tag: ${stackyard.commit}}
+      ingress: {enabled: false}
+```
+
+The manager must allow the URL with `--chart-url-prefix` (Helm value `chartUrlPrefixes`). The archive's sha256 is recorded in each EnvironmentRevision, so a chart republished under the same URL does not change running environments. A new revision with the changed archive is needed for that.
+
+Values are layered in this order, each over the one before:
+
+1. The archive's own `values.yaml`.
+2. Each file in `chart.valuesFiles`, in order.
+3. The component's `values`, with the `${stackyard.*}` placeholders replaced.
+4. The injected `stackyard` map.
+
+Files matching `chart.templateFiles` are added to the archive's `templates/` under their base name. A file that would replace one of the archive's templates fails the render, as does a pattern that matches nothing.
+
+Lists replace lists, as in Helm, so overriding one entry of a list in a values file means restating the whole list in `values`.
+
 ## Allowed kinds
 
 Without any ChartPolicy, a chart may render only these kinds:
@@ -226,6 +261,8 @@ securityContext:
 ```
 
 Set `automountServiceAccountToken: false` on pods that do not call the Kubernetes API.
+
+If a chart cannot set these, an admin can lower the namespace to `baseline` with the ChartPolicy's `podSecurity` field. See [chart-policy.md](chart-policy.md#pod-security-level-podsecurity).
 
 ## Network policies
 

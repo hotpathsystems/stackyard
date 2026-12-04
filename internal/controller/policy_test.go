@@ -60,6 +60,24 @@ func TestDecideBindableUnion(t *testing.T) {
 	}
 }
 
+func TestDecidePodSecurity(t *testing.T) {
+	a := policyOf("a", []string{"team"}, nil, "")
+	d, err := decide("team", "shop", []v1.ChartPolicy{a})
+	if err != nil || d.PodSecurity != "restricted" {
+		t.Fatalf("default = %q, %v", d.PodSecurity, err)
+	}
+	b := policyOf("b", []string{"team"}, nil, "")
+	b.Spec.PodSecurity = "baseline"
+	c := policyOf("c", []string{"elsewhere"}, nil, "")
+	c.Spec.PodSecurity = "baseline"
+	if d, _ := decide("team", "shop", []v1.ChartPolicy{a, b}); d.PodSecurity != "baseline" {
+		t.Errorf("any baseline = %q", d.PodSecurity)
+	}
+	if d, _ := decide("team", "shop", []v1.ChartPolicy{a, c}); d.PodSecurity != "restricted" {
+		t.Errorf("non-matching baseline = %q", d.PodSecurity)
+	}
+}
+
 func TestDecide(t *testing.T) {
 	tests := []struct {
 		name     string
