@@ -42,6 +42,10 @@ func TestRenderRBAC(t *testing.T) {
 		{"rolebinding to prefixed ClusterRole ok", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: ClusterRole, name: " + p + "r}\nsubjects: [" + sa + "]\n", nil},
 		{"rolebinding to foreign ClusterRole", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: ClusterRole, name: cluster-admin}\nsubjects: [" + sa + "]\n", []string{"role-ref"}},
 		{"rolebinding to unprefixed ClusterRole", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: ClusterRole, name: edit}\nsubjects: [" + sa + "]\n", []string{"role-ref"}},
+		{"rolebinding to bindable ClusterRole ok", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: ClusterRole, name: agones-sdk}\nsubjects: [" + sa + "]\n", nil},
+		{"rolebinding to unlisted ClusterRole", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: ClusterRole, name: agones-other}\nsubjects: [" + sa + "]\n", []string{"role-ref"}},
+		{"clusterrolebinding to bindable ClusterRole", allRBAC, crb + "metadata: {name: " + p + "b}\nroleRef: {kind: ClusterRole, name: agones-sdk}\nsubjects: [" + sa + "]\n", []string{"role-ref"}},
+		{"rolebinding to bindable ClusterRole, foreign subject", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: ClusterRole, name: agones-sdk}\nsubjects: [{kind: User, name: mallory}]\n", []string{"subject"}},
 		{"rolebinding user subject", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: Role, name: web}\nsubjects: [{kind: User, name: mallory}]\n", []string{"subject"}},
 		{"rolebinding group subject", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: Role, name: web}\nsubjects: [{kind: Group, name: system:masters}]\n", []string{"subject"}},
 		{"rolebinding foreign serviceaccount", allRBAC, rb + "metadata: {name: web}\nroleRef: {kind: Role, name: web}\nsubjects: [{kind: ServiceAccount, name: x, namespace: kube-system}]\n", []string{"subject"}},
@@ -75,6 +79,7 @@ func TestRenderRBAC(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := input
 			in.AllowRBAC = tc.allow
+			in.BindableClusterRoles = []string{"agones-sdk"}
 			objs, err := Render(t.Context(), rbacChart(tc.tpl), in)
 			if tc.want == nil {
 				if err != nil {
@@ -125,5 +130,16 @@ func TestClusterPrefixValue(t *testing.T) {
 	}
 	if objs[0].GetNamespace() != "" {
 		t.Errorf("cluster-scoped object must have no namespace, got %q", objs[0].GetNamespace())
+	}
+}
+
+// Without a ChartPolicy entry the same binding is refused.
+func TestRenderRBACBindableNeedsPolicy(t *testing.T) {
+	tpl := "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: web}\nroleRef: {kind: ClusterRole, name: agones-sdk}\nsubjects: [{kind: ServiceAccount, name: web, namespace: " + ns + "}]\n"
+	in := input
+	in.AllowRBAC = allRBAC
+	var ve *ViolationsError
+	if _, err := Render(t.Context(), rbacChart(tpl), in); !errors.As(err, &ve) || len(ve.Violations) != 1 || ve.Violations[0].Rule != RuleRoleRef {
+		t.Fatalf("err = %v, want one role-ref violation", err)
 	}
 }

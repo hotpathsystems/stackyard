@@ -78,6 +78,27 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+              bindableClusterRoles:
+                description: |-
+                  BindableClusterRoles names existing ClusterRoles that a chart's
+                  RoleBinding may reference. The binding is namespaced, so the grant stays
+                  in the environment namespace. A ClusterRoleBinding may never reference
+                  them. The ceiling must itself grant everything these roles hold,
+                  because Kubernetes' escalation check applies to the apply identity.
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                  type: string
+                  x-kubernetes-validations:
+                  - message: must not be a reserved name (stackyard-*, system:*, *-ceiling,
+                      *-rbac-writer, cluster-admin, admin, edit)
+                    rule: '!self.startsWith(''stackyard-'') && !self.startsWith(''system:'')
+                      && !self.endsWith(''-ceiling'') && !self.endsWith(''-rbac-writer'')
+                      && !(self in [''cluster-admin'', ''admin'', ''edit''])'
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: set
               ceilingClusterRole:
                 description: |-
                   CeilingClusterRole is the most any environment of the selected Systems

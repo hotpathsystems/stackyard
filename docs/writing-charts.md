@@ -154,7 +154,7 @@ Each row is one guardrail. The message in the condition names the object and the
 | ClusterRole or ClusterRoleBinding not named with `clusterPrefix` | Keeps cluster objects per environment. | Prefix the name with `{{ .Values.stackyard.clusterPrefix }}`. |
 | ClusterRoleBinding named `<clusterPrefix>ceiling` or `<clusterPrefix>rbac-writer` | Reserved for stackyard's grants. | Pick another name. |
 | A ClusterRole with `aggregationRule`, or an `rbac.authorization.k8s.io/aggregate-to-*` label | Would add rules to built-in roles such as `admin` and `edit`. | Remove them. |
-| A RoleBinding `roleRef` that is not a Role in the namespace or a prefixed ClusterRole | Binds to something you do not own. | Bind to a Role in the namespace or a prefixed ClusterRole. |
+| A RoleBinding `roleRef` that is not a Role in the namespace, a prefixed ClusterRole, or a ClusterRole a ChartPolicy lists in `bindableClusterRoles` | Binds to something you do not own. | Bind to a Role in the namespace, a prefixed ClusterRole, or ask your admin to list the ClusterRole as bindable. A ClusterRoleBinding may never use a bindable role. |
 | A RoleBinding or ClusterRoleBinding subject that is not a ServiceAccount in the environment namespace | Grants to users, groups or other namespaces. | Use a ServiceAccount in the environment namespace. |
 | A Role or ClusterRole rule that grants `*` or the API group of a custom kind, when the System's ChartPolicy allows custom kinds | Custom kinds are fenced by their CEL rules, which a broad grant would bypass. | Remove the rule. See [chart-policy.md](chart-policy.md). |
 | A custom resource that fails a ChartPolicy rule | The platform's CEL rules fence the kind. | Change the object to satisfy the rule. The rule's message says what it wants. |

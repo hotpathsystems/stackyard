@@ -52,6 +52,8 @@ type Input struct {
 	Preview PreviewInput
 	// Custom are the ChartPolicy custom kinds, keyed by "group/version/Kind".
 	Custom map[string]CustomKind
+	// BindableClusterRoles are existing ClusterRoles a RoleBinding may reference.
+	BindableClusterRoles []string
 }
 
 // PreviewInput is the cluster's preview Ingress fence for one environment.

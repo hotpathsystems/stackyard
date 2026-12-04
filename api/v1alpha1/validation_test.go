@@ -421,6 +421,9 @@ func TestEnvironmentRevision(t *testing.T) {
 func TestChartPolicy(t *testing.T) {
 	needEnv(t)
 	sel := v1.ChartPolicySelector{Namespaces: []string{"team"}}
+	bindable := func(n ...string) v1.ChartPolicySpec {
+		return v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"RoleBinding"}, CeilingClusterRole: "stackyard-ceiling-x", BindableClusterRoles: n}
+	}
 	tests := []struct {
 		name    string
 		spec    v1.ChartPolicySpec
@@ -458,6 +461,17 @@ func TestChartPolicy(t *testing.T) {
 		{"custom duplicate kind", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{ck("traefik.io/v1alpha1/IngressRoute"), ck("traefik.io/v1alpha1/IngressRoute")}, CeilingClusterRole: "stackyard-ceiling-x"}, "Duplicate value"},
 		{"custom no rules", v1.ChartPolicySpec{Selector: sel, CustomKinds: []v1.CustomKind{{Kind: "traefik.io/v1alpha1/IngressRoute"}}, CeilingClusterRole: "stackyard-ceiling-x"}, "rules"},
 		{"custom empty list", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"Role"}, CustomKinds: []v1.CustomKind{}, CeilingClusterRole: "stackyard-ceiling-x"}, ""},
+		{"bindable ok", v1.ChartPolicySpec{Selector: sel, AllowKinds: []v1.ChartKind{"RoleBinding"}, CeilingClusterRole: "stackyard-ceiling-x", BindableClusterRoles: []string{"agones-sdk", "team.gs-allocate"}}, ""},
+		{"bindable cluster-admin", bindable("cluster-admin"), "must not be a reserved name"},
+		{"bindable admin", bindable("admin"), "must not be a reserved name"},
+		{"bindable edit", bindable("edit"), "must not be a reserved name"},
+		{"bindable system:", bindable("system:controller:x"), "bindableClusterRoles"},
+		{"bindable stackyard-", bindable("stackyard-env-apply"), "must not be a reserved name"},
+		{"bindable ceiling suffix", bindable("sy-12345678-a-ceiling"), "must not be a reserved name"},
+		{"bindable rbac-writer suffix", bindable("sy-12345678-a-rbac-writer"), "must not be a reserved name"},
+		{"bindable not a DNS name", bindable("Bad_Name"), "bindableClusterRoles"},
+		{"bindable duplicate", bindable("a", "a"), "Duplicate value"},
+		{"bindable too many", bindable(manyNames(17)...), "bindableClusterRoles"},
 		{"no namespaces", v1.ChartPolicySpec{Selector: v1.ChartPolicySelector{Namespaces: []string{}}, AllowKinds: []v1.ChartKind{"ServiceAccount"}}, "at least 1"},
 	}
 	for _, tc := range tests {
