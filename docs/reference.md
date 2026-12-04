@@ -34,6 +34,7 @@ Only `Environment` has a status subresource. `EnvironmentRevision` objects are c
 | `spec.components[].repo` | string | yes | none | 1-200 chars, `owner/name`; neither part may be `.` or `..` | GitHub repository holding the chart. |
 | `spec.components[].chartPath` | string | yes | none | 1-200 chars, relative, no `..` | Directory of the chart inside the repo. |
 | `spec.components[].image` | string | yes | none | 1-300 chars; repository only, no tag or digest | Image the chart runs. stackyard resolves its digest per commit. |
+| `spec.components[].extraImages` | list of strings | no | none | repositories only, no tag or digest | Other repositories the chart runs, such as an init container's. stackyard resolves each digest per commit and pins containers that use them. |
 | `spec.components[].defaultRef` | string | yes | none | 1-200 chars | Branch or tag used when an `Environment` does not pin the component. |
 | `spec.components[].needs` | set of strings | no | none | max 16; each at most 63 chars | Names of `spec.dependencies` entries this component needs. |
 | `spec.dependencies` | list of dependency, keyed by `name` | no | none | max 16 | Dependencies an `Environment` can bind. |
@@ -301,7 +302,7 @@ Source: `deploy/helm/stackyard/values.yaml`. Unknown keys are rejected by `value
 | `github.app.id`, `github.app.installationId` | `0` | Authenticate as this GitHub App installation (not with `tokenSecret`). |
 | `github.app.keySecret` | `""` | Existing Secret in the release namespace with key `private-key`: the App's PEM key. |
 | `registry.allowedRegistries` | six defaults (see flags table) | Hosts images may be looked up on, as `hostname[:port]`. |
-| `registry.authSecret` | `""` | Existing Secret with key `config.json` (Docker config JSON). Only static `auths` are used. |
+| `registry.authSecret` | `""` | Existing Secret with key `config.json` (Docker config JSON). Only static `auths` are used. For `*.pkg.dev` and `gcr.io`, the manager falls back to the pod's Google credentials (Workload Identity), so no key file is needed. Other hosts stay anonymous. |
 | `imageTagTemplate` | `""` | Go template over `.Commit` and `.ShortCommit` that gives the image tag for a commit. Empty uses `sha-{{.Commit}}`. |
 | `resolutionTimeout` | `15m` | Go duration. How long an image may be missing before `ResolutionTimedOut`. |
 | `dependencyTimeout` | `5m` | Go duration. How long CloudNativePG resources may take to be applied (`DependencyFailed`), and how long teardown may wait (`DependencyStuck`). |

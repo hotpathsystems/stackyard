@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/v1/google"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -278,15 +280,21 @@ func run() error {
 			images.Allowed = append(images.Allowed, h)
 		}
 	}
+	// The auth file comes first; Google credentials (Workload Identity) are the
+	// fallback for *.pkg.dev and gcr.io. Other hosts stay anonymous without
+	// touching the metadata server.
+	keychains := []authn.Keychain{}
 	if *registryAuth != "" {
-		var warnings []string
-		if images.Keychain, warnings, err = registry.KeychainFromFile(*registryAuth); err != nil {
+		kc, warnings, err := registry.KeychainFromFile(*registryAuth)
+		if err != nil {
 			return err
 		}
 		for _, w := range warnings {
 			slog.Warn("registry auth file", "warning", w)
 		}
+		keychains = append(keychains, kc)
 	}
+	images.Keychain = authn.NewMultiKeychain(append(keychains, google.Keychain)...)
 	token, err := githubAuth(*githubAPI, *githubToken, *ghAppID, *ghAppInstall, *ghAppKey)
 	if err != nil {
 		return err

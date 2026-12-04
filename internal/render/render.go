@@ -36,8 +36,11 @@ const (
 type Input struct {
 	Environment string
 	Namespace   string
-	Image       string            // <repository>@<digest>
-	Bindings    map[string]string // dependency name -> Secret name
+	Image       string // <repository>@<digest>
+	// Images maps each declared repository (primary and extra images) to its
+	// digest. Render pins the containers of these repositories.
+	Images   map[string]string
+	Bindings map[string]string // dependency name -> Secret name
 	// Values are merged over the chart's defaults (values files, then inline
 	// values); the stackyard key is always stackyard's own.
 	Values map[string]any
@@ -142,6 +145,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 		violations []Violation
 		total      int
 	)
+	pinned := normalizeImages(in.Images)
 	for _, n := range names {
 		if !strings.HasSuffix(n, ".yaml") && !strings.HasSuffix(n, ".yml") {
 			continue // NOTES.txt etc.
@@ -155,6 +159,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 			return nil, fmt.Errorf("%s: %w", n, err)
 		}
 		for _, o := range docs {
+			pinImages(o, in, pinned)
 			violations = append(violations, validate(o, in)...)
 			objs = append(objs, o)
 		}

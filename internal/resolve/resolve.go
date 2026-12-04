@@ -103,12 +103,12 @@ type Refs interface {
 }
 
 // Images turns repository:tag into a digest (registry.Client).
-type Images interface {
+type Images interface { //nolint:iface // same shape as Archives, different dependency
 	Digest(ctx context.Context, imageRef string) (string, error)
 }
 
 // Archives pins an external chart archive (github.ArchiveClient).
-type Archives interface {
+type Archives interface { //nolint:iface // same shape as Images, different dependency
 	Digest(ctx context.Context, url string) (string, error)
 }
 
@@ -119,7 +119,7 @@ type Deps struct {
 	Refs     Refs
 	Images   Images
 	Archives Archives
-	Tag    *template.Template // image tag template; DefaultTagTemplate when nil
+	Tag      *template.Template // image tag template; DefaultTagTemplate when nil
 }
 
 // NewTagTemplate parses an image tag template over .Commit and .ShortCommit
