@@ -1,0 +1,90 @@
+package github
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func chartTgz(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestArchiveClient(t *testing.T) {
+	body := chartTgz(t, map[string]string{"common/Chart.yaml": "name: common\n", "common/templates/a.yaml": "kind: ConfigMap\n"})
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path != "/charts/common-1.0.0.tgz" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	c := &ArchiveClient{HTTP: srv.Client(), Allowed: []string{srv.URL + "/charts/"}}
+	ctx := context.Background()
+	u := srv.URL + "/charts/common-1.0.0.tgz"
+
+	digest, err := c.Digest(ctx, u)
+	if err != nil || len(digest) != len("sha256:")+64 {
+		t.Fatalf("Digest = %q, %v", digest, err)
+	}
+	files, err := c.Fetch(ctx, u, digest)
+	if err != nil || string(files["Chart.yaml"]) != "name: common\n" || files["templates/a.yaml"] == nil {
+		t.Fatalf("Fetch = %v, %v; want the files below the top directory", files, err)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("hits = %d, want 1: Fetch of a known digest is served from the cache", hits.Load())
+	}
+
+	c.cache = nil
+	if _, err := c.Fetch(ctx, u, "sha256:"+strings.Repeat("0", 64)); !errors.Is(err, ErrBadArchive) {
+		t.Errorf("Fetch with a stale digest: err = %v, want ErrBadArchive", err)
+	}
+
+	host := srv.Listener.Addr().String()
+	for _, bad := range []string{
+		"http://" + host + "/charts/common-1.0.0.tgz", // not https
+		srv.URL + "/other/common-1.0.0.tgz",           // outside the prefix
+		srv.URL + "/charts/../other/x.tgz",            // escapes it
+		srv.URL + "/chartsevil/x.tgz",                 // shares only a string prefix
+		"https://user:pw@" + host + "/charts/x.tgz",   // credentials
+	} {
+		if _, err := c.Digest(ctx, bad); !errors.Is(err, ErrInvalidRef) {
+			t.Errorf("Digest(%q): err = %v, want ErrInvalidRef", bad, err)
+		}
+	}
+	var se *StatusError
+	if _, err := c.Digest(ctx, srv.URL+"/charts/missing.tgz"); !errors.As(err, &se) || se.Code != http.StatusNotFound {
+		t.Errorf("missing archive: err = %v, want a 404 StatusError", err)
+	}
+	if _, err := (&ArchiveClient{HTTP: srv.Client()}).Digest(ctx, u); !errors.Is(err, ErrInvalidRef) {
+		t.Errorf("no prefixes: err = %v, want every URL refused", err)
+	}
+}
