@@ -151,6 +151,7 @@ refused "pin value led by U+2003 rejected" "preview.ingressAnnotationValues:" "$
 refused "pin value ending in a vertical tab rejected" "preview.ingressAnnotationValues:" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":["a\u000b"]}'
 refused "pin value ending in NEL rejected" "preview.ingressAnnotationValues:" "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":["a\u0085"]}'
 check "pin value with inner NBSP and a valid key renders" tpl "${pin[@]}" --set-json 'preview.ingressAnnotationValues={"a.example/b":["a\u00a0b"]}'
+refused "a key both bare and pinned is rejected" "a.example/b" "${pin[@]}" --set 'preview.ingressAnnotations={a.example/b}' --set-json 'preview.ingressAnnotationValues={"a.example/b":["a"]}'
 refused "prefixes without a domain rejected" "at '/preview/prefixes'" --set preview.prefixes=true
 refused "subdomains without a domain rejected" "at '/preview/subdomains'" --set preview.subdomains=true
 refused "non-boolean prefixes rejected" "at '/preview/prefixes'" --set-string preview.prefixes=yes

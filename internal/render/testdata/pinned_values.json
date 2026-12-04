@@ -1,9 +1,11 @@
 {
  "key": "traefik.ingress.kubernetes.io/router.middlewares",
- "pins": [
-  "traefik.ingress.kubernetes.io/router.middlewares=ns-cors@kubernetescrd,ns-a@kubernetescrd",
-  "traefik.ingress.kubernetes.io/router.middlewares=ns-cors@kubernetescrd,ns-b@kubernetescrd"
- ],
+ "pins": {
+  "traefik.ingress.kubernetes.io/router.middlewares": [
+   "ns-cors@kubernetescrd,ns-a@kubernetescrd",
+   "ns-cors@kubernetescrd,ns-b@kubernetescrd"
+  ]
+ },
  "cases": [
   {
    "name": "first value",

@@ -30,7 +30,7 @@ func TestPreviewLabel(t *testing.T) {
 	if sum := sha256.Sum256([]byte("preview.test\x00nginx\x00")); on.Fingerprint() != hex.EncodeToString(sum[:8]) {
 		t.Errorf("fingerprint %q changed with subdomains and prefixes off", on.Fingerprint())
 	}
-	for _, changed := range []*Preview{{Domain: "other.test", Class: "nginx"}, {Domain: "preview.test", Class: "traefik"}, {Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}}, {Domain: "preview.test", Class: "nginx", Subdomains: true}, {Domain: "preview.test", Class: "nginx", Prefixes: true}, {Domain: "preview.test", Class: "nginx", Pinned: []string{"a.b/c=x,y"}}, {Domain: "preview.test", Class: "nginx", Pinned: []string{"a.b/c=x", "a.b/c=y"}}} {
+	for _, changed := range []*Preview{{Domain: "other.test", Class: "nginx"}, {Domain: "preview.test", Class: "traefik"}, {Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}}, {Domain: "preview.test", Class: "nginx", Subdomains: true}, {Domain: "preview.test", Class: "nginx", Prefixes: true}, {Domain: "preview.test", Class: "nginx", Pinned: map[string][]string{"a.b/c": {"x,y"}}}, {Domain: "preview.test", Class: "nginx", Pinned: map[string][]string{"a.b/c": {"x", "y"}}}} {
 		if changed.Fingerprint() == on.Fingerprint() {
 			t.Errorf("%+v: fingerprint unchanged", changed)
 		}
@@ -39,13 +39,16 @@ func TestPreviewLabel(t *testing.T) {
 
 // Pin order does not change the fingerprint; duplicates do not either.
 func TestFingerprintPinnedOrder(t *testing.T) {
-	a := &Preview{Domain: "preview.test", Class: "nginx", Pinned: []string{"a.b/c=x", "a.b/c=y"}}
-	b := &Preview{Domain: "preview.test", Class: "nginx", Pinned: []string{"a.b/c=y", "a.b/c=x", "a.b/c=x"}}
+	a := &Preview{Domain: "preview.test", Class: "nginx", Pinned: map[string][]string{"a.b/c": {"x", "y"}, "d.e/f": {"z"}}}
+	b := &Preview{Domain: "preview.test", Class: "nginx", Pinned: map[string][]string{"d.e/f": {"z"}, "a.b/c": {"y", "x", "x"}}}
 	if a.Fingerprint() != b.Fingerprint() {
 		t.Error("pin order or duplicates changed the fingerprint")
 	}
-	if a.Pinned[0] != "a.b/c=x" || b.Pinned[0] != "a.b/c=y" {
+	if b.Pinned["a.b/c"][0] != "y" {
 		t.Error("Fingerprint reordered the caller's slice")
+	}
+	if empty := (&Preview{Domain: "preview.test", Class: "nginx", Pinned: map[string][]string{}}); empty.Fingerprint() != (&Preview{Domain: "preview.test", Class: "nginx"}).Fingerprint() {
+		t.Error("an empty pin map changed the fingerprint")
 	}
 }
 

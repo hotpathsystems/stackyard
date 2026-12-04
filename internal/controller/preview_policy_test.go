@@ -316,8 +316,8 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tbl struct {
-		Key   string   `json:"key"`
-		Pins  []string `json:"pins"`
+		Key   string              `json:"key"`
+		Pins  map[string][]string `json:"pins"`
 		Cases []struct {
 			Name    string `json:"name"`
 			Value   string `json:"value"`
@@ -331,7 +331,13 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	withMW := func(v string) func(*networkingv1.Ingress) {
 		return func(i *networkingv1.Ingress) { i.Annotations = map[string]string{mw: v} }
 	}
-	setCM("ingressAnnotationValues", strings.Join(tbl.Pins, "\n"))
+	var lines []string
+	for k, vs := range tbl.Pins {
+		for _, v := range vs {
+			lines = append(lines, k+"="+v)
+		}
+	}
+	setCM("ingressAnnotationValues", strings.Join(lines, "\n"))
 	waitFor(t, "a pinned annotation value to take effect", func() bool { return k8s.Create(ctx, ing(ns, withMW(tbl.Cases[0].Value))) == nil })
 	for _, c := range tbl.Cases {
 		err := k8s.Create(ctx, ing(ns, withMW(c.Value)))

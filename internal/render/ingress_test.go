@@ -168,8 +168,8 @@ func TestValidatePreviewIngress(t *testing.T) {
 // PinnedCases is the table shared with the admission policy test
 // (internal/controller): Go and CEL must agree on every row.
 type PinnedCases struct {
-	Key   string   `json:"key"`
-	Pins  []string `json:"pins"`
+	Key   string              `json:"key"`
+	Pins  map[string][]string `json:"pins"`
 	Cases []struct {
 		Name    string `json:"name"`
 		Value   string `json:"value"`
@@ -194,6 +194,15 @@ func TestValidatePinnedAnnotation(t *testing.T) {
 				t.Fatalf("value %q: violations %v, want allowed=%t", c.Value, v, c.Allowed)
 			}
 		})
+	}
+	// A denial names the key and, when it has pins, its allowed values only.
+	pinned := validate(ingress(annotateTo(tbl.Key, "ns-evil@kubernetescrd")), Input{Namespace: ns, Preview: in})
+	if len(pinned) != 1 || !strings.Contains(pinned[0].Detail, `annotation "`+tbl.Key+`" must equal one of its pinned values`) || !strings.Contains(pinned[0].Detail, `(got "ns-evil@kubernetescrd")`) || strings.Contains(pinned[0].Detail, "allowed:") {
+		t.Errorf("pinned key, wrong value: %v", pinned)
+	}
+	bare := validate(ingress(annotateTo("example.com/other", "x")), Input{Namespace: ns, Preview: in})
+	if len(bare) != 1 || bare[0].Detail != `annotation "example.com/other" is not allowed on a preview Ingress (allowed: [])` {
+		t.Errorf("unpinned key keeps the original message: %v", bare)
 	}
 	// The key alone, or its value on another key, never passes.
 	if v := validate(ingress(annotateTo("example.com/other", tbl.Cases[0].Value)), Input{Namespace: ns, Preview: in}); len(v) == 0 {
