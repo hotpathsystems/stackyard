@@ -7,6 +7,13 @@
 {{- end -}}
 {{- end }}
 
+{{/* preview.ingressAnnotationValues ({key: [value, ...]}) as newline-separated key=value lines. */}}
+{{- define "stackyard.previewPins" -}}
+{{- $pins := list -}}
+{{- range $k, $vs := . }}{{ range $vs }}{{ $pins = append $pins (printf "%s=%s" $k .) }}{{ end }}{{ end -}}
+{{- join "\n" $pins -}}
+{{- end }}
+
 {{- define "stackyard.labels" -}}
 app.kubernetes.io/name: stackyard
 app.kubernetes.io/instance: {{ .Release.Name }}

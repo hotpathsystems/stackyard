@@ -46,6 +46,11 @@ policies:
 # at render, and (with policies.install) any Ingress in an environment
 # namespace is refused at admission. controllerNamespace and controllerPodLabels
 # select the ingress controller pods; only they may reach environment pods.
+# ingressAnnotationValues pins a key to exact values: {key: [value, ...]}; an
+# Ingress may carry the key only with one of them (compared after trimming
+# surrounding whitespace). Unlike ingressAnnotations the key may be a dangerous
+# one, because you approved the value. Values may hold commas, must be non-empty,
+# trimmed and single-line, and need preview.domain.
 # subdomains: true also allows one DNS label in front of that host.
 # prefixes: true also allows <prefix>-<preview-label>.<domain>, which a
 # *.<domain> wildcard certificate covers (docs/preview-ingress.md).
@@ -53,6 +58,7 @@ preview:
   domain: ""
   ingressClass: ""
   ingressAnnotations: []
+  ingressAnnotationValues: {}
   controllerNamespace: ""
   controllerPodLabels: {}
   subdomains: false

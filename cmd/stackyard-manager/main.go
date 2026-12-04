@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -150,13 +151,16 @@ func archiveClient(prefixes string) *github.ArchiveClient {
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
 // Annotations are exact keys teams may set on their Ingress; keys that let an
 // Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
-func parsePreview(domain, class, annotations, controllerNS, podLabels string, subdomains, prefixes bool) (*apply.Preview, error) {
+func parsePreview(domain, class, annotations, controllerNS, podLabels string, subdomains, prefixes bool, pinned string) (*apply.Preview, error) {
 	if domain == "" {
 		if subdomains {
 			return nil, errors.New("preview-subdomains needs preview-domain")
 		}
 		if prefixes {
 			return nil, errors.New("preview-prefixes needs preview-domain")
+		}
+		if pinned != "" {
+			return nil, errors.New("preview-ingress-annotation-values needs preview-domain")
 		}
 		return nil, nil
 	}
@@ -182,7 +186,35 @@ func parsePreview(domain, class, annotations, controllerNS, podLabels string, su
 			keys = append(keys, k)
 		}
 	}
-	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods, Subdomains: subdomains, Prefixes: prefixes}, nil
+	pins, err := parsePinned(pinned)
+	if err != nil {
+		return nil, err
+	}
+	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, Pinned: pins, ControllerNamespace: controllerNS, ControllerPodLabels: pods, Subdomains: subdomains, Prefixes: prefixes}, nil
+}
+
+// parsePinned reads newline-separated key=value lines (one line per allowed
+// value; values may hold commas, so "," cannot separate them). A pinned key may
+// be a dangerous one: the admin approved that exact value. Values must already
+// be trimmed, because the comparison trims the Ingress's value. The result is
+// sorted and de-duplicated, for a stable fingerprint.
+func parsePinned(s string) ([]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var pins []string
+	for line := range strings.SplitSeq(s, "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+			return nil, fmt.Errorf("preview-ingress-annotation-values: %q: want key=value, key: %s", line, strings.Join(errs, "; "))
+		}
+		if v == "" || v != strings.TrimSpace(v) {
+			return nil, fmt.Errorf("preview-ingress-annotation-values: %q: value must be non-empty with no leading or trailing whitespace", line)
+		}
+		pins = append(pins, line)
+	}
+	slices.Sort(pins)
+	return slices.Compact(pins), nil
 }
 
 // previewFlags registers the --preview-* flags on set; the returned func
@@ -192,13 +224,14 @@ func previewFlags(set *flag.FlagSet) func() (*apply.Preview, error) {
 		pvDomain      = set.String("preview-domain", "", "wildcard DNS domain for preview Ingresses (<hash>.<domain>); empty turns previews off")
 		pvClass       = set.String("preview-ingress-class", "", "ingressClassName preview Ingresses must use")
 		pvAnnotations = set.String("preview-ingress-annotations", "", "comma-separated annotation keys preview Ingresses may set")
+		pvPinned      = set.String("preview-ingress-annotation-values", "", "newline-separated key=value lines: annotation keys preview Ingresses may set only with that exact value")
 		pvCtrlNS      = set.String("preview-controller-namespace", "", "namespace of the ingress controller allowed to reach environment pods")
 		pvCtrlPods    = set.String("preview-controller-pod-labels", "", "k=v,... labels selecting the ingress controller pods")
 		pvSubdomains  = set.Bool("preview-subdomains", false, "also allow preview Ingress hosts of one DNS label in front of the preview host (<label>.<hash>.<domain>)")
 		pvPrefixes    = set.Bool("preview-prefixes", false, "also allow preview Ingress hosts of the form <prefix>-<hash>.<domain>, covered by a *.<domain> wildcard certificate")
 	)
 	return func() (*apply.Preview, error) {
-		return parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods, *pvSubdomains, *pvPrefixes)
+		return parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods, *pvSubdomains, *pvPrefixes, *pvPinned)
 	}
 }
 

@@ -63,6 +63,7 @@ type PreviewInput struct {
 	Annotations []string // the exact annotation keys an Ingress may carry
 	Domain      string   // the preview domain; "" when previews are off
 	Subdomains  bool     // also allow <one DNS label>.Host
+	Pinned      []string // "key=value" pairs: a key an Ingress may carry only with this exact (trimmed) value
 	Prefixes    bool     // also allow <p>-<label>.<domain>, Host being <label>.<domain>
 }
 

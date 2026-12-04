@@ -45,6 +45,7 @@ preview:
 | `preview.controllerNamespace` | The namespace where the ingress controller's pods run. Required when `domain` is set. |
 | `preview.controllerPodLabels` | Labels that select the ingress controller's pods. At least one is required when `domain` is set. |
 | `preview.ingressAnnotations` | The annotation keys an environment's Ingress may carry. See [Annotations](#annotations). |
+| `preview.ingressAnnotationValues` | Annotation keys an Ingress may carry only with exact values. See [Pinned annotation values](#pinned-annotation-values). |
 | `preview.subdomains` | Allow one extra DNS label in front of the host. See [Subdomains](#subdomains). |
 | `preview.prefixes` | Allow `<prefix>-` in front of the host's first label. See [Prefixes](#prefixes). |
 
@@ -67,6 +68,25 @@ The manager also refuses some keys at startup, because they could take a preview
 - `server-alias`, `auth-url`, `auth-tls-secret`, `proxy-ssl-secret` or `use-regex`.
 
 The allowlist is the real control. The refusal list only catches obvious mistakes.
+
+
+## Pinned annotation values
+
+Some keys are refused bare but are safe with a value you have approved, such as a Traefik middleware chain. `preview.ingressAnnotationValues` maps a key to the exact values an Ingress may carry for it:
+
+```yaml
+preview:
+  ingressAnnotationValues:
+    traefik.ingress.kubernetes.io/router.middlewares:
+      - ns-cors@kubernetescrd,ns-strip-service-prefix@kubernetescrd
+      - ns-cors@kubernetescrd,ns-strip-v1-other@kubernetescrd
+```
+
+- The Ingress's value must equal one of the listed values, after trimming leading and trailing whitespace from the Ingress's value (a YAML block scalar ends in a newline). Inner whitespace and case must match exactly. The render check and the admission policy apply the same rule.
+- A pinned key may be one the startup check refuses bare. A bare dangerous key in `preview.ingressAnnotations` is still refused.
+- If a key is both listed bare and pinned, any value is allowed.
+- Values may contain commas. They must be non-empty, on one line, and have no leading or trailing whitespace. The chart rejects anything else, and the setting needs `preview.domain`.
+- The manager receives the pins as `--preview-ingress-annotation-values` and the policy as `ingressAnnotationValues` in the `stackyard-preview` ConfigMap, both as newline-separated `key=value` lines.
 
 ## The Ingress fence
 
@@ -171,7 +191,7 @@ Turning `prefixes` on or off re-renders the chart's Ingresses, as for subdomains
 
 ## Changing preview settings
 
-Changing `preview.domain`, `preview.ingressClass`, `preview.ingressAnnotations`, `preview.subdomains` or `preview.prefixes` changes the fingerprint of the settings each environment was rendered against. For each affected environment:
+Changing `preview.domain`, `preview.ingressClass`, `preview.ingressAnnotations`, `preview.ingressAnnotationValues`, `preview.subdomains` or `preview.prefixes` changes the fingerprint of the settings each environment was rendered against. For each affected environment:
 
 1. stackyard deletes the Ingresses the chart rendered, and emits a Normal event `PreviewHostChanged`.
 2. It re-renders the chart with the new settings, and applies the Ingresses again.
