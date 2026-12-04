@@ -112,10 +112,6 @@ check "preview class reaches the params" has 'ingressClass: "nginx"' <<<"$out"
 check "preview annotations joined" has 'ingressAnnotations: "cert-manager.io/cluster-issuer,a.example/b"' <<<"$out"
 check "preview params in the release namespace" has 'namespace: other-ns' <<<"$(grep -A3 'name: stackyard-preview$' <<<"$out")"
 refused "nginx snippet annotation refused at render" "lets a team's Ingress escape its host" --set 'preview.ingressAnnotations={nginx.ingress.kubernetes.io/configuration-snippet}'
-refused "traefik router.middlewares annotation refused at render" "lets a team's Ingress escape its host" --set 'preview.ingressAnnotations={cert-manager.io/cluster-issuer,traefik.ingress.kubernetes.io/router.middlewares}'
-refused "nginx auth-url annotation refused at render" "lets a team's Ingress escape its host" --set 'preview.ingressAnnotations={nginx.ingress.kubernetes.io/auth-url}'
-ok_ann=$(tpl --set 'preview.ingressAnnotations={nginx.ingress.kubernetes.io/proxy-body-size}')
-check "harmless annotation accepted" has 'ingressAnnotations: "nginx.ingress.kubernetes.io/proxy-body-size"' <<<"$ok_ann"
 refused "preview domain without a class is refused" "ingressClass" --set preview.domain=preview.example.com
 check "preview flags reach the manager" has '"--preview-domain=preview.example.com"' <<<"$out"
 check "preview pod labels flattened" has '"--preview-controller-pod-labels=app=ingress-nginx,tier=edge"' <<<"$out"

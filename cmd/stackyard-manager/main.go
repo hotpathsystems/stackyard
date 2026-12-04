@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -202,9 +203,16 @@ func previewFlags(set *flag.FlagSet) func() (*apply.Preview, error) {
 	}
 }
 
+// dangerousNames are the annotation names (the part after "/") refused outright.
+var dangerousNames = []string{"server-alias", "auth-url", "auth-tls-secret", "proxy-ssl-secret", "use-regex"}
+
 // dangerousAnnotation reports ingress-nginx and Traefik annotations that break
-// the per-environment host fence. ponytail: a denylist of known keys; the
-// allowlist in values is the real control, this only catches obvious mistakes.
+// the per-environment host fence or inject proxy config. Any new rule needs a
+// row in TestChartRefusesWhatManagerRefuses (names in dangerousNames get one
+// automatically). ponytail: a denylist of known keys, duplicated in
+// deploy/helm/stackyard/templates/manager.yaml and kept in step by
+// TestChartRefusesWhatManagerRefuses; the allowlist in values is the real
+// control, this only catches obvious mistakes.
 func dangerousAnnotation(key string) bool {
 	_, name, _ := strings.Cut(key, "/")
 	switch {
@@ -213,11 +221,7 @@ func dangerousAnnotation(key string) bool {
 		strings.HasPrefix(name, "mirror"):
 		return true
 	}
-	switch name {
-	case "server-alias", "auth-url", "auth-tls-secret", "proxy-ssl-secret", "use-regex":
-		return true
-	}
-	return false
+	return slices.Contains(dangerousNames, name)
 }
 
 func run() error {

@@ -37,7 +37,7 @@
       "properties": {
         "domain": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)?$"},
         "ingressClass": {"type": "string"},
-        "ingressAnnotations": {"type": "array", "items": {"type": "string", "pattern": "^[^,]+$"}},
+        "ingressAnnotations": {"type": "array", "items": {"type": "string", "pattern": "^[^,\\s]+$"}},
         "controllerNamespace": {"type": "string"},
         "controllerPodLabels": {"type": "object", "additionalProperties": {"type": "string"}},
         "subdomains": {"type": "boolean"},
