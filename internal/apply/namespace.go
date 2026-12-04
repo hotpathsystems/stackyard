@@ -97,12 +97,13 @@ func (p *Preview) Fingerprint() string {
 		s += "\x00prefixes"
 	}
 	if len(p.Pinned) > 0 {
-		s += "\x00pinned"
+		var lines []string
 		for _, k := range slices.Sorted(maps.Keys(p.Pinned)) {
 			for _, v := range slices.Compact(slices.Sorted(slices.Values(p.Pinned[k]))) {
-				s += "\n" + k + "=" + v
+				lines = append(lines, k+"="+v)
 			}
 		}
+		s += "\x00pinned\x00" + strings.Join(lines, "\n")
 	}
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])
