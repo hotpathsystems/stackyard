@@ -87,7 +87,7 @@ Status fields:
 | `status.observedExtend` | string | The `stackyard.dev/extend` value `ttlAnchorTime` was set for. |
 | `status.lastWarningThreshold` | duration | The smallest TTL warning threshold (`24h` or `1h`) an `ExpiringSoon` event was already sent for. |
 | `status.inventory` | list, max 1000 | Objects applied to the cluster, each with `group` (optional), `version`, `kind` and `name`. Used for pruning and teardown. |
-| `status.dependencies` | list, keyed by `name`, max 64 | Dependencies stackyard has started provisioning, with the class name and a snapshot of that class. Written before the provider is first called, so teardown deprovisions exactly these. |
+| `status.dependencies` | list, keyed by `name`, max 64 | Dependencies stackyard has started provisioning, with the class name and a snapshot of that class. Written before the provider is first called, so teardown deprovisions exactly these. `scopedNames` is true when the provider names what it creates from the environment and the dependency name; it is unset on records written by earlier releases, which keep their names (see [dependencies](dependencies.md#naming-and-upgrades)). |
 
 ### EnvironmentRevision
 

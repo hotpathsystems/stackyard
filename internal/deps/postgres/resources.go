@@ -279,7 +279,7 @@ func (p *Provider) Deprovision(ctx context.Context, req deps.Request) error {
 	if s.Connection != nil {
 		return p.deprovisionDirect(ctx, req)
 	}
-	name := Name(req.Env.UID)
+	name := nameOf(req)
 	key := types.NamespacedName{Namespace: s.ClusterNamespace, Name: objName(name)}
 
 	// With the Cluster gone there is no database or role left to drop.
@@ -383,7 +383,7 @@ func (p *Provider) Existing(ctx context.Context, req deps.Request) ([]string, er
 	if s.Connection != nil {
 		return p.existingDirect(ctx, req)
 	}
-	name := Name(req.Env.UID)
+	name := nameOf(req)
 	var out []string
 	for _, gvk := range []schema.GroupVersionKind{gvkDatabase, gvkRole} {
 		u, err := get(ctx, p.Client, gvk, types.NamespacedName{Namespace: s.ClusterNamespace, Name: objName(name)})

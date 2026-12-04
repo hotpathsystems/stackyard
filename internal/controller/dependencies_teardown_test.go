@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -209,9 +210,11 @@ func TestRemovedDependencyIsDeprovisionedAndPruned(t *testing.T) {
 	}
 }
 
-// Two dependencies of one System on the same cluster share the environment's
-// single database and role: removing one must not drop what the other uses.
-func testSharedTargetIsNotDeprovisioned(t *testing.T, class string) { //nolint:thelper // a shared test body: failures should point here
+// Two dependencies of one System on the same cluster each have their own
+// database and role (scoped names): removing one tears down that one only. A
+// legacy Environment (records without scoped names) has one database and role
+// for all of them: removing one must not drop what the other uses.
+func testSharedTarget(t *testing.T, class string, legacy bool) { //nolint:thelper // a shared test body: failures should point here
 	f := newFake()
 	r, env := fixture(t, commitGood, func(s *v1.System, _ *v1.Environment) {
 		ensureClass(t, class, v1.DependencyTypePostgres)
@@ -224,6 +227,17 @@ func testSharedTargetIsNotDeprovisioned(t *testing.T, class string) { //nolint:t
 	got, _, err := reconcileOnce(t, r, env)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !f.provisioned["db1"] || !f.provisioned["db2"] {
+		t.Errorf("new dependencies provisioned with ScopedNames = %v, want both true", f.provisioned)
+	}
+	if legacy { // what the previous release recorded
+		for i := range got.Status.Dependencies {
+			got.Status.Dependencies[i].ScopedNames = false
+		}
+		if err := k8s.Status().Update(t.Context(), got); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ns := got.Status.Namespace
 	var sys v1.System
@@ -238,8 +252,11 @@ func testSharedTargetIsNotDeprovisioned(t *testing.T, class string) { //nolint:t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := f.calls(); len(c) != 0 {
-		t.Errorf("Deprovision calls = %v, want none: db1 still uses the same database", c)
+	if c := f.calls(); legacy && len(c) != 0 || !legacy && (len(c) != 1 || c[0] != "db2") {
+		t.Errorf("Deprovision calls = %v (legacy %t)", c, legacy)
+	}
+	if !legacy && f.deprovScoped[0] != true {
+		t.Error("Deprovision was not told the dependency has scoped names")
 	}
 	if len(got.Status.Dependencies) != 1 || got.Status.Dependencies[0].Name != "db1" {
 		t.Errorf("status.dependencies = %+v, want only db1", got.Status.Dependencies)
@@ -250,8 +267,11 @@ func testSharedTargetIsNotDeprovisioned(t *testing.T, class string) { //nolint:t
 	if err := k8s.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "db1-binding"}, &corev1.Secret{}); err != nil {
 		t.Errorf("db1's binding Secret must stay: %v", err)
 	}
+	if got.Status.Dependencies[0].ScopedNames == legacy {
+		t.Errorf("db1 ScopedNames = %t, want it unchanged (%t)", got.Status.Dependencies[0].ScopedNames, !legacy)
+	}
 
-	// Once nothing else uses the target, the last one is torn down.
+	// The last one is torn down when it goes too.
 	sys.Spec.Dependencies = nil
 	if err := k8s.Update(t.Context(), &sys); err != nil {
 		t.Fatal(err)
@@ -259,24 +279,76 @@ func testSharedTargetIsNotDeprovisioned(t *testing.T, class string) { //nolint:t
 	if _, _, err = reconcileOnce(t, r, env); err != nil {
 		t.Fatal(err)
 	}
-	if c := f.calls(); len(c) != 1 || c[0] != "db1" {
-		t.Errorf("Deprovision calls = %v, want db1 torn down once it is the last user", c)
+	want := []string{"db2", "db1"}
+	if legacy {
+		want = []string{"db1"}
+	}
+	if c := f.calls(); !slices.Equal(c, want) {
+		t.Errorf("Deprovision calls = %v, want %v", c, want)
 	}
 }
 
-func TestRemovedDependencySharingATargetIsNotDeprovisioned(t *testing.T) {
-	testSharedTargetIsNotDeprovisioned(t, "pg-shared")
+// An Environment recorded by the previous release keeps its dependency's names
+// when the System gains a second dependency; only the new one is scoped.
+func TestLegacyDependencyKeepsItsNamesWhenAnotherIsAdded(t *testing.T) {
+	f := newFake()
+	r, env := fixture(t, commitGood, func(s *v1.System, _ *v1.Environment) {
+		ensureClass(t, "pg-upgrade", v1.DependencyTypePostgres)
+		s.Spec.Dependencies = []v1.SystemDependency{{Name: "db", Type: v1.DependencyTypePostgres, DefaultClass: "pg-upgrade", AllowedClasses: []string{"pg-upgrade"}}}
+	})
+	r.Providers = deps.Registry{v1.DependencyTypePostgres: f}
+	got, _, err := reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.Status.Dependencies[0].ScopedNames = false // as the previous release recorded it
+	if err := k8s.Status().Update(t.Context(), got); err != nil {
+		t.Fatal(err)
+	}
+	var sys v1.System
+	if err := k8s.Get(t.Context(), types.NamespacedName{Namespace: env.Namespace, Name: "shop"}, &sys); err != nil {
+		t.Fatal(err)
+	}
+	sys.Spec.Dependencies = append([]v1.SystemDependency{{Name: "cache-db", Type: v1.DependencyTypePostgres, DefaultClass: "pg-upgrade", AllowedClasses: []string{"pg-upgrade"}}}, sys.Spec.Dependencies...)
+	if err := k8s.Update(t.Context(), &sys); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err = reconcileOnce(t, r, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.provisioned["db"] || !f.provisioned["cache-db"] {
+		t.Errorf("ScopedNames = %v, want db (existing) false and cache-db (new) true", f.provisioned)
+	}
+	scoped := map[string]bool{}
+	for _, d := range got.Status.Dependencies {
+		scoped[d.Name] = d.ScopedNames
+	}
+	if len(scoped) != 2 || scoped["db"] || !scoped["cache-db"] {
+		t.Errorf("recorded ScopedNames = %v", scoped)
+	}
+	if len(f.calls()) != 0 {
+		t.Errorf("Deprovision calls = %v, want none", f.calls())
+	}
+}
+
+func TestRemovedDependencyOnASharedClusterIsTornDownAlone(t *testing.T) {
+	testSharedTarget(t, "pg-shared", false)
+}
+
+func TestRemovedLegacyDependencySharingATargetIsNotDeprovisioned(t *testing.T) {
+	testSharedTarget(t, "pg-shared-legacy", true)
 }
 
 // Direct mode shares by admin Secret, not by cluster.
-func TestRemovedDependencySharingADirectTargetIsNotDeprovisioned(t *testing.T) {
+func TestRemovedDependencyOnASharedDirectTargetIsTornDownAlone(t *testing.T) {
 	needEnv(t)
 	c := &v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: "pg-direct-shared"}, Spec: v1.DependencyClassSpec{Type: v1.DependencyTypePostgres,
 		Postgres: &v1.PostgresClassSpec{Connection: &v1.PostgresConnection{SecretName: "admin", SecretNamespace: "n"}, Egress: []v1.ExternalEgress{{CIDR: "10.0.0.0/8", Ports: []int32{5432}}}}}}
 	if err := k8s.Create(t.Context(), c); client.IgnoreAlreadyExists(err) != nil {
 		t.Fatal(err)
 	}
-	testSharedTargetIsNotDeprovisioned(t, "pg-direct-shared")
+	testSharedTarget(t, "pg-direct-shared", false)
 }
 
 func TestTargetOfDirectClassesIsPerAdminSecret(t *testing.T) {

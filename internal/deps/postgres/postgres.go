@@ -114,6 +114,19 @@ func Name(uid types.UID) string {
 	return "sy_" + hex.EncodeToString(sum[:6])
 }
 
+// nameOf is the database and role name of one dependency: Name(uid) for one
+// recorded by a release that knew no other, otherwise sy_ plus 12 hex
+// characters of sha256(uid, dependency name). A dependency name is part of the
+// System, so it is not freely editable by the Environment's owner, and hashing
+// keeps it out of identifiers (any length or characters).
+func nameOf(req deps.Request) string {
+	if !req.ScopedNames {
+		return Name(req.Env.UID)
+	}
+	sum := sha256.Sum256([]byte(string(req.Env.UID) + "\x00" + req.Dep.Name))
+	return "sy_" + hex.EncodeToString(sum[:6])
+}
+
 // objName is the Kubernetes name of the CRs and Secret derived from Name.
 func objName(name string) string { return "sy-" + name[3:] }
 
@@ -302,7 +315,7 @@ func (p *Provider) Provision(ctx context.Context, req deps.Request) (map[string]
 	if s.Connection != nil {
 		return p.provisionDirect(ctx, req)
 	}
-	name := Name(req.Env.UID)
+	name := nameOf(req)
 
 	pw, _, err := p.password(ctx, s.ClusterNamespace, name, req.Env)
 	if err != nil {

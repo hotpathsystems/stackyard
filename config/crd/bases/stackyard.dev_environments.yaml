@@ -485,6 +485,13 @@ spec:
                       type: string
                     name:
                       type: string
+                    scopedNames:
+                      description: |-
+                        ScopedNames is true when the provider names what it creates from the
+                        Environment and this dependency's name. It is unset on records written by
+                        releases that named from the Environment alone: those dependencies keep
+                        their names, so an upgrade never re-provisions or drops them.
+                      type: boolean
                   required:
                   - class
                   - className

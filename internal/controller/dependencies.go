@@ -72,7 +72,15 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 	map[string]map[string][]byte, []networkingv1.NetworkPolicyEgressRule, *ctrl.Result, error) {
 	var want []v1.ProvisionedDependency
 	for _, d := range rdeps {
-		want = append(want, v1.ProvisionedDependency{Name: d.Name, ClassName: d.ClassName, Class: classes[d.ClassName].Spec})
+		w := v1.ProvisionedDependency{Name: d.Name, ClassName: d.ClassName, Class: classes[d.ClassName].Spec, ScopedNames: true}
+		// A dependency already recorded without scoped names keeps them (a class
+		// renamed on the same target must not move to a new, empty database).
+		if slices.ContainsFunc(env.Status.Dependencies, func(o v1.ProvisionedDependency) bool {
+			return o.Name == w.Name && target(o.Class) == target(w.Class) && !o.ScopedNames
+		}) {
+			w.ScopedNames = false
+		}
+		want = append(want, w)
 	}
 	if len(want) == 0 && len(env.Status.Dependencies) == 0 {
 		setCond(env, CondDependenciesReady, metav1.ConditionTrue, ReasonNoDependencies, "the System declares no dependencies")
@@ -100,7 +108,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		waiting []string
 		notices []string
 	)
-	for _, d := range rdeps {
+	for i, d := range rdeps {
 		class := classes[d.ClassName]
 		fail := func(err error) (map[string]map[string][]byte, []networkingv1.NetworkPolicyEgressRule, *ctrl.Result, error) {
 			res, rerr := r.depFailure(env, d.Name, err)
@@ -114,7 +122,8 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		if err := p.Preflight(ctx, class); err != nil {
 			return fail(err)
 		}
-		b, err := p.Provision(ctx, deps.Request{Env: env, Dep: d, Class: class})
+		rq := deps.Request{Env: env, Dep: d, Class: class, ScopedNames: want[i].ScopedNames}
+		b, err := p.Provision(ctx, rq)
 		var pending *deps.PendingError
 		switch {
 		case errors.As(err, &pending):
@@ -124,7 +133,7 @@ func (r *EnvironmentReconciler) provision(ctx context.Context, env, orig *v1.Env
 		default:
 			data[d.BindingSecretName] = b
 			if n, ok := p.(deps.Noter); ok {
-				if msg := n.Notice(deps.Request{Env: env, Dep: d, Class: class}); msg != "" && !slices.Contains(notices, msg) {
+				if msg := n.Notice(rq); msg != "" && !slices.Contains(notices, msg) {
 					notices = append(notices, msg)
 				}
 			}
@@ -158,10 +167,14 @@ func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig
 			res, err := r.depFailure(env, rec.Name, deps.Errorf(v1.ReasonDependencyFailed, "no provider for class type %q to remove the old dependency", rec.Class.Type))
 			return &res, err
 		}
-		// Dependencies on the same target share what the provider made for the
-		// environment (one database and role per cluster): tearing it down while
-		// another wanted dependency uses it would destroy that one's data.
-		shared := slices.ContainsFunc(want, func(w v1.ProvisionedDependency) bool { return target(w.Class) == target(rec.Class) })
+		// A dependency with the same name on the same target (a class change)
+		// uses what the provider made for this one, and so do all dependencies
+		// recorded without scoped names (one database and role per
+		// environment): tearing it down while another wanted dependency uses it
+		// would destroy that one's data.
+		shared := slices.ContainsFunc(want, func(w v1.ProvisionedDependency) bool {
+			return target(w.Class) == target(rec.Class) && (w.Name == rec.Name || !w.ScopedNames && !rec.ScopedNames)
+		})
 		if !shared {
 			err := p.Deprovision(ctx, requestFor(env, rec))
 			switch {
@@ -195,9 +208,10 @@ func (r *EnvironmentReconciler) pruneDependencies(ctx context.Context, env, orig
 
 func requestFor(env *v1.Environment, rec v1.ProvisionedDependency) deps.Request {
 	return deps.Request{
-		Env:   env,
-		Dep:   v1.RevisionDependency{Name: rec.Name, ClassName: rec.ClassName, BindingSecretName: rec.Name + "-binding"},
-		Class: v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: rec.ClassName}, Spec: rec.Class},
+		Env:         env,
+		Dep:         v1.RevisionDependency{Name: rec.Name, ClassName: rec.ClassName, BindingSecretName: rec.Name + "-binding"},
+		Class:       v1.DependencyClass{ObjectMeta: metav1.ObjectMeta{Name: rec.ClassName}, Spec: rec.Class},
+		ScopedNames: rec.ScopedNames,
 	}
 }
 
