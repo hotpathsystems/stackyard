@@ -49,8 +49,10 @@ policies:
 # ingressAnnotationValues pins a key to exact values: {key: [value, ...]}; an
 # Ingress may carry the key only with one of them (compared after trimming
 # surrounding whitespace). Unlike ingressAnnotations the key may be a dangerous
-# one, because you approved the value. Values may hold commas, must be non-empty,
-# trimmed and single-line, and need preview.domain.
+# one, because you approved the value. Keys must be valid annotation keys; each
+# list needs at least one value. Values may hold commas, must be non-empty,
+# single-line and not start or end with whitespace, and need preview.domain.
+# The chart refuses anything else at render time.
 # subdomains: true also allows one DNS label in front of that host.
 # prefixes: true also allows <prefix>-<preview-label>.<domain>, which a
 # *.<domain> wildcard certificate covers (docs/preview-ingress.md).

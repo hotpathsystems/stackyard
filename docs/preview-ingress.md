@@ -69,7 +69,6 @@ The manager also refuses some keys at startup, because they could take a preview
 
 The allowlist is the real control. The refusal list only catches obvious mistakes.
 
-
 ## Pinned annotation values
 
 Some keys are refused bare but are safe with a value you have approved, such as a Traefik middleware chain. `preview.ingressAnnotationValues` maps a key to the exact values an Ingress may carry for it:
@@ -85,7 +84,7 @@ preview:
 - The Ingress's value must equal one of the listed values, after trimming leading and trailing whitespace from the Ingress's value (a YAML block scalar ends in a newline). Inner whitespace and case must match exactly. The render check and the admission policy apply the same rule.
 - A pinned key may be one the startup check refuses bare. A bare dangerous key in `preview.ingressAnnotations` is still refused.
 - If a key is both listed bare and pinned, any value is allowed.
-- Values may contain commas. They must be non-empty, on one line, and have no leading or trailing whitespace. The chart rejects anything else, and the setting needs `preview.domain`.
+- Pin keys must still be valid annotation keys (an optional DNS-name prefix and `/`, then a name of at most 63 characters, never containing `=`). Values may contain commas. They must be non-empty, on one line, and have no leading or trailing whitespace, including Unicode whitespace such as U+00A0. Each list needs at least one value, and the setting needs `preview.domain`. The chart rejects bad keys, empty lists and whitespace-padded values at render time, so a mistake fails `helm template` rather than the manager at startup.
 - The manager receives the pins as `--preview-ingress-annotation-values` and the policy as `ingressAnnotationValues` in the `stackyard-preview` ConfigMap, both as newline-separated `key=value` lines.
 
 ## The Ingress fence
@@ -99,7 +98,7 @@ A preview Ingress must pass the same fence at two points: when stackyard renders
 - every path uses `pathType` `Prefix` or `Exact`;
 - every path matches `^/[A-Za-z0-9._~/%-]*$`, so no regex, quoting or controller syntax reaches the ingress controller;
 - every `tls` host is within the same fence;
-- every annotation key is on the allowlist.
+- every annotation key is on the allowlist or carries a pinned value.
 
 The admission policy, `stackyard-preview-ingress`, applies the fence to any user, not just the manager. With no preview domain, it refuses every Ingress in a stackyard namespace. It does not judge updates that change neither the spec nor the annotations, so labels, finalizer removal and deletion still go through.
 

@@ -168,13 +168,13 @@ func TestValidatePreviewIngress(t *testing.T) {
 // PinnedCases is the table shared with the admission policy test
 // (internal/controller): Go and CEL must agree on every row.
 type PinnedCases struct {
-	Key   string
-	Pins  []string
+	Key   string   `json:"key"`
+	Pins  []string `json:"pins"`
 	Cases []struct {
-		Name    string
-		Value   string
-		Allowed bool
-	}
+		Name    string `json:"name"`
+		Value   string `json:"value"`
+		Allowed bool   `json:"allowed"`
+	} `json:"cases"`
 }
 
 func TestValidatePinnedAnnotation(t *testing.T) {

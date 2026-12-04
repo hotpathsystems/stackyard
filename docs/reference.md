@@ -303,7 +303,7 @@ Source: `deploy/helm/stackyard/values.yaml`. Unknown keys are rejected by `value
 | `preview.domain` | `""` | Wildcard DNS domain for preview hosts. Empty turns previews off. |
 | `preview.ingressClass` | `""` | IngressClass preview Ingresses must use. |
 | `preview.ingressAnnotations` | `[]` | Annotation keys preview Ingresses may set. |
-| `preview.ingressAnnotationValues` | `{}` | Map of annotation key to a list of exact values an Ingress may carry for it. A key may be one `ingressAnnotations` refuses. Needs `preview.domain`. See [preview Ingress](preview-ingress.md#pinned-annotation-values). |
+| `preview.ingressAnnotationValues` | `{}` | Map of annotation key to a list of exact values an Ingress may carry for it. A key may be one `ingressAnnotations` refuses, but it must still be a valid annotation key. Each list needs at least one value, and values may not start or end with whitespace; the chart rejects bad keys, empty lists and padded values at render time. Needs `preview.domain`. See [preview Ingress](preview-ingress.md#pinned-annotation-values). |
 | `preview.controllerNamespace` | `""` | Namespace of the ingress controller, allowed to reach environment pods. |
 | `preview.controllerPodLabels` | `{}` | Labels selecting the ingress controller pods. |
 | `preview.subdomains` | `false` | Also allow one DNS label in front of the preview host. Needs `preview.domain`. |

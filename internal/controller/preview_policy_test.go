@@ -316,13 +316,13 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tbl struct {
-		Key   string
-		Pins  []string
+		Key   string   `json:"key"`
+		Pins  []string `json:"pins"`
 		Cases []struct {
-			Name    string
-			Value   string
-			Allowed bool
-		}
+			Name    string `json:"name"`
+			Value   string `json:"value"`
+			Allowed bool   `json:"allowed"`
+		} `json:"cases"`
 	}
 	if err := json.Unmarshal(raw, &tbl); err != nil {
 		t.Fatal(err)

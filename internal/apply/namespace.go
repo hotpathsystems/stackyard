@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -64,7 +65,7 @@ type Preview struct {
 	Domain              string
 	Class               string
 	Annotations         []string
-	Pinned              []string // sorted "key=value" pairs, see render.PreviewInput
+	Pinned              []string // "key=value" pairs, see render.PreviewInput
 	ControllerNamespace string
 	ControllerPodLabels map[string]string
 	Subdomains          bool
@@ -95,7 +96,7 @@ func (p *Preview) Fingerprint() string {
 		s += "\x00prefixes"
 	}
 	if len(p.Pinned) > 0 {
-		s += "\x00pinned\x00" + strings.Join(p.Pinned, "\n")
+		s += "\x00pinned\x00" + strings.Join(slices.Compact(slices.Sorted(slices.Values(p.Pinned))), "\n")
 	}
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])
