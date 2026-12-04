@@ -307,6 +307,41 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		t.Errorf("finalizer removal from a stranded Ingress: %v, want allowed", err)
 	}
 
+	// A key pinned to exact values (newline-separated key=value lines; the values
+	// hold commas). Only those values pass, after trimming surrounding whitespace
+	// (a YAML block scalar ends in a newline); the key stays refused bare.
+	const mw = "traefik.ingress.kubernetes.io/router.middlewares"
+	const chain = "ns-cors@kubernetescrd,ns-a@kubernetescrd"
+	withMW := func(v string) func(*networkingv1.Ingress) {
+		return func(i *networkingv1.Ingress) { i.Annotations = map[string]string{mw: v} }
+	}
+	setCM("ingressAnnotationValues", mw+"="+chain+"\n"+mw+"=ns-cors@kubernetescrd,ns-b@kubernetescrd")
+	waitFor(t, "a pinned annotation value to take effect", func() bool { return k8s.Create(ctx, ing(ns, withMW(chain))) == nil })
+	for _, v := range []string{"ns-cors@kubernetescrd,ns-b@kubernetescrd", chain + "\n", " \t" + chain + " \n"} {
+		if err := k8s.Create(ctx, ing(ns, withMW(v))); err != nil {
+			t.Errorf("pinned value %q: %v, want allowed", v, err)
+		}
+	}
+	for name, v := range map[string]string{
+		"other value":        "ns-evil@kubernetescrd",
+		"one of the chain":   "ns-cors@kubernetescrd",
+		"empty":              "",
+		"inner whitespace":   "ns-cors@kubernetescrd, ns-a@kubernetescrd",
+		"value with a lead":  "x," + chain,
+		"two values joined":  chain + "\n" + chain,
+		"value as key=value": mw + "=" + chain,
+	} {
+		if err := k8s.Create(ctx, ing(ns, withMW(v))); !deniedByPolicy(err) {
+			t.Errorf("pinned key, %s: err = %v, want denied by %s", name, err, previewPolicy)
+		}
+	}
+	if err := k8s.Create(ctx, ing(ns, func(i *networkingv1.Ingress) { i.Annotations = map[string]string{"example.com/unlisted": chain} })); !deniedByPolicy(err) {
+		t.Errorf("another key with a pinned value: err = %v, want denied by %s", err, previewPolicy)
+	}
+	// Bare allowlisting is unchanged: the key itself, with any value.
+	setCM("ingressAnnotations", "cert-manager.io/cluster-issuer,"+mw)
+	waitFor(t, "a bare key to take effect", func() bool { return k8s.Create(ctx, ing(ns, withMW("anything"))) == nil })
+
 	// Turning the feature off (empty domain) refuses every Ingress, and so does a missing ConfigMap.
 	setCM("domain", "")
 	waitFor(t, "an empty domain to refuse the preview host", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, nil))) })

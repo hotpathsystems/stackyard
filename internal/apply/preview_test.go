@@ -30,7 +30,7 @@ func TestPreviewLabel(t *testing.T) {
 	if sum := sha256.Sum256([]byte("preview.test\x00nginx\x00")); on.Fingerprint() != hex.EncodeToString(sum[:8]) {
 		t.Errorf("fingerprint %q changed with subdomains and prefixes off", on.Fingerprint())
 	}
-	for _, changed := range []*Preview{{Domain: "other.test", Class: "nginx"}, {Domain: "preview.test", Class: "traefik"}, {Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}}, {Domain: "preview.test", Class: "nginx", Subdomains: true}, {Domain: "preview.test", Class: "nginx", Prefixes: true}} {
+	for _, changed := range []*Preview{{Domain: "other.test", Class: "nginx"}, {Domain: "preview.test", Class: "traefik"}, {Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}}, {Domain: "preview.test", Class: "nginx", Subdomains: true}, {Domain: "preview.test", Class: "nginx", Prefixes: true}, {Domain: "preview.test", Class: "nginx", Pinned: []string{"a.b/c=x,y"}}, {Domain: "preview.test", Class: "nginx", Pinned: []string{"a.b/c=x", "a.b/c=y"}}} {
 		if changed.Fingerprint() == on.Fingerprint() {
 			t.Errorf("%+v: fingerprint unchanged", changed)
 		}

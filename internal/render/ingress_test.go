@@ -7,13 +7,17 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+const mw = "traefik.ingress.kubernetes.io/router.middlewares"
+
 const previewHost = "0123456789abcdef.preview.example.com"
 
 var (
-	previewOn   = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
-	previewSub  = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true}
-	previewPfx  = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Prefixes: true}
-	previewBoth = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true, Prefixes: true}
+	previewOn = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}}
+	// One key pinned to two values that contain commas, as a middleware chain does.
+	previewPinned = PreviewInput{Host: previewHost, Class: "nginx", Pinned: []string{mw + "=ns-cors@kubernetescrd,ns-a@kubernetescrd", mw + "=ns-cors@kubernetescrd,ns-b@kubernetescrd"}}
+	previewSub    = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true}
+	previewPfx    = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Prefixes: true}
+	previewBoth   = PreviewInput{Host: previewHost, Class: "nginx", Annotations: []string{"cert-manager.io/cluster-issuer"}, Subdomains: true, Prefixes: true}
 )
 
 // ingress is a valid preview Ingress; mut edits its object before validation.
@@ -47,6 +51,9 @@ func path0(m map[string]any) map[string]any {
 func annotate(k string) func(map[string]any) {
 	return func(m map[string]any) { m["metadata"].(map[string]any)["annotations"] = map[string]any{k: "x"} }
 }
+func annotateTo(k, v string) func(map[string]any) {
+	return func(m map[string]any) { m["metadata"].(map[string]any)["annotations"] = map[string]any{k: v} }
+}
 func host(h string) func(map[string]any) { return func(m map[string]any) { rule0(m)["host"] = h } }
 func path(p string) func(map[string]any) { return func(m map[string]any) { path0(m)["path"] = p } }
 func tlsHost(h string) func(map[string]any) {
@@ -72,6 +79,14 @@ func TestValidatePreviewIngress(t *testing.T) {
 		{"snippet annotation", previewOn, annotate("nginx.ingress.kubernetes.io/server-snippet"), RuleIngressAnnotation},
 		{"legacy class annotation", previewOn, annotate("kubernetes.io/ingress.class"), RuleIngressAnnotation},
 		{"allowlist is exact, not prefix", previewOn, annotate("cert-manager.io/cluster-issuer-x"), RuleIngressAnnotation},
+		{"pinned value", previewPinned, annotateTo(mw, "ns-cors@kubernetescrd,ns-a@kubernetescrd"), ""},
+		{"pinned value, block-scalar newline", previewPinned, annotateTo(mw, "ns-cors@kubernetescrd,ns-b@kubernetescrd\n"), ""},
+		{"pinned value, padded", previewPinned, annotateTo(mw, " ns-cors@kubernetescrd,ns-a@kubernetescrd \t\n"), ""},
+		{"pinned key, other value", previewPinned, annotateTo(mw, "ns-evil@kubernetescrd"), RuleIngressAnnotation},
+		{"pinned key, one value of the chain", previewPinned, annotateTo(mw, "ns-cors@kubernetescrd"), RuleIngressAnnotation},
+		{"pinned key, empty value", previewPinned, annotateTo(mw, ""), RuleIngressAnnotation},
+		{"pinned key, inner whitespace differs", previewPinned, annotateTo(mw, "ns-cors@kubernetescrd, ns-a@kubernetescrd"), RuleIngressAnnotation},
+		{"pinned value on another key", previewPinned, annotateTo("traefik.ingress.kubernetes.io/router.entrypoints", "ns-cors@kubernetescrd,ns-a@kubernetescrd"), RuleIngressAnnotation},
 		{"no class", previewOn, func(m map[string]any) { delete(spec(m), "ingressClassName") }, RuleIngressClass},
 		{"other class", previewOn, func(m map[string]any) { spec(m)["ingressClassName"] = "public" }, RuleIngressClass},
 		{"default backend", previewOn, func(m map[string]any) {

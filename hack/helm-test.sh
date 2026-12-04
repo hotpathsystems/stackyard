@@ -131,6 +131,16 @@ pfx=$(tpl --set preview.domain=preview.example.com --set preview.ingressClass=ng
   --set preview.controllerPodLabels.app=ingress-nginx --set preview.prefixes=true)
 check "prefixes reach the params" has 'prefixes: "true"' <<<"$(grep -A13 'name: stackyard-preview$' <<<"$pfx")"
 check "prefixes reach the manager" has '"--preview-prefixes"' <<<"$pfx"
+pin=(--set preview.domain=preview.example.com --set preview.ingressClass=nginx --set preview.controllerNamespace=ingress-nginx --set preview.controllerPodLabels.app=ingress-nginx)
+mw=traefik.ingress.kubernetes.io/router.middlewares
+out=$(tpl "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"ns-cors@kubernetescrd,ns-a@kubernetescrd\",\"ns-cors@kubernetescrd,ns-b@kubernetescrd\"]}")
+check "pinned values reach the params (key=value lines, commas kept)" has "ingressAnnotationValues: \"$mw=ns-cors@kubernetescrd,ns-a@kubernetescrd\\\\n$mw=ns-cors@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
+check "pinned values reach the manager" has "\"--preview-ingress-annotation-values=$mw=ns-cors@kubernetescrd,ns-a@kubernetescrd\\\\n$mw=ns-cors@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
+check "default: no pinned values in the params" lacks 'ingressAnnotationValues: ' <<<"$default"
+check "preview on without pins: no pinned flag" lacks 'annotation-values' <<<"$(tpl "${pin[@]}")"
+refused "pinned value with surrounding whitespace rejected" "ingressAnnotationValues" "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"a \"]}"
+refused "pinned value with a newline rejected" "ingressAnnotationValues" "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"a\\nb\"]}"
+refused "pinned values without a domain rejected" "ingressAnnotationValues" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"a\"]}"
 refused "prefixes without a domain rejected" "at '/preview/prefixes'" --set preview.prefixes=true
 refused "subdomains without a domain rejected" "at '/preview/subdomains'" --set preview.subdomains=true
 refused "non-boolean prefixes rejected" "at '/preview/prefixes'" --set-string preview.prefixes=yes
