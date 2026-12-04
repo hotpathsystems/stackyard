@@ -823,8 +823,12 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 			res, err := r.fetchFailure(env, c.Name, err, moving(env, c.Name))
 			return nil, &res, err
 		}
+		images := map[string]string{c.Image.Repository: c.Image.Digest}
+		for _, x := range c.ExtraImages {
+			images[x.Repository] = x.Digest
+		}
 		objs, err := render.Render(ctx, files, render.Input{
-			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings,
+			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Images: images, Bindings: bindings,
 			System: env.Namespace + "/" + env.Spec.SystemName, AllowRBAC: policy.Kinds,
 			Preview: r.previewInput(ns), Custom: custom,
 		})

@@ -44,7 +44,7 @@ stackyard injects seven values under `.Values.stackyard` into every chart. Your 
 
 ### image
 
-Every container image must come from `stackyard.image`:
+Use `stackyard.image` for the primary image:
 
 ```yaml
 containers:
@@ -53,6 +53,10 @@ containers:
 ```
 
 The value is already pinned by digest. How it is chosen is covered in [Images](#images).
+
+You do not have to use it. stackyard pins every declared image after rendering. Declared images are the System component's `image` and its `extraImages`. Write `image: "<repository>:<tag>"` and stackyard rewrites it to `<repository>@sha256:<digest>`, whatever tag or digest the chart wrote. This covers containers and initContainers, in workloads and in custom kinds. A shared chart can use its normal tags, and an init container can run a second declared image.
+
+An image from any other repository is left as written. If it is not pinned by digest, the chart is refused.
 
 ### bindings
 
@@ -137,7 +141,7 @@ Each row is one guardrail. The message in the condition names the object and the
 | `hostPath` volume | Reads the node's filesystem. | Use a ConfigMap, Secret, emptyDir or PVC. |
 | A projected `serviceAccountToken` volume | Mounts a token. | Remove it. |
 | `hostPort` on a container | Binds a node port. | Remove it, and use a Service. |
-| An image not pinned to `@sha256:<64 hex>` | Tags can move. | Use `stackyard.image`. |
+| An image not pinned to `@sha256:<64 hex>` | Tags can move. | Declare the repository in the System component's `image` or `extraImages`, or pin it by digest. |
 | `privileged: true` | Full host access. | Remove it. |
 | `allowPrivilegeEscalation: true` | Lets a process gain privileges. | Set it to `false`. |
 | Added capabilities | Extends what the container can do. | Drop all, and add none. |
@@ -167,7 +171,9 @@ Each component's image is resolved like this:
 3. stackyard asks the registry for the digest of that tag. A multi-architecture image resolves to its index digest.
 4. The result is injected as `stackyard.image`, as `<repository>@sha256:<digest>`.
 
-The registry host must be on the cluster's allowlist. The default allowlist is `ghcr.io`, `docker.io`, `index.docker.io`, `registry.k8s.io`, `quay.io` and `gcr.io`. Private and link-local addresses are refused.
+The same steps run for each repository in `extraImages`. After rendering, stackyard pins every container image from `image` or `extraImages` to its digest.
+
+The registry host must be on the cluster's allowlist. The default allowlist is `ghcr.io`, `docker.io`, `index.docker.io`, `registry.k8s.io`, `quay.io` and `gcr.io`. Add `*.pkg.dev` hosts such as `europe-docker.pkg.dev` to the allowlist to use Artifact Registry. Private and link-local addresses are refused.
 
 An Environment can set `imageDigest` on a component to skip the registry lookup for that component. The CI setup for building and pushing images is in [ci.md](ci.md).
 
