@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// DefaultMaxBytes caps the decompressed size of a fetched tarball.
+	// DefaultMaxBytes caps the total size of the files kept from a tarball.
 	DefaultMaxBytes = 20 << 20
 	maxFiles        = 2000
 	maxFileBytes    = 5 << 20
@@ -116,7 +116,7 @@ type TarballClient struct {
 	BaseURL  string      // e.g. https://api.github.com
 	Token    TokenSource // optional
 	HTTP     *http.Client
-	MaxBytes int64 // decompressed cap; DefaultMaxBytes when zero
+	MaxBytes int64 // cap on the files kept from the tarball; DefaultMaxBytes when zero
 	// RateLimitRemaining, if set, receives X-RateLimit-Remaining from every response.
 	RateLimitRemaining func(int)
 }
@@ -165,6 +165,11 @@ var ErrBadArchive = errors.New("unacceptable chart archive")
 
 var errTooBig = fmt.Errorf("%w: tarball exceeds size cap", ErrBadArchive)
 
+// maxStreamBytes caps every decompressed byte of a tarball, kept or skipped,
+// so a gzip bomb costs bounded work. It is far above MaxBytes because a
+// monorepo's tarball holds much more than the chart directory taken from it.
+var maxStreamBytes int64 = 1 << 30
+
 // capReader fails once more than n bytes have been read (bounds gzip bombs).
 type capReader struct {
 	r io.Reader
@@ -188,7 +193,7 @@ func extract(r io.Reader, prefix string, maxBytes int64) (map[string][]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("gzip: %w", err)
 	}
-	cr := &capReader{r: gz, n: maxBytes}
+	cr := &capReader{r: gz, n: maxStreamBytes}
 	tr := tar.NewReader(cr)
 	files := map[string][]byte{}
 	for {
@@ -236,9 +241,10 @@ func extract(r io.Reader, prefix string, maxBytes int64) (map[string][]byte, err
 		if ext := strings.ToLower(path.Ext(rel)); ext == ".tgz" || ext == ".tar" || strings.HasSuffix(strings.ToLower(rel), ".tar.gz") {
 			return nil, fmt.Errorf("%w: %q: packaged archives are not allowed", ErrBadArchive, name)
 		}
-		if h.Size > maxFileBytes || h.Size > cr.n {
+		if h.Size > maxFileBytes || h.Size > maxBytes {
 			return nil, fmt.Errorf("%q: %w", name, errTooBig)
 		}
+		maxBytes -= h.Size
 		if len(files) >= maxFiles {
 			return nil, fmt.Errorf("%w: more than %d files", ErrBadArchive, maxFiles)
 		}

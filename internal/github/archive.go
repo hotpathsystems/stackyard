@@ -38,7 +38,7 @@ type digestAt struct {
 type ArchiveClient struct {
 	HTTP     *http.Client // required, with a Timeout
 	Allowed  []string     // URL prefixes; empty refuses every URL
-	MaxBytes int64        // decompressed cap; DefaultMaxBytes when zero
+	MaxBytes int64        // cap on the extracted files; DefaultMaxBytes when zero
 
 	mu      sync.Mutex
 	cache   map[string]map[string][]byte // digest -> files
