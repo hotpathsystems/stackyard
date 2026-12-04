@@ -91,6 +91,7 @@ func (a *App) Token(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+jwt)
 	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.HTTP.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("github app: mint installation token: %w", err)

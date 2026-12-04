@@ -157,7 +157,9 @@ spec:
   podSecurity: baseline
 ```
 
-`baseline` still refuses privileged pods, host namespaces, host paths and host ports, and stackyard's render checks still refuse privileged containers, privilege escalation and added capabilities. What it drops is the `restricted` requirement for non-root users, a seccomp profile and dropping all capabilities. The level is a namespace label, so changing the policy changes it on the next reconcile, and running pods are not restarted.
+`baseline` still refuses privileged pods, host namespaces, host paths and host ports, and stackyard's render checks still refuse privileged containers, an explicit `allowPrivilegeEscalation: true` and added capabilities. It is still a real weakening: pods may run as root, keep the default capabilities, run without a seccomp profile, and leave privilege escalation unset, so setuid binaries work. That applies to every pod in the namespace, including pods an operator creates for a custom kind.
+
+Because `baseline` on any matching policy wins, give such a policy a `selector.systems` list rather than selecting whole namespaces. stackyard always sets the namespace's `warn` and `audit` Pod Security labels to `restricted`, so pods that would fail `restricted` still show as API warnings and audit events. The enforced level is a namespace label: a policy change updates it on the next reconcile, and running pods are not restarted.
 
 ## Custom kinds
 

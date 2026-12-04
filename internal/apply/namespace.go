@@ -198,6 +198,9 @@ func (a *Applier) EnsureNamespace(ctx context.Context, env *v1.Environment, egre
 				LabelPreview:                         PreviewLabel(ns),
 				"pod-security.kubernetes.io/enforce": podSecurity,
 				"pod-security.kubernetes.io/enforce-version": "latest",
+				// Under baseline, restricted violations still show as warnings and audit events.
+				"pod-security.kubernetes.io/warn":  "restricted",
+				"pod-security.kubernetes.io/audit": "restricted",
 			}},
 		},
 		&networkingv1.NetworkPolicy{
