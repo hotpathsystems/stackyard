@@ -4,7 +4,7 @@
 
 This page covers the Helm chart. For defining systems and environments, see [getting-started.md](getting-started.md) and [concepts.md](concepts.md). For the dependency classes that give environments a database, see [dependencies.md](dependencies.md). For monitoring and troubleshooting after install, see [operations.md](operations.md). For every value and CRD field, see [reference.md](reference.md).
 
-stackyard is alpha (v0.1). Its APIs (`stackyard.dev/v1alpha1`) may change incompatibly between releases. Read the [CHANGELOG](../CHANGELOG.md) before you upgrade.
+stackyard is alpha (v0.1). Its APIs (`stackyard.dev/v1alpha1`) may change incompatibly between releases. Read the [release notes](https://github.com/hotpathsystems/stackyard/releases) before you upgrade.
 
 ## Requirements
 
@@ -261,7 +261,7 @@ helm upgrade stackyard oci://ghcr.io/hotpathsystems/charts/stackyard \
 
 Before you upgrade:
 
-- Read the CHANGELOG entry for the new version. While stackyard is alpha, an upgrade may make incompatible API changes. Some objects may then need to be deleted and recreated. The release notes say so when that applies.
+- Read the [release notes](https://github.com/hotpathsystems/stackyard/releases) for the new version. While stackyard is alpha, an upgrade may make incompatible API changes. Some objects may then need to be deleted and recreated. The release notes say so when that applies.
 - Check your values file against the new `values.yaml`. New versions can change defaults. Pass your overrides with `-f` rather than relying on `--reuse-values`.
 
 The CRDs are chart templates, so `helm upgrade` applies their new schema. Environments keep running while the manager is replaced: the standby takes over the leader role during the rollout.
