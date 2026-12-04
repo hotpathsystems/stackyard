@@ -66,6 +66,10 @@
         }
       }
     },
+    "chartUrlPrefixes": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^https://[^\\s,]+$"}
+    },
     "registry": {
       "type": "object",
       "additionalProperties": false,

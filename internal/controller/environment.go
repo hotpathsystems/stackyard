@@ -103,6 +103,7 @@ type EnvironmentReconciler struct {
 	APIReader     client.Reader // uncached reads: readiness, teardown, revision sequencing
 	Scheme        *runtime.Scheme
 	Charts        *github.TarballClient
+	Archives      *github.ArchiveClient // nil: components with an external chart cannot resolve
 	Refs          resolve.Refs   // nil: only commit+imageDigest pins resolve
 	Images        resolve.Images // nil: imageDigest is required
 	Tag           *template.Template
@@ -489,7 +490,7 @@ func (r *EnvironmentReconciler) deploy(ctx context.Context, env, orig *v1.Enviro
 		r.log().Info("ignoring keys the System no longer defines", "environment", env.Name, "namespace", env.Namespace, "keys", err.Error())
 	}
 	done := phase("resolve")
-	spec, err := resolve.Resolve(ctx, env, &sys, classes, resolve.Deps{Refs: r.Refs, Images: r.Images, Tag: r.Tag})
+	spec, err := resolve.Resolve(ctx, env, &sys, classes, resolve.Deps{Refs: r.Refs, Images: r.Images, Archives: archives(r.Archives), Tag: r.Tag})
 	done()
 	if err != nil {
 		return r.resolveFailure(ctx, env, policy, err)
@@ -818,13 +819,13 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 		seen = map[v1.InventoryRef]bool{}
 	)
 	for _, c := range rev.Spec.Components {
-		files, err := r.fetch(ctx, c)
+		files, vals, err := r.fetch(ctx, c, ns, env.Name)
 		if err != nil {
 			res, err := r.fetchFailure(env, c.Name, err, moving(env, c.Name))
 			return nil, &res, err
 		}
 		objs, err := render.Render(ctx, files, render.Input{
-			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings,
+			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings, Values: vals,
 			System: env.Namespace + "/" + env.Spec.SystemName, AllowRBAC: policy.Kinds,
 			Preview: r.previewInput(ns), Custom: custom,
 		})
@@ -860,10 +861,47 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 	return all, nil, nil
 }
 
-func (r *EnvironmentReconciler) fetch(ctx context.Context, c v1.RevisionComponent) (map[string][]byte, error) {
+// fetch returns the chart files and the values to render a component with:
+// the chart at its path, or its external archive with the path's values and
+// template files layered on, plus the System's inline values.
+func (r *EnvironmentReconciler) fetch(ctx context.Context, c v1.RevisionComponent, ns, env string) (map[string][]byte, map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	return r.Charts.FetchChart(ctx, c.ChartSource.Repo, c.ChartSource.Commit, c.ChartSource.Path)
+	src := c.ChartSource
+	files, err := r.Charts.FetchChart(ctx, src.Repo, src.Commit, src.Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	var vals map[string]any
+	if a := src.Archive; a != nil {
+		if r.Archives == nil {
+			return nil, nil, errors.New("no chart archive client configured")
+		}
+		chart, err := r.Archives.Fetch(ctx, a.URL, a.Digest)
+		if err != nil {
+			return nil, nil, err
+		}
+		if files, vals, err = render.Layer(chart, files, a.ValuesFiles, a.TemplateFiles); err != nil {
+			return nil, nil, err
+		}
+	}
+	if c.Values != nil {
+		inline, err := render.InlineValues(c.Values.Raw, ns, env, src.Commit)
+		if err != nil {
+			return nil, nil, err
+		}
+		vals = render.MergeValues(vals, inline)
+	}
+	return files, vals, nil
+}
+
+// archives keeps a nil *ArchiveClient a nil interface, so Resolve reports
+// "not configured" instead of calling a method on nil.
+func archives(a *github.ArchiveClient) resolve.Archives {
+	if a == nil {
+		return nil
+	}
+	return a
 }
 
 // fetchFailure turns a fetch error into a condition, a metric and the result
@@ -875,9 +913,9 @@ func (r *EnvironmentReconciler) fetchFailure(env *v1.Environment, component stri
 	msg := fmt.Sprintf("component %q: %v", component, err)
 	var reason string
 	switch {
-	case errors.Is(err, github.ErrInvalid), errors.Is(err, github.ErrNoChart), isStatus && se.Code == 404:
+	case errors.Is(err, github.ErrInvalid), errors.Is(err, github.ErrInvalidRef), errors.Is(err, github.ErrNoChart), isStatus && se.Code == 404:
 		reason = ReasonChartNotFound
-	case errors.Is(err, github.ErrBadArchive):
+	case errors.Is(err, github.ErrBadArchive), errors.Is(err, render.ErrLayer):
 		reason = ReasonChartRejected
 	case isStatus && se.RateLimited:
 		stop(env, CondDeployed, metav1.ConditionFalse, v1.ReasonRateLimited, msg)

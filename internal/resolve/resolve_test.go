@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -311,5 +312,42 @@ func TestResolveRejectsUnknownOverrides(t *testing.T) {
 	}
 	if err := UnknownOverrides(env(ok), system(), nil); err != nil {
 		t.Errorf("known keys: %v", err)
+	}
+}
+
+type fakeArchives map[string]string // url -> digest
+
+func (f fakeArchives) Digest(_ context.Context, u string) (string, error) {
+	if d, ok := f[u]; ok {
+		return d, nil
+	}
+	return "", github.ErrNoChart
+}
+
+func TestResolveExternalChartAndExtraImages(t *testing.T) {
+	sys := system()
+	sys.Spec.Components = sys.Spec.Components[:1]
+	c := &sys.Spec.Components[0]
+	c.Chart = &v1.ExternalChart{URL: "https://charts.example.com/common-1.tgz", ValuesFiles: []string{"values.yaml"}, TemplateFiles: []string{"raw_*.yaml"}}
+	c.ExtraImages = []string{"ghcr.io/acme/web-migrations"}
+	c.Values = &apiextensionsv1.JSON{Raw: []byte(`{"replicas":1}`)}
+	images := &fakeImages{digests: map[string]string{"ghcr.io/acme/web-migrations:sha-" + c1: d2}}
+	pinned := env(map[string]v1.ComponentOverride{"web": {Commit: c1, ImageDigest: d1}})
+	spec, err := Resolve(t.Context(), pinned, sys, nil, Deps{Images: images, Archives: fakeArchives{c.Chart.URL: d2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := spec.Components[0]
+	if a := rc.ChartSource.Archive; a == nil || a.Digest != d2 || a.URL != c.Chart.URL || a.TemplateFiles[0] != "raw_*.yaml" {
+		t.Errorf("archive = %+v, want the URL pinned to its digest with the layered files", a)
+	}
+	if len(rc.ExtraImages) != 1 || rc.ExtraImages[0] != (v1.RevisionImage{Repository: "ghcr.io/acme/web-migrations", Digest: d2}) {
+		t.Errorf("extra images = %+v, want the migrations image resolved from the same commit", rc.ExtraImages)
+	}
+	if rc.Image.Digest != d1 || string(rc.Values.Raw) != `{"replicas":1}` {
+		t.Errorf("image = %+v, values = %s", rc.Image, rc.Values.Raw)
+	}
+	if _, err := Resolve(t.Context(), pinned, sys, nil, Deps{Images: images}); err == nil {
+		t.Error("an external chart without an archive client must fail")
 	}
 }

@@ -98,6 +98,9 @@ spec:
             - --registry-auth-file=/var/run/stackyard/registry/config.json
             {{- end }}
             - {{ printf "--allowed-registries=%v" (join "," .Values.registry.allowedRegistries) | quote }}
+            {{- with .Values.chartUrlPrefixes }}
+            - {{ printf "--chart-url-prefix=%v" (join "," .) | quote }}
+            {{- end }}
             {{- with .Values.imageTagTemplate }}
             - {{ printf "--image-tag-template=%v" (.) | quote }}
             {{- end }}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +38,9 @@ type Input struct {
 	Namespace   string
 	Image       string            // <repository>@<digest>
 	Bindings    map[string]string // dependency name -> Secret name
+	// Values are merged over the chart's defaults (values files, then inline
+	// values); the stackyard key is always stackyard's own.
+	Values map[string]any
 	// System is "<namespace>/<name>" for refusal messages; AllowRBAC the RBAC
 	// kinds the System's ChartPolicies allow (none: the v0.1 allowlist only).
 	System    string
@@ -98,7 +102,11 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 	for k, v := range in.Bindings {
 		bindings[k] = v
 	}
-	overlay := map[string]any{"stackyard": map[string]any{
+	overlay := maps.Clone(in.Values)
+	if overlay == nil {
+		overlay = map[string]any{}
+	}
+	overlay["stackyard"] = map[string]any{
 		"environment":  in.Environment,
 		"namespace":    in.Namespace,
 		"image":        in.Image,
@@ -107,7 +115,7 @@ func Render(ctx context.Context, files map[string][]byte, in Input) ([]*unstruct
 		"ingressClass": in.Preview.Class,
 		// Charts name cluster-scoped objects {{ .Values.stackyard.clusterPrefix | default "" }}<name>.
 		"clusterPrefix": in.Namespace + "-",
-	}}
+	}
 	vals, err := chartutil.ToRenderValues(chrt, overlay, common.ReleaseOptions{Name: in.Environment, Namespace: in.Namespace, IsInstall: true, Revision: 1}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("compute values: %w", err)

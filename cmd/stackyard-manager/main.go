@@ -124,6 +124,21 @@ func githubAuth(apiURL, tokenFile string, appID, installID int64, keyFile string
 	return app.Token, nil
 }
 
+// archiveClient returns the external chart client, or nil when no
+// --chart-url-prefix is set (a System naming a chart URL then fails to resolve).
+func archiveClient(prefixes string) *github.ArchiveClient {
+	var allowed []string
+	for p := range strings.SplitSeq(prefixes, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			allowed = append(allowed, p)
+		}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	return &github.ArchiveClient{HTTP: &http.Client{Timeout: time.Minute}, Allowed: allowed}
+}
+
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
 // Annotations are exact keys teams may set on their Ingress; keys that let an
 // Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
@@ -194,6 +209,7 @@ func run() error {
 		quotaMemory   = flag.String("env-quota-requests-memory", "16Gi", "ResourceQuota requests.memory per environment namespace")
 		tagTemplate   = flag.String("image-tag-template", resolve.DefaultTagTemplate, "image tag template over .Commit and .ShortCommit")
 		resolveWait   = flag.Duration("resolution-timeout", controller.DefaultResolutionTimeout, "how long an image may be missing before Resolved reports ResolutionTimedOut")
+		chartURLs     = flag.String("chart-url-prefix", "", "comma-separated https URL prefixes external chart archives may be fetched from (empty: none)")
 		allowedRegs   = flag.String("allowed-registries", "ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io", "comma-separated registry hosts images may be looked up on")
 		registryAuth  = flag.String("registry-auth-file", "", "Docker config JSON with registry credentials (optional; anonymous otherwise)")
 		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
@@ -331,6 +347,7 @@ func run() error {
 			BaseURL: *githubAPI, Token: token, HTTP: &http.Client{Timeout: time.Minute},
 			RateLimitRemaining: controller.ObserveRateLimit,
 		},
+		Archives: archiveClient(*chartURLs),
 		Refs: &github.RefClient{
 			BaseURL: *githubAPI, Token: token, HTTP: &http.Client{Timeout: 30 * time.Second},
 			RateLimitRemaining: controller.ObserveRateLimit,

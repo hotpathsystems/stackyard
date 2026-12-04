@@ -147,6 +147,10 @@ check "app sets the key flag" has '--github-app-key-file=/var/run/stackyard/gith
 check "app sets no token flag" lacks 'github-token-file' <<<"$out"
 refused "app with tokenSecret is refused" "not both" --set github.tokenSecret=t --set github.app.id=1 --set github.app.installationId=2 --set github.app.keySecret=k
 refused "app key without ids is refused" "needs github.app.id" --set github.app.keySecret=k
+check "default: no chart URL prefixes" lacks 'chart-url-prefix' <<<"$default"
+out=$(tpl --set 'chartUrlPrefixes={https://charts.example.com/a/,https://charts.example.com/b/}')
+check "chartUrlPrefixes joined" has '"--chart-url-prefix=https://charts.example.com/a/,https://charts.example.com/b/"' <<<"$out"
+refused "non-https chart URL prefix refused" "chartUrlPrefixes" --set 'chartUrlPrefixes={http://charts.example.com/}'
 
 out=$(tpl --set 'registry.allowedRegistries={ghcr.io,example.com}' --set maxEnvironments=7 --set replicas=1 --set leaderElection.enabled=false --set goMemLimit=)
 check "allowedRegistries joined" has '--allowed-registries=ghcr.io,example.com' <<<"$out"
