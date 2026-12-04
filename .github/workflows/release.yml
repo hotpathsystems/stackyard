@@ -179,7 +179,7 @@ jobs:
             echo '```'
             echo 'The same command verifies the chart at the chart reference above.'
             echo
-            echo 'v1alpha1 APIs may change incompatibly between releases; see CHANGELOG.md.'
+            echo 'v1alpha1 APIs may change incompatibly between releases; read the release notes before upgrading.'
             echo
           } >"$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${pre[@]}"
