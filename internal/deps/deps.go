@@ -47,11 +47,8 @@ type Request struct {
 	Env   *v1.Environment
 	Dep   v1.RevisionDependency
 	Class v1.DependencyClass
-	// ScopedNames reports that what the provider creates is named from the
-	// Environment and the dependency's name. It is false for a dependency
-	// recorded by a release that named things from the Environment alone: those
-	// keep their names, so an upgrade never re-provisions them.
-	ScopedNames bool
+	// LegacyNames keeps names derived from the Environment alone (see docs/dependencies.md); the zero value is the current scheme.
+	LegacyNames bool
 }
 
 // PendingError is returned by Provision while the dependency is still being

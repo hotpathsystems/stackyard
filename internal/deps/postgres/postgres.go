@@ -107,24 +107,25 @@ func (p *Provider) lock(key string) func() {
 	return m.(*sync.Mutex).Unlock
 }
 
-// Name is the database and role name for an Environment UID: sy_ plus 12 hex
-// characters of its sha256. It never depends on anything a user can edit.
-func Name(uid types.UID) string {
-	sum := sha256.Sum256([]byte(uid))
+// Name is the legacy database and role name of an Environment UID: sy_ plus 12
+// hex characters of its sha256. Dependencies recorded by earlier releases keep it.
+func Name(uid types.UID) string { return hashName(string(uid)) }
+
+// hashName is sy_ plus the first 12 hex characters of sha256(s).
+func hashName(s string) string {
+	sum := sha256.Sum256([]byte(s))
 	return "sy_" + hex.EncodeToString(sum[:6])
 }
 
-// nameOf is the database and role name of one dependency: Name(uid) for one
-// recorded by a release that knew no other, otherwise sy_ plus 12 hex
-// characters of sha256(uid, dependency name). A dependency name is part of the
-// System, so it is not freely editable by the Environment's owner, and hashing
-// keeps it out of identifiers (any length or characters).
+// nameOf is the database and role name of one dependency: hashName of the UID
+// and the dependency name, or Name(uid) when req.LegacyNames. The dependency
+// name is part of the System, not editable by the Environment's owner, and
+// hashing keeps it out of identifiers whatever its length or characters.
 func nameOf(req deps.Request) string {
-	if !req.ScopedNames {
+	if req.LegacyNames {
 		return Name(req.Env.UID)
 	}
-	sum := sha256.Sum256([]byte(string(req.Env.UID) + "\x00" + req.Dep.Name))
-	return "sy_" + hex.EncodeToString(sum[:6])
+	return hashName(string(req.Env.UID) + "\x00" + req.Dep.Name)
 }
 
 // objName is the Kubernetes name of the CRs and Secret derived from Name.

@@ -32,8 +32,8 @@ type fakeProvider struct {
 	seen         []v1.DependencyClassSpec // class spec of each Deprovision call
 	existing     []string
 	deprovision  func(call int, dep string) error
-	provisioned  map[string]bool // dependency name -> ScopedNames of its last Provision
-	deprovScoped []bool          // ScopedNames of each Deprovision call
+	legacy       map[string]bool // dependency name -> LegacyNames of its last Provision
+	deprovLegacy []bool          // LegacyNames of each Deprovision call
 }
 
 func (f *fakeProvider) set(fn func(*fakeProvider)) {
@@ -51,10 +51,10 @@ func (f *fakeProvider) Preflight(context.Context, v1.DependencyClass) error {
 func (f *fakeProvider) Provision(_ context.Context, req deps.Request) (map[string][]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.provisioned == nil {
-		f.provisioned = map[string]bool{}
+	if f.legacy == nil {
+		f.legacy = map[string]bool{}
 	}
-	f.provisioned[req.Dep.Name] = req.ScopedNames
+	f.legacy[req.Dep.Name] = req.LegacyNames
 	if f.provisionErr != nil {
 		return nil, f.provisionErr
 	}
@@ -69,7 +69,7 @@ func (f *fakeProvider) Deprovision(_ context.Context, req deps.Request) error {
 	defer f.mu.Unlock()
 	f.deprovisions = append(f.deprovisions, req.Dep.Name)
 	f.seen = append(f.seen, req.Class.Spec)
-	f.deprovScoped = append(f.deprovScoped, req.ScopedNames)
+	f.deprovLegacy = append(f.deprovLegacy, req.LegacyNames)
 	if f.deprovision != nil {
 		return f.deprovision(len(f.deprovisions), req.Dep.Name)
 	}

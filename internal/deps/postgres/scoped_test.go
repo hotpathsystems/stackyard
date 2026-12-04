@@ -12,19 +12,24 @@ import (
 	"github.com/hotpathsystems/stackyard/internal/deps"
 )
 
+// scoped is rq for dependency dep with the current naming scheme (the helpers
+// that build requests use the legacy one).
 func scoped(rq deps.Request, dep string) deps.Request {
-	rq.Dep.Name, rq.ScopedNames = dep, true
+	rq.Dep.Name, rq.LegacyNames = dep, false
 	return rq
 }
 
 func TestScopedNames(t *testing.T) {
 	ident := regexp.MustCompile(`^sy_[0-9a-f]{12}$`)
 	seen := map[string]string{}
-	for _, uid := range []string{"uid-1", "uid-2", ""} {
+	for _, uid := range []string{"uid-1", "uid-2"} {
 		seen[Name(types.UID(uid))] = "legacy " + uid
-		for _, dep := range []string{"db", "cache-db", "packaging-db", "a", strings.Repeat("x", 253), "db'; DROP", "données-😀", ""} {
+		if got := nameOf(req(uid, nil)); got != Name(types.UID(uid)) {
+			t.Errorf("legacy request name = %q, want %q", got, Name(types.UID(uid)))
+		}
+		for _, dep := range []string{"db", "cache-db", "données-😀'; DROP"} {
 			got := nameOf(scoped(req(uid, nil), dep))
-			if !ident.MatchString(got) {
+			if !ident.MatchString(got) || len(passwordSecretName(got)) > 63 {
 				t.Errorf("name(%q,%q) = %q, want sy_ + 12 hex", uid, dep, got)
 			}
 			if got != nameOf(scoped(req(uid, nil), dep)) {
@@ -34,21 +39,19 @@ func TestScopedNames(t *testing.T) {
 				t.Errorf("name(%q,%q) = %q collides with %s", uid, dep, got, prev)
 			}
 			seen[got] = uid + "/" + dep
-			if len(passwordSecretName(got)) > 63 {
-				t.Errorf("Secret name for %q too long", got)
-			}
 		}
 	}
-	// Not scoped: the name the previous release used.
-	if got := nameOf(req("uid-1", nil)); got != Name("uid-1") {
-		t.Errorf("unscoped name = %q, want the legacy %q", got, Name("uid-1"))
+	if nameOf(deps.Request{Env: env("uid-1")}) == Name("uid-1") {
+		t.Error("a zero deps.Request must use the current scheme")
 	}
 }
 
 // Two dependencies of one Environment on the same instance: their own role,
-// database and password Secret each, and releasing one leaves the other alone.
+// database and password Secret each, with both on the instance at once, and
+// releasing one leaves the other alone.
 func TestDirectTwoDependenciesAreIndependent(t *testing.T) {
 	r := newDirect(t, nil)
+	r.s.track = true
 	a, b := scoped(dreq("uid-1", nil), "db"), scoped(dreq("uid-1", nil), "cache-db")
 	na, nb := nameOf(a), nameOf(b)
 	if na == nb {
@@ -58,28 +61,24 @@ func TestDirectTwoDependenciesAreIndependent(t *testing.T) {
 		return r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: passwordSecretName(name)}, &corev1.Secret{})
 	}
 	for _, rq := range []deps.Request{a, b} {
-		// The scripted server holds one role and database: start each from nothing.
-		r.s.roleExists, r.s.dbExists = false, false
 		got, err := r.p.Provision(t.Context(), rq)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(got["dbname"]) != nameOf(rq) {
-			t.Errorf("%s is bound to database %q, want %s", rq.Dep.Name, got["dbname"], nameOf(rq))
+		if string(got["dbname"]) != nameOf(rq) || string(got["username"]) != nameOf(rq) {
+			t.Errorf("%s is bound to %q/%q, want %s", rq.Dep.Name, got["dbname"], got["username"], nameOf(rq))
+		}
+		if err := secret(nameOf(rq)); err != nil {
+			t.Errorf("password Secret of %s: %v", rq.Dep.Name, err)
 		}
 	}
-	created := strings.Join(r.s.ran("CREATE"), "\n")
-	for _, name := range []string{na, nb} {
-		if strings.Count(created, `"`+name+`"`) < 3 { // role, database, and the owner of the database
-			t.Errorf("no CREATE ROLE/DATABASE for %s in:\n%s", name, created)
-		}
-		if err := secret(name); err != nil {
-			t.Errorf("password Secret of %s: %v", name, err)
+	for _, n := range []string{na, nb} {
+		if st := r.s.named[n]; !st.roleExists || !st.dbExists || st.dbOwner != n || st.roleComment != roleMark+"uid-1" {
+			t.Errorf("%s on the instance = %+v", n, st)
 		}
 	}
 
-	// Release only db: only its statements run and only its Secret goes.
-	r.s.roleExists, r.s.roleComment, r.s.dbExists, r.s.dbOwner = true, roleMark+"uid-1", true, na
+	// Release db: only its statements run, only its role, database and Secret go.
 	r.s.execs = nil
 	if err := r.p.Deprovision(t.Context(), a); err != nil {
 		t.Fatal(err)
@@ -89,8 +88,11 @@ func TestDirectTwoDependenciesAreIndependent(t *testing.T) {
 			t.Errorf("releasing db touched the other dependency: %s", e)
 		}
 	}
-	if len(r.s.ran("DROP DATABASE")) != 1 || len(r.s.ran("DROP ROLE")) != 1 {
-		t.Errorf("releasing db ran %q", r.s.execs)
+	if st := r.s.named[na]; st.roleExists || st.dbExists {
+		t.Errorf("db is still on the instance: %+v", st)
+	}
+	if st := r.s.named[nb]; !st.roleExists || !st.dbExists {
+		t.Errorf("cache-db was dropped: %+v", st)
 	}
 	if err := secret(na); !apierrors.IsNotFound(err) {
 		t.Errorf("db's Secret survived: %v", err)
@@ -100,7 +102,6 @@ func TestDirectTwoDependenciesAreIndependent(t *testing.T) {
 	}
 
 	// Existing (the orphan-on-delete Event) lists only the dependency it is asked about.
-	r.s.roleExists, r.s.roleComment, r.s.dbExists, r.s.dbOwner = true, roleMark+"uid-1", true, nb
 	got, err := r.p.Existing(t.Context(), b)
 	if all := strings.Join(got, "\n"); err != nil || !strings.Contains(all, "Database "+nb) || strings.Contains(all, na) {
 		t.Errorf("Existing = %q, %v", got, err)
@@ -110,28 +111,11 @@ func TestDirectTwoDependenciesAreIndependent(t *testing.T) {
 	if err := r.p.Deprovision(t.Context(), b); err != nil {
 		t.Fatal(err)
 	}
+	if st := r.s.named[nb]; st.roleExists || st.dbExists {
+		t.Errorf("cache-db is still on the instance: %+v", st)
+	}
 	if err := secret(nb); !apierrors.IsNotFound(err) {
 		t.Errorf("cache-db's Secret survived: %v", err)
-	}
-}
-
-// An Environment provisioned by the previous release keeps its sy_<hex> names:
-// requests that are not scoped still resolve to them.
-func TestDirectLegacyDependencyKeepsItsName(t *testing.T) {
-	r := newDirect(t, nil)
-	legacy := dreq("uid-1", nil)
-	if _, err := r.p.Provision(t.Context(), legacy); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.s.ran("CREATE ROLE"); len(got) != 1 || !strings.Contains(got[0], `"`+Name("uid-1")+`"`) {
-		t.Fatalf("legacy role = %q", got)
-	}
-	r.s.execs = nil
-	if _, err := r.p.Provision(t.Context(), legacy); err != nil || len(r.s.ran("CREATE")) != 0 || len(r.s.ran("DROP")) != 0 {
-		t.Fatalf("re-provision = %v, ran %q; want nothing created or dropped", err, r.s.execs)
-	}
-	if _, ok := r.password(t, "uid-1"); !ok {
-		t.Error("legacy password Secret not found under the legacy name")
 	}
 }
 

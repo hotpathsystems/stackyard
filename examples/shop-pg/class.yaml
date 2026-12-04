@@ -1,4 +1,4 @@
-# A logical database per Environment on the CloudNativePG cluster shared-pg
+# A logical database per postgres dependency of an Environment on the CloudNativePG cluster shared-pg
 # (hack/e2e/cnpg-cluster.yaml). The Cluster needs enableSuperuserAccess: true.
 apiVersion: stackyard.dev/v1alpha1
 kind: DependencyClass

@@ -48,6 +48,12 @@ type server struct {
 	dbOwner     string
 	dbComment   string
 
+	// track keeps the role and database fields above per name (in named), for
+	// tests with several dependencies on one instance: each statement and query
+	// sees and updates the state of the role or database it names.
+	track bool
+	named map[string]*server
+
 	execs     []string
 	queries   []string
 	qargs     [][]any
@@ -65,6 +71,28 @@ func newServer() *server {
 }
 
 var commentRE = regexp.MustCompile(`IS '([^']*)'`)
+
+var quotedRE = regexp.MustCompile(`"([^"]+)"`)
+
+// swap switches the role and database fields to name's state (when tracking),
+// and returns what puts the current state back under that name.
+func (s *server) swap(name string) func() {
+	if !s.track {
+		return func() {}
+	}
+	if s.named == nil {
+		s.named = map[string]*server{}
+	}
+	n := s.named[name]
+	if n == nil {
+		n = &server{}
+		s.named[name] = n
+	}
+	s.roleExists, s.roleComment, s.roleLimit, s.dbExists, s.dbOwner, s.dbComment = n.roleExists, n.roleComment, n.roleLimit, n.dbExists, n.dbOwner, n.dbComment
+	return func() {
+		n.roleExists, n.roleComment, n.roleLimit, n.dbExists, n.dbOwner, n.dbComment = s.roleExists, s.roleComment, s.roleLimit, s.dbExists, s.dbOwner, s.dbComment
+	}
+}
 
 func (s *server) dial(_ context.Context, dsn string, ca []byte, serverName string) (conn, error) {
 	s.mu.Lock()
@@ -90,6 +118,9 @@ func (c *sconn) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag
 		}
 	}
 	s.execs = append(s.execs, sql)
+	if m := quotedRE.FindStringSubmatch(sql); m != nil {
+		defer s.swap(m[1])()
+	}
 	comment := ""
 	if m := commentRE.FindStringSubmatch(sql); m != nil {
 		comment = m[1]
@@ -143,6 +174,11 @@ func (c *sconn) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.queries, s.qargs = append(s.queries, sql), append(s.qargs, args)
+	if len(args) > 0 {
+		if name, ok := args[0].(string); ok {
+			s.swap(name) // read-only: the state is only read, so nothing is stored back
+		}
+	}
 	return row(func(dest ...any) error {
 		if s.failQuery != nil {
 			if err := s.failQuery(sql); err != nil {
@@ -219,9 +255,10 @@ func dreq(uid string, mut func(*v1.PostgresClassSpec)) deps.Request {
 		mut(s)
 	}
 	return deps.Request{
-		Env:   env(uid),
-		Dep:   v1.RevisionDependency{Name: "postgres", ClassName: "cloudsql", BindingSecretName: "postgres-binding"},
-		Class: v1.DependencyClass{Spec: v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: s}},
+		Env:         env(uid),
+		Dep:         v1.RevisionDependency{Name: "postgres", ClassName: "cloudsql", BindingSecretName: "postgres-binding"},
+		Class:       v1.DependencyClass{Spec: v1.DependencyClassSpec{Type: v1.DependencyTypePostgres, Postgres: s}},
+		LegacyNames: true, // most tests name things with Name(uid)
 	}
 }
 
