@@ -409,6 +409,16 @@ func TestE2E(t *testing.T) {
 			t.Fatalf("two-label subdomain Ingress: err = %v, want a stackyard-preview-ingress denial", err)
 		}
 
+		// preview.prefixes is on too: <p>-<label>.<domain> is admitted, a dotted prefix is not.
+		gs.Spec.Rules[0].Host = "gs-1-" + want
+		if err := c.Create(ctx, gs, client.DryRunAll); err != nil {
+			t.Fatalf("prefixed-host Ingress: %v, want admitted", err)
+		}
+		gs.Spec.Rules[0].Host = "a.b-" + want
+		if err := c.Create(ctx, gs, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "stackyard-preview-ingress") {
+			t.Fatalf("dotted-prefix Ingress: err = %v, want a stackyard-preview-ingress denial", err)
+		}
+
 		// And a chart claiming a foreign host is refused before anything is applied.
 		sys := &v1.System{}
 		load(t, "bad/system.yaml", sys)

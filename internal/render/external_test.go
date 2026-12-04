@@ -35,9 +35,12 @@ func TestLayerRendersAnExternalChart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inline, err := InlineValues([]byte(`{"image":{"tag":"${stackyard.commit}"},"spiffe":"spiffe://td/ns/${stackyard.namespace}/sa/x","stackyard":{"namespace":"forged"}}`), ns, "alice", "abc123")
+	inline, err := InlineValues([]byte(`{"image":{"tag":"${stackyard.commit}"},"spiffe":"spiffe://td/ns/${stackyard.namespace}/sa/x","host":"p-${stackyard.host}","stackyard":{"namespace":"forged"}}`), ns, "alice", "abc123", previewHost)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if inline["host"] != "p-"+previewHost {
+		t.Errorf("host = %v, want ${stackyard.host} replaced by the preview host", inline["host"])
 	}
 	in := input
 	in.Values = MergeValues(vals, inline)
@@ -67,6 +70,33 @@ func TestLayerRendersAnExternalChart(t *testing.T) {
 	}
 }
 
+func TestInlineValuesPlaceholderErrors(t *testing.T) {
+	for name, tc := range map[string]struct{ raw, host string }{
+		"host with preview off": {`{"s":"p-${stackyard.host}"}`, ""},
+		"typo in the name":      {`{"s":"${stackyard.hostt}"}`, "h.example.com"},
+		"unknown placeholder":   {`{"s":"${stackyard.nope}"}`, "h.example.com"},
+		"typo with others fine": {`{"a":"${stackyard.namespace}","b":"${stackyard.commt}"}`, "h.example.com"},
+	} {
+		if _, err := InlineValues([]byte(tc.raw), ns, "e", "c", tc.host); !errors.Is(err, ErrLayer) {
+			t.Errorf("%s: err = %v, want ErrLayer", name, err)
+		}
+	}
+	// No host placeholder: preview off is fine.
+	if _, err := InlineValues([]byte(`{"s":"${stackyard.namespace}"}`), ns, "e", "c", ""); err != nil {
+		t.Errorf("preview off without the host placeholder: %v", err)
+	}
+}
+
+func TestInlineValuesAllPlaceholders(t *testing.T) {
+	got, err := InlineValues([]byte(`{"v":"${stackyard.namespace}|${stackyard.environment}|${stackyard.commit}|${stackyard.host}"}`), "ns-1", "env-2", "abc3", "host-4.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ns-1|env-2|abc3|host-4.example.com"; got["v"] != want {
+		t.Errorf("v = %v, want %q", got["v"], want)
+	}
+}
+
 func TestLayerRefusals(t *testing.T) {
 	dir := map[string][]byte{"values.yaml": []byte("a: 1\n"), "bad.yaml": []byte("a: [\n"), "raw_x.yaml": []byte("x"), "cm.yaml": []byte("x")}
 	chart := map[string][]byte{"Chart.yaml": []byte("name: c\n"), "templates/cm.yaml": []byte("x")}
@@ -81,7 +111,7 @@ func TestLayerRefusals(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrLayer", name, err)
 		}
 	}
-	if _, err := InlineValues([]byte(`{"a":`), ns, "e", "c"); !errors.Is(err, ErrLayer) {
+	if _, err := InlineValues([]byte(`{"a":`), ns, "e", "c", ""); !errors.Is(err, ErrLayer) {
 		t.Errorf("bad inline values: err = %v, want ErrLayer", err)
 	}
 }

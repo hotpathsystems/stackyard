@@ -40,13 +40,15 @@
         "ingressAnnotations": {"type": "array", "items": {"type": "string", "pattern": "^[^,]+$"}},
         "controllerNamespace": {"type": "string"},
         "controllerPodLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-        "subdomains": {"type": "boolean"}
+        "subdomains": {"type": "boolean"},
+        "prefixes": {"type": "boolean"}
       },
       "if": {"properties": {"domain": {"minLength": 1}}, "required": ["domain"]},
       "then": {
         "properties": {"ingressClass": {"minLength": 1}, "controllerNamespace": {"minLength": 1}, "controllerPodLabels": {"minProperties": 1}},
         "required": ["ingressClass", "controllerNamespace", "controllerPodLabels"]
-      }
+      },
+      "else": {"properties": {"subdomains": {"const": false}, "prefixes": {"const": false}}}
     },
     "github": {
       "type": "object",

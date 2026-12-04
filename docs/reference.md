@@ -40,7 +40,7 @@ Only `Environment` has a status subresource. `EnvironmentRevision` objects are c
 | `spec.components[].chart.url` | string | with `chart` | none | max 500 chars, `https://`; must match a `--chart-url-prefix` | A packaged chart (`.tgz`) to render instead of the chart at `chartPath`. `chartPath` then holds only the files below. stackyard pins the archive's sha256 per revision. |
 | `spec.components[].chart.valuesFiles` | list of strings | no | none | max 8; relative, no `..` | Files under `chartPath`, merged in order over the archive's values like repeated `helm -f`. |
 | `spec.components[].chart.templateFiles` | list of strings | no | none | max 16; relative, no `..`; `path.Match` patterns | Files under `chartPath` added to the archive's `templates/`. A pattern that matches nothing fails the render. |
-| `spec.components[].values` | object | no | none | any YAML object | Merged over the chart's values, after `chart.valuesFiles`. In strings, `${stackyard.namespace}`, `${stackyard.environment}` and `${stackyard.commit}` are replaced. The `stackyard` key is always stackyard's own. |
+| `spec.components[].values` | object | no | none | any YAML object | Merged over the chart's values, after `chart.valuesFiles`. In the values' text (use them inside string values), `${stackyard.namespace}`, `${stackyard.environment}`, `${stackyard.commit}` and `${stackyard.host}` (the preview host) are replaced. `${stackyard.host}` is an error when preview Ingress is off, and so is any other unknown `${stackyard.*}` placeholder. The `stackyard` key is always stackyard's own. |
 | `spec.dependencies` | list of dependency, keyed by `name` | no | none | max 16 | Dependencies an `Environment` can bind. |
 | `spec.dependencies[].name` | string | yes | none | 1-63 chars, DNS label | Dependency name. |
 | `spec.dependencies[].type` | enum | yes | none | `postgres` or `external` | Kind of dependency. |
@@ -225,8 +225,8 @@ Set these on an `Environment`:
 | Label or field | Set on | Value |
 | --- | --- | --- |
 | `stackyard.dev/environment-uid` | the workload namespace and every object stackyard applies | the `Environment`'s UID |
-| `stackyard.dev/environment` | the same objects | the `Environment`'s name |
-| `stackyard.dev/preview-label` | the same objects | 16 hex characters, the preview label |
+| `stackyard.dev/environment` | the workload namespace | the `Environment`'s namespace and name, `<namespace>.<name>` |
+| `stackyard.dev/preview-label` | the workload namespace | 16 hex characters, the preview label |
 | `pod-security.kubernetes.io/enforce` | the workload namespace | `restricted` |
 | `app.kubernetes.io/managed-by` | stackyard-owned objects | `stackyard` |
 | `stackyard.dev/ceiling` | ceiling ClusterRoles (you set it) | `"true"`, required |
@@ -240,7 +240,7 @@ The workload namespace is named `sy-<8hex>-<environment name>`, truncated to 63 
 
 The manager logs JSON to stderr, uses leader election, serves `/healthz` and `/readyz`, and serves metrics over TLS with authentication and authorization. The pod runs as UID 65532 with a read-only root filesystem and all capabilities dropped.
 
-You normally set these through Helm values, not flags. The chart's `extraArgs` value appends raw flags, but see the note below the table.
+You normally set these through Helm values, not flags. The chart's `extraArgs` value appends raw flags, but see the note below the table. Set the `--preview-*` flags through the `preview.*` values, not `extraArgs`: the chart renders the admission policy's ConfigMap from `preview.*`, so a flag set only in `extraArgs` makes the manager and the policy disagree.
 
 | Flag | Default in the binary | Chart value | Chart default |
 | --- | --- | --- | --- |
@@ -271,6 +271,7 @@ You normally set these through Helm values, not flags. The chart's `extraArgs` v
 | `--preview-controller-namespace` | empty | `preview.controllerNamespace` | `""` |
 | `--preview-controller-pod-labels` | empty | `preview.controllerPodLabels` | `{}` |
 | `--preview-subdomains` | `false` | `preview.subdomains` | `false` |
+| `--preview-prefixes` | `false` | `preview.prefixes` | `false` |
 
 Notes:
 
@@ -303,6 +304,7 @@ Source: `deploy/helm/stackyard/values.yaml`. Unknown keys are rejected by `value
 | `preview.controllerNamespace` | `""` | Namespace of the ingress controller, allowed to reach environment pods. |
 | `preview.controllerPodLabels` | `{}` | Labels selecting the ingress controller pods. |
 | `preview.subdomains` | `false` | Also allow one DNS label in front of the preview host. Needs `preview.domain`. |
+| `preview.prefixes` | `false` | Also allow `<prefix>-<preview label>.<domain>` hosts, covered by a `*.<domain>` wildcard certificate. Needs `preview.domain`. |
 | `github.apiUrl` | `https://api.github.com` | GitHub API base URL. |
 | `github.allowInsecure` | `false` | Allow a non-https GitHub URL. For tests only. |
 | `github.tokenSecret` | `""` | Existing Secret in the release namespace with key `token`. Read-only access to the chart repos. |

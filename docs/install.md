@@ -197,7 +197,7 @@ The metrics Service is `stackyard-manager-metrics` in the release namespace, on 
 
 ### Preview URLs
 
-Preview hosts are off by default. Turning them on needs `preview.domain`, `preview.ingressClass`, `preview.controllerNamespace` and `preview.controllerPodLabels`, plus optional annotations and subdomains. See [preview-ingress.md](preview-ingress.md) for the settings, how the Ingress is fenced, and what the controller must be able to reach.
+Preview hosts are off by default. Turning them on needs `preview.domain`, `preview.ingressClass`, `preview.controllerNamespace` and `preview.controllerPodLabels`, plus optional annotations, subdomains and prefixes. See [preview-ingress.md](preview-ingress.md) for the settings, how the Ingress is fenced, and what the controller must be able to reach.
 
 ### Admission policies
 

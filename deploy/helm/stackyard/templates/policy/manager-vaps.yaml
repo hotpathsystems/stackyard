@@ -209,11 +209,12 @@ spec:
 # user, not only the apply identity: a ChartPolicy-granted workload, or a person
 # with namespace RBAC, is fenced the same way as a rendered chart.
 #
-# With subdomains "true" a host may also be one DNS label in front of that host
+# With subdomains "true" a host may also be one DNS label in front of that host.
+# With prefixes "true" it may also be <p>-<label>.<domain>, one DNS label as a whole
 # (docs/preview-ingress.md).
 #
 # Settings come from the ConfigMap stackyard-preview (domain, ingressClass,
-# ingressAnnotations as a comma list, subdomains), rendered by the Helm chart
+# ingressAnnotations as a comma list, subdomains, prefixes), rendered by the Helm chart
 # from preview.*. An empty domain, or a missing ConfigMap, refuses every Ingress there.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -255,6 +256,8 @@ spec:
       expression: "variables.label + '.' + variables.domain"
     - name: subdomains
       expression: "'subdomains' in variables.setting && variables.setting['subdomains'] == 'true'"
+    - name: prefixes
+      expression: "'prefixes' in variables.setting && variables.setting['prefixes'] == 'true'"
     - name: allowed
       expression: "'ingressAnnotations' in variables.setting ? variables.setting['ingressAnnotations'].split(',') : []"
   validations:
@@ -269,8 +272,10 @@ spec:
     - expression: >-
         has(object.spec.rules) && size(object.spec.rules) > 0 && object.spec.rules.all(r, has(r.host) &&
         (r.host == variables.host || variables.subdomains && r.host.endsWith('.' + variables.host) &&
-        r.host.substring(0, size(r.host) - size(variables.host) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
-      message: "every rule must set host to the environment's preview host (status.host), or with preview subdomains on, one DNS label in front of it"
+        r.host.substring(0, size(r.host) - size(variables.host) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$') ||
+        variables.prefixes && r.host.endsWith('-' + variables.host) &&
+        r.host.substring(0, size(r.host) - size(variables.domain) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
+      message: "every rule must set host to the environment's preview host (status.host), or with preview subdomains on, one DNS label in front of it, or with preview prefixes on, a prefix and a hyphen in front of its first label"
     - expression: >-
         !has(object.spec.rules) || object.spec.rules.all(r, !has(r.http) || r.http.paths.all(p,
         has(p.backend.service) && !has(p.backend.resource) && p.pathType in ['Prefix', 'Exact'] &&
@@ -279,8 +284,10 @@ spec:
     - expression: >-
         !has(object.spec.tls) || object.spec.tls.all(t, !has(t.hosts) || t.hosts.all(h,
         h == variables.host || variables.subdomains && h.endsWith('.' + variables.host) &&
-        h.substring(0, size(h) - size(variables.host) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
-      message: "spec.tls hosts must be the environment's preview host, or with preview subdomains on, one DNS label in front of it"
+        h.substring(0, size(h) - size(variables.host) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$') ||
+        variables.prefixes && h.endsWith('-' + variables.host) &&
+        h.substring(0, size(h) - size(variables.domain) - 1).matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')))
+      message: "spec.tls hosts must be the environment's preview host, or with preview subdomains on, one DNS label in front of it, or with preview prefixes on, a prefix and a hyphen in front of its first label"
     - expression: "!has(object.metadata.annotations) || object.metadata.annotations.all(k, k in variables.allowed)"
       message: "Ingress annotations must be on the cluster's preview annotation allowlist"
 ---
@@ -309,5 +316,8 @@ data:
   ingressAnnotations: {{ join "," .Values.preview.ingressAnnotations | quote }}
   {{- if .Values.preview.subdomains }}
   subdomains: "true"
+  {{- end }}
+  {{- if .Values.preview.prefixes }}
+  prefixes: "true"
   {{- end }}
 {{- end }}

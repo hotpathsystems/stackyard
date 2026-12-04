@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	v1 "github.com/hotpathsystems/stackyard/api/v1alpha1"
+	"github.com/hotpathsystems/stackyard/internal/apply"
 	"github.com/hotpathsystems/stackyard/internal/github"
 )
 
@@ -54,9 +55,12 @@ metadata: {name: cfg}
 data:
   namespace: {{ .Values.where | quote }}
   commit: {{ .Values.image.tag | quote }}
+  host: {{ .Values.hostSuffix | default "" | quote }}
 `
 
-func TestReconcileExternalChart(t *testing.T) {
+// externalChartServer serves the external chart archive over TLS.
+func externalChartServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
@@ -70,7 +74,13 @@ func TestReconcileExternalChart(t *testing.T) {
 	_ = tw.Close()
 	_ = gz.Close()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(buf.Bytes()) }))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+func TestReconcileExternalChart(t *testing.T) {
+	srv := externalChartServer(t)
 
 	// The repo's chartPath holds only the values file; the chart is the archive.
 	charts.set(commitExternal, map[string][]byte{
@@ -117,5 +127,50 @@ func TestReconcileExternalChart(t *testing.T) {
 	slices.Sort(inv)
 	if !slices.Equal(inv, []string{"ConfigMap/cfg", "Deployment/web"}) {
 		t.Errorf("inventory = %v, want the Deployment and the ConfigMap", inv)
+	}
+}
+
+// ${stackyard.host} in a component's values reaches the rendered objects as the
+// preview host; with preview off it is refused, not silently emptied.
+func TestExternalChartHostPlaceholder(t *testing.T) {
+	srv := externalChartServer(t)
+	for name, preview := range map[string]*apply.Preview{
+		"preview on":  {Domain: "preview.test", Class: "nginx", ControllerNamespace: "ingress-nginx", ControllerPodLabels: map[string]string{"a": "b"}},
+		"preview off": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			charts.set(commitExternal, map[string][]byte{
+				"Chart.yaml":  []byte("apiVersion: v2\nname: web\nversion: 0.1.0\n"),
+				"values.yaml": []byte("image: {repository: ghcr.io/acme/web, tag: unset}\ninitRepo: " + initRepo + "\n"),
+			})
+			r, env := fixture(t, commitExternal, func(s *v1.System, _ *v1.Environment) {
+				c := &s.Spec.Components[0]
+				c.Chart = &v1.ExternalChart{URL: srv.URL + "/charts/common-1.tgz", ValuesFiles: []string{"values.yaml"}}
+				c.ExtraImages = []string{initRepo}
+				c.Values = &apiextensionsv1.JSON{Raw: []byte(`{"hostSuffix":"${stackyard.host}"}`)}
+			})
+			r.Archives = &github.ArchiveClient{HTTP: srv.Client(), Allowed: []string{srv.URL + "/charts/"}}
+			r.Images = repoDigests{initRepo: initDigest}
+			r.Applier.Preview = preview
+
+			got, _, err := reconcileOnce(t, r, env)
+			if preview == nil {
+				if err == nil {
+					wantCond(t, got, CondDeployed, metav1.ConditionFalse, ReasonChartRejected)
+				}
+				if c := condOf(got, CondDeployed); c == nil || !strings.Contains(c.Message, "preview Ingress is off") {
+					t.Fatalf("Deployed = %+v, err %v; want the preview-off placeholder error", c, err)
+				}
+				return
+			}
+			wantCond(t, got, CondDeployed, metav1.ConditionTrue, ReasonApplied)
+			var cm corev1.ConfigMap
+			if err := k8s.Get(t.Context(), types.NamespacedName{Namespace: got.Status.Namespace, Name: "cfg"}, &cm); err != nil {
+				t.Fatal(err)
+			}
+			if want := apply.PreviewLabel(got.Status.Namespace) + ".preview.test"; cm.Data["host"] != want {
+				t.Errorf("host = %q, want %q", cm.Data["host"], want)
+			}
+		})
 	}
 }

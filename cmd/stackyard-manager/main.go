@@ -150,10 +150,13 @@ func archiveClient(prefixes string) *github.ArchiveClient {
 // parsePreview checks the --preview-* flags. An empty domain turns previews off.
 // Annotations are exact keys teams may set on their Ingress; keys that let an
 // Ingress inject proxy config, claim other hosts or reach other Secrets are refused.
-func parsePreview(domain, class, annotations, controllerNS, podLabels string, subdomains bool) (*apply.Preview, error) {
+func parsePreview(domain, class, annotations, controllerNS, podLabels string, subdomains, prefixes bool) (*apply.Preview, error) {
 	if domain == "" {
 		if subdomains {
 			return nil, errors.New("preview-subdomains needs preview-domain")
+		}
+		if prefixes {
+			return nil, errors.New("preview-prefixes needs preview-domain")
 		}
 		return nil, nil
 	}
@@ -179,7 +182,24 @@ func parsePreview(domain, class, annotations, controllerNS, podLabels string, su
 			keys = append(keys, k)
 		}
 	}
-	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods, Subdomains: subdomains}, nil
+	return &apply.Preview{Domain: domain, Class: class, Annotations: keys, ControllerNamespace: controllerNS, ControllerPodLabels: pods, Subdomains: subdomains, Prefixes: prefixes}, nil
+}
+
+// previewFlags registers the --preview-* flags on set; the returned func
+// parses them once set is parsed.
+func previewFlags(set *flag.FlagSet) func() (*apply.Preview, error) {
+	var (
+		pvDomain      = set.String("preview-domain", "", "wildcard DNS domain for preview Ingresses (<hash>.<domain>); empty turns previews off")
+		pvClass       = set.String("preview-ingress-class", "", "ingressClassName preview Ingresses must use")
+		pvAnnotations = set.String("preview-ingress-annotations", "", "comma-separated annotation keys preview Ingresses may set")
+		pvCtrlNS      = set.String("preview-controller-namespace", "", "namespace of the ingress controller allowed to reach environment pods")
+		pvCtrlPods    = set.String("preview-controller-pod-labels", "", "k=v,... labels selecting the ingress controller pods")
+		pvSubdomains  = set.Bool("preview-subdomains", false, "also allow preview Ingress hosts of one DNS label in front of the preview host (<label>.<hash>.<domain>)")
+		pvPrefixes    = set.Bool("preview-prefixes", false, "also allow preview Ingress hosts of the form <prefix>-<hash>.<domain>, covered by a *.<domain> wildcard certificate")
+	)
+	return func() (*apply.Preview, error) {
+		return parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods, *pvSubdomains, *pvPrefixes)
+	}
 }
 
 // dangerousAnnotation reports ingress-nginx and Traefik annotations that break
@@ -223,15 +243,10 @@ func run() error {
 		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
 		maxEnvs       = flag.Int("max-environments", controller.DefaultMaxEnvironments, "maximum Environments across all namespaces; later ones report CapacityExceeded")
 		depTimeout    = flag.Duration("dependency-timeout", postgres.DefaultTimeout, "how long a dependency may take to provision before DependenciesReady reports DependencyFailed")
-		pvDomain      = flag.String("preview-domain", "", "wildcard DNS domain for preview Ingresses (<hash>.<domain>); empty turns previews off")
-		pvClass       = flag.String("preview-ingress-class", "", "ingressClassName preview Ingresses must use")
-		pvAnnotations = flag.String("preview-ingress-annotations", "", "comma-separated annotation keys preview Ingresses may set")
-		pvCtrlNS      = flag.String("preview-controller-namespace", "", "namespace of the ingress controller allowed to reach environment pods")
-		pvCtrlPods    = flag.String("preview-controller-pod-labels", "", "k=v,... labels selecting the ingress controller pods")
-		pvSubdomains  = flag.Bool("preview-subdomains", false, "also allow preview Ingress hosts of one DNS label in front of the preview host (<label>.<hash>.<domain>)")
 	)
+	getPreview := previewFlags(flag.CommandLine)
 	flag.Parse()
-	preview, err := parsePreview(*pvDomain, *pvClass, *pvAnnotations, *pvCtrlNS, *pvCtrlPods, *pvSubdomains)
+	preview, err := getPreview()
 	if err != nil {
 		return err
 	}

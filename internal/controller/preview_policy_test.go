@@ -205,6 +205,7 @@ func TestPreviewIngressPolicy(t *testing.T) {
 		"tls two labels":             tlsIs("a.b." + host),
 		"tls wildcard":               tlsIs("*." + host),
 		"label on a foreign host":    hostIs("gs.evil.example.com"),
+		"prefix form, prefixes off":  hostIs("gs-" + host),
 		"wrong class on a subdomain": func(i *networkingv1.Ingress) { sub("gs." + host)(i); i.Spec.IngressClassName = ptr.To("traefik") },
 	} {
 		if err := k8s.Create(ctx, ing(ns, mutate)); !deniedByPolicy(err) {
@@ -221,6 +222,62 @@ func TestPreviewIngressPolicy(t *testing.T) {
 	// Any other value is off.
 	setCM("subdomains", "True")
 	waitFor(t, "a non-\"true\" subdomains to refuse", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, sub("gs-1."+host)))) })
+
+	// subdomains off, prefixes "true": <p>-<label>.<domain> is admitted (covered by a
+	// *.<domain> wildcard); the dot form and anything not anchored to this label is not.
+	setCM("subdomains", "false")
+	setCM("prefixes", "true")
+	pfx := func(h string) func(*networkingv1.Ingress) {
+		return func(i *networkingv1.Ingress) { hostIs(h)(i); tlsIs(h)(i) }
+	}
+	waitFor(t, "prefixes to take effect", func() bool { return k8s.Create(ctx, ing(ns, pfx("gs-1-"+host))) == nil })
+	label := strings.TrimSuffix(host, "."+previewDomain)
+	for name, mutate := range map[string]func(*networkingv1.Ingress){
+		"63-char first label": pfx(strings.Repeat("a", 63-len(label)-1) + "-" + host),
+		"tls on a prefix":     tlsIs("gs-2-" + host),
+		"hyphenated prefix":   pfx("gs-1-a-" + host),
+		"the host itself":     nil,
+	} {
+		if err := k8s.Create(ctx, ing(ns, mutate)); err != nil {
+			t.Errorf("prefixes on, %s: %v, want allowed", name, err)
+		}
+	}
+	for name, mutate := range map[string]func(*networkingv1.Ingress){
+		"64-char first label":       hostIs(strings.Repeat("a", 64-len(label)-1) + "-" + host),
+		"dot in the prefix":         hostIs("a.b-" + host),
+		"subdomain form":            hostIs("gs." + host),
+		"prefix on a subdomain":     hostIs("a.gs-" + host),
+		"another env's label":       hostIs("gs-fedcba9876543210." + previewDomain),
+		"label suffix trick":        hostIs("gs-x" + host),
+		"host as a prefix":          hostIs("gs-" + host + ".evil.com"),
+		"label on a foreign domain": hostIs("gs-" + label + ".evil.example.com"),
+		"tls dot in the prefix":     tlsIs("a.b-" + host),
+		"tls another env's label":   tlsIs("gs-fedcba9876543210." + previewDomain),
+	} {
+		if err := k8s.Create(ctx, ing(ns, mutate)); !deniedByPolicy(err) {
+			t.Errorf("prefixes on, %s: err = %v, want denied by %s", name, err, previewPolicy)
+		}
+	}
+	// The apiserver's own host validation refuses these before the policy runs
+	// (the render tests cover them against the same regex): an uppercase or empty
+	// prefix, and a wildcard in place of the prefix.
+	for _, h := range []string{"GS-" + host, "-" + host, "*-" + host} {
+		if err := k8s.Create(ctx, ing(ns, hostIs(h))); err == nil {
+			t.Errorf("prefixes on, host %q: allowed, want refused", h)
+		}
+	}
+	// Both on: either form is admitted, independently.
+	setCM("subdomains", "true")
+	waitFor(t, "subdomains alongside prefixes", func() bool { return k8s.Create(ctx, ing(ns, sub("gs-3."+host))) == nil })
+	if err := k8s.Create(ctx, ing(ns, pfx("gs-4-"+host))); err != nil {
+		t.Errorf("both on, prefix: %v, want allowed", err)
+	}
+	// Any other value is off.
+	setCM("prefixes", "True")
+	waitFor(t, "a non-\"true\" prefixes to refuse", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, pfx("gs-5-"+host)))) })
+	// Back to both off, as the stranded-Ingress checks below expect.
+	setCM("subdomains", "True")
+	waitFor(t, "subdomains off again", func() bool { return deniedByPolicy(k8s.Create(ctx, ing(ns, sub("gs-6."+host)))) })
 
 	// The now-nonconforming Ingress can still be labelled, deleted and have its
 	// finalizer removed (UPDATEs that change neither spec nor annotations), so

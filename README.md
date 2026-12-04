@@ -59,7 +59,7 @@ Start with [Getting started](docs/getting-started.md) if you want to try it, or 
 - [docs/writing-charts.md](docs/writing-charts.md): for app teams. The values stackyard injects, what a chart may render, and what gets refused.
 - [docs/dependencies.md](docs/dependencies.md): DependencyClass and the three providers: CloudNativePG, direct PostgreSQL, and external secrets.
 - [docs/chart-policy.md](docs/chart-policy.md): for platform admins. Granting RBAC and custom resources to charts, ceilings, presets and revocation.
-- [docs/preview-ingress.md](docs/preview-ingress.md): preview hosts, the Ingress fence and subdomains.
+- [docs/preview-ingress.md](docs/preview-ingress.md): preview hosts, the Ingress fence, subdomains and prefixes.
 - [docs/ci.md](docs/ci.md): creating and deleting previews from CI, with a GitHub Actions example.
 - [docs/operations.md](docs/operations.md): conditions and reasons, events, metrics, alerts, troubleshooting and high availability.
 - [docs/reference.md](docs/reference.md): the CRD field reference, annotations, labels, and how Helm values map to manager flags.

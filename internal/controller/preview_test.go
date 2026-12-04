@@ -131,14 +131,14 @@ func TestPreviewHostEmptyWithoutIngress(t *testing.T) {
 // render and admission disagree (e.g. admission allows subdomains, render refuses them).
 func TestPreviewInput(t *testing.T) {
 	r := &EnvironmentReconciler{Applier: &apply.Applier{Preview: &apply.Preview{
-		Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}, Subdomains: true,
+		Domain: "preview.test", Class: "nginx", Annotations: []string{"a.b/c"}, Subdomains: true, Prefixes: true,
 	}}}
 	got := r.previewInput("ns")
 	if got.Host != apply.PreviewLabel("ns")+".preview.test" || got.Class != "nginx" || got.Domain != "preview.test" ||
-		!slices.Equal(got.Annotations, []string{"a.b/c"}) || !got.Subdomains {
+		!slices.Equal(got.Annotations, []string{"a.b/c"}) || !got.Subdomains || !got.Prefixes {
 		t.Errorf("previewInput = %+v", got)
 	}
-	if off := (&EnvironmentReconciler{}).previewInput("ns"); off.Host != "" || off.Subdomains {
+	if off := (&EnvironmentReconciler{}).previewInput("ns"); off.Host != "" || off.Subdomains || off.Prefixes {
 		t.Errorf("previews off: previewInput = %+v, want zero", off)
 	}
 }
