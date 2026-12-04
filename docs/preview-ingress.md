@@ -67,6 +67,8 @@ The manager also refuses some keys at startup, because they could take a preview
 - any key whose name starts with `mirror`;
 - `server-alias`, `auth-url`, `auth-tls-secret`, `proxy-ssl-secret` or `use-regex`.
 
+The chart applies the same refusal when it renders, so `helm template` fails on such a key before the manager can crash-loop.
+
 The allowlist is the real control. The refusal list only catches obvious mistakes.
 
 ## Pinned annotation values

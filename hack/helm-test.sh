@@ -111,6 +111,7 @@ check "preview domain reaches the params" has 'domain: "preview.example.com"' <<
 check "preview class reaches the params" has 'ingressClass: "nginx"' <<<"$out"
 check "preview annotations joined" has 'ingressAnnotations: "cert-manager.io/cluster-issuer,a.example/b"' <<<"$out"
 check "preview params in the release namespace" has 'namespace: other-ns' <<<"$(grep -A3 'name: stackyard-preview$' <<<"$out")"
+refused "nginx snippet annotation refused at render" "lets a team's Ingress escape its host" --set 'preview.ingressAnnotations={nginx.ingress.kubernetes.io/configuration-snippet}'
 refused "preview domain without a class is refused" "ingressClass" --set preview.domain=preview.example.com
 check "preview flags reach the manager" has '"--preview-domain=preview.example.com"' <<<"$out"
 check "preview pod labels flattened" has '"--preview-controller-pod-labels=app=ingress-nginx,tier=edge"' <<<"$out"
@@ -136,6 +137,8 @@ mw=traefik.ingress.kubernetes.io/router.middlewares
 out=$(tpl "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"ns-cors@kubernetescrd,ns-a@kubernetescrd\",\"ns-cors@kubernetescrd,ns-b@kubernetescrd\"]}")
 check "pinned values reach the params (key=value lines, commas kept)" has "ingressAnnotationValues: \"$mw=ns-cors@kubernetescrd,ns-a@kubernetescrd\\\\n$mw=ns-cors@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
 check "pinned values reach the manager" has "\"--preview-ingress-annotation-values=$mw=ns-cors@kubernetescrd,ns-a@kubernetescrd\\\\n$mw=ns-cors@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
+out=$(tpl "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"ns-a@kubernetescrd,ns-b@kubernetescrd\"]}")
+check "a pinned dangerous key still renders (the render guard reads only bare annotations)" has "\"--preview-ingress-annotation-values=$mw=ns-a@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
 check "default: no pinned values in the params" lacks 'ingressAnnotationValues: ' <<<"$default"
 check "preview on without pins: no pinned flag" lacks 'annotation-values' <<<"$(tpl "${pin[@]}")"
 refused "pinned value with surrounding whitespace rejected" "ingressAnnotationValues" "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"a \"]}"

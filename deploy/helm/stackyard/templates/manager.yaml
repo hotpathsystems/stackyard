@@ -1,3 +1,11 @@
+{{- range .Values.preview.ingressAnnotations }}
+{{- /* Mirrors dangerousAnnotation in cmd/stackyard-manager/main.go (chart_test.go keeps them in step).
+       Fails even with previews off, on purpose: it catches the mistake before anyone sets the domain. */}}
+{{- $name := ternary (regexReplaceAll "^[^/]*/" . "") "" (contains "/" .) }}
+{{- if or (contains "snippet" .) (eq . "kubernetes.io/ingress.class") (and (hasPrefix "traefik." .) (contains "router" $name)) (hasPrefix "mirror" $name) (has $name (list "server-alias" "auth-url" "auth-tls-secret" "proxy-ssl-secret" "use-regex")) }}
+{{- fail (printf "preview.ingressAnnotations: %q lets a team's Ingress escape its host or inject proxy config" .) }}
+{{- end }}
+{{- end }}
 {{- range .Values.extraArgs }}
 {{- if contains "allow-insecure-github" . }}
 {{- fail "use github.allowInsecure, not extraArgs, to allow an http GitHub URL" }}
