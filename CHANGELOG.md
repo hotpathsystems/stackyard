@@ -2,7 +2,7 @@
 
 All notable changes are listed here. The API (`stackyard.dev/v1alpha1`) may change incompatibly between releases.
 
-## v0.1.0 (unreleased)
+## v0.1.0 (2026-12-04)
 
 The first alpha.
 
