@@ -117,15 +117,19 @@ func hashName(s string) string {
 	return "sy_" + hex.EncodeToString(sum[:6])
 }
 
+// ScopedName is the database and role name of dependency dep of the Environment
+// with the given UID: hashName of both. The dependency name is part of the
+// System, not editable by the Environment's owner, and hashing keeps it out of
+// identifiers whatever its length or characters.
+func ScopedName(uid types.UID, dep string) string { return hashName(string(uid) + "\x00" + dep) }
+
 // nameOf is the database and role name of one dependency: hashName of the UID
-// and the dependency name, or Name(uid) when req.LegacyNames. The dependency
-// name is part of the System, not editable by the Environment's owner, and
-// hashing keeps it out of identifiers whatever its length or characters.
+// and the dependency name, or Name(uid) when req.LegacyNames.
 func nameOf(req deps.Request) string {
 	if req.LegacyNames {
 		return Name(req.Env.UID)
 	}
-	return hashName(string(req.Env.UID) + "\x00" + req.Dep.Name)
+	return ScopedName(req.Env.UID, req.Dep.Name)
 }
 
 // objName is the Kubernetes name of the CRs and Secret derived from Name.

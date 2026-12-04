@@ -191,7 +191,7 @@ func TestPostgresDependency(t *testing.T) {
 		if c := cond(a, "DependenciesReady"); c == nil || c.Status != metav1.ConditionTrue {
 			t.Fatalf("DependenciesReady = %+v", c)
 		}
-		dbA, dbB = postgres.Name(a.UID), postgres.Name(b.UID)
+		dbA, dbB = postgres.ScopedName(a.UID, "postgres"), postgres.ScopedName(b.UID, "postgres")
 
 		bind := bindingSecret(t, a.Status.Namespace)
 		for _, k := range []string{"host", "port", "dbname", "username", "password", "uri", "ca.crt"} {
