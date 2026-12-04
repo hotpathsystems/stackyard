@@ -42,9 +42,10 @@ type customKind struct {
 
 // policyDecision is what the ChartPolicies matching a System allow.
 type policyDecision struct {
-	Kinds   []v1.ChartKind // union of allowKinds, sorted
-	Custom  []customKind   // union of customKinds, sorted by key
-	Ceiling string         // "" when no matching policy names one
+	Kinds    []v1.ChartKind // union of allowKinds, sorted
+	Custom   []customKind   // union of customKinds, sorted by key
+	Ceiling  string         // "" when no matching policy names one
+	Bindable []string       // union of bindableClusterRoles, sorted
 }
 
 // fingerprint identifies the custom kinds' rules and ready checks; "" when there are none.
@@ -84,6 +85,7 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 			continue
 		}
 		d.Kinds = append(d.Kinds, p.Spec.AllowKinds...)
+		d.Bindable = append(d.Bindable, p.Spec.BindableClusterRoles...)
 		for _, k := range p.Spec.CustomKinds {
 			gvk, ok := v1.ParseCustomKind(k.Kind)
 			if !ok {
@@ -113,6 +115,8 @@ func decide(ns, name string, policies []v1.ChartPolicy) (policyDecision, error) 
 	slices.SortFunc(d.Custom, func(a, b customKind) int { return strings.Compare(a.Key, b.Key) })
 	slices.Sort(d.Kinds)
 	d.Kinds = slices.Compact(d.Kinds)
+	slices.Sort(d.Bindable)
+	d.Bindable = slices.Compact(d.Bindable)
 	if len(ceilings) > 1 {
 		var parts []string
 		for c, ps := range ceilings {

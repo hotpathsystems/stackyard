@@ -44,6 +44,22 @@ func policyOf(name string, namespaces, systems []string, ceiling string, kinds .
 	}
 }
 
+func TestDecideBindableUnion(t *testing.T) {
+	a := policyOf("a", []string{"team"}, nil, "stackyard-ceiling-a", "RoleBinding")
+	a.Spec.BindableClusterRoles = []string{"agones-sdk", "gs-allocate"}
+	b := policyOf("b", []string{"team"}, nil, "stackyard-ceiling-a", "RoleBinding")
+	b.Spec.BindableClusterRoles = []string{"agones-sdk", "another"}
+	c := policyOf("c", []string{"elsewhere"}, nil, "stackyard-ceiling-a", "RoleBinding")
+	c.Spec.BindableClusterRoles = []string{"not-mine"}
+	d, err := decide("team", "shop", []v1.ChartPolicy{a, b, c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(d.Bindable); got != "[agones-sdk another gs-allocate]" {
+		t.Errorf("bindable = %s", got)
+	}
+}
+
 func TestDecide(t *testing.T) {
 	tests := []struct {
 		name     string

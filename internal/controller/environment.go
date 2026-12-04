@@ -826,7 +826,7 @@ func (r *EnvironmentReconciler) renderAll(ctx context.Context, env *v1.Environme
 		objs, err := render.Render(ctx, files, render.Input{
 			Environment: env.Name, Namespace: ns, Image: c.Image.Repository + "@" + c.Image.Digest, Bindings: bindings,
 			System: env.Namespace + "/" + env.Spec.SystemName, AllowRBAC: policy.Kinds,
-			Preview: r.previewInput(ns), Custom: custom,
+			Preview: r.previewInput(ns), Custom: custom, BindableClusterRoles: policy.Bindable,
 		})
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {

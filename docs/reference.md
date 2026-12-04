@@ -168,6 +168,7 @@ CEL rules on the spec:
 | `spec.customKinds[].rules[].message` | string | yes | none | 1-256 chars | Shown to the chart's owners when the rule fails. |
 | `spec.customKinds[].ready` | string | no | empty | max 4096 chars; CEL over `object` | Readiness of the live object. Empty means ready when there is no `Ready` condition or it is `True`. An error means not ready. |
 | `spec.ceilingClusterRole` | string | with RBAC kinds or `customKinds` | none | 19-253 chars, starts with `stackyard-ceiling-` | The most any environment of the selected Systems may grant. |
+| `spec.bindableClusterRoles` | set of strings | no | none | max 16; DNS subdomain names; not `stackyard-*`, `system:*`, `*-ceiling`, `*-rbac-writer`, `cluster-admin`, `admin` or `edit` | Existing ClusterRoles a chart RoleBinding may reference. The ceiling must cover their rules. |
 
 CEL variables available to `rules[].expression`:
 
