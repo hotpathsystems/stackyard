@@ -137,6 +137,8 @@ mw=traefik.ingress.kubernetes.io/router.middlewares
 out=$(tpl "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"ns-cors@kubernetescrd,ns-a@kubernetescrd\",\"ns-cors@kubernetescrd,ns-b@kubernetescrd\"]}")
 check "pinned values reach the params (key=value lines, commas kept)" has "ingressAnnotationValues: \"$mw=ns-cors@kubernetescrd,ns-a@kubernetescrd\\\\n$mw=ns-cors@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
 check "pinned values reach the manager" has "\"--preview-ingress-annotation-values=$mw=ns-cors@kubernetescrd,ns-a@kubernetescrd\\\\n$mw=ns-cors@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
+out=$(tpl "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"ns-a@kubernetescrd,ns-b@kubernetescrd\"]}")
+check "a pinned dangerous key still renders (the render guard reads only bare annotations)" has "\"--preview-ingress-annotation-values=$mw=ns-a@kubernetescrd,ns-b@kubernetescrd\"" <<<"$out"
 check "default: no pinned values in the params" lacks 'ingressAnnotationValues: ' <<<"$default"
 check "preview on without pins: no pinned flag" lacks 'annotation-values' <<<"$(tpl "${pin[@]}")"
 refused "pinned value with surrounding whitespace rejected" "ingressAnnotationValues" "${pin[@]}" --set-json "preview.ingressAnnotationValues={\"$mw\":[\"a \"]}"
