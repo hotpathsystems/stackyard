@@ -82,10 +82,8 @@ func (c *ArchiveClient) Fetch(ctx context.Context, u, digest string) (map[string
 	return files, nil
 }
 
+// get requires the caller to have checked allowed(u); redirect hops are checked here.
 func (c *ArchiveClient) get(ctx context.Context, u string) (string, map[string][]byte, error) {
-	if err := c.allowed(u); err != nil {
-		return "", nil, err
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
 		return "", nil, fmt.Errorf("build request: %w", err)

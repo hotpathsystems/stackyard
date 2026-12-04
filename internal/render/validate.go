@@ -138,10 +138,7 @@ func (v Violation) String() string { return fmt.Sprintf("%s %q: %s", v.Kind, v.N
 func validate(o *unstructured.Unstructured, in Input) []Violation {
 	ns := in.Namespace
 	gvk := o.GroupVersionKind()
-	key := gvk.Version + "/" + gvk.Kind
-	if gvk.Group != "" {
-		key = gvk.Group + "/" + key
-	}
+	key := gvkKey(gvk)
 	var v []Violation
 	add := func(rule Rule, format string, a ...any) {
 		v = append(v, Violation{Rule: rule, Kind: key, Name: o.GetName(), Detail: fmt.Sprintf(format, a...)})

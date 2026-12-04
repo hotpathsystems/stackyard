@@ -3,6 +3,7 @@ package render
 import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // normalizeImages maps each declared repository, in its canonical form, to
@@ -17,15 +18,21 @@ func normalizeImages(images map[string]string) map[string]string {
 	return out
 }
 
+// gvkKey is the lookup key for a kind: [group/]version/kind.
+func gvkKey(gvk schema.GroupVersionKind) string {
+	key := gvk.Version + "/" + gvk.Kind
+	if gvk.Group != "" {
+		key = gvk.Group + "/" + key
+	}
+	return key
+}
+
 // pinImages rewrites the image of every container and initContainer of a
 // pod-carrying object (workload kinds and custom kinds) whose repository is
 // declared, to <repo>@<digest>. Other images are left for validate to refuse.
 func pinImages(o *unstructured.Unstructured, in Input, pinned map[string]string) {
 	gvk := o.GroupVersionKind()
-	key := gvk.Version + "/" + gvk.Kind
-	if gvk.Group != "" {
-		key = gvk.Group + "/" + key
-	}
+	key := gvkKey(gvk)
 	_, workload := podSpecPath[key]
 	_, custom := in.Custom[key]
 	if len(pinned) > 0 && (workload || custom) {

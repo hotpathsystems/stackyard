@@ -24,7 +24,7 @@ Limits:
 | Files in the chart archive | 2000 |
 | One file in the chart archive | 5 MiB |
 
-Links, devices and nested archives in the chart archive are rejected. If nothing exists under `chartPath`, the Environment reports `Resolved=False/ChartNotFound`.
+Links, devices and nested archives in the chart archive are rejected. If nothing exists under `chartPath`, the Environment reports `Deployed=False/ChartNotFound` (an external chart archive, a System `chart.url`, that holds no files or answers 404 reports `Resolved=False/ChartNotFound` instead).
 
 Helm hooks are refused. Any object with a `helm.sh/hook` annotation fails the render.
 

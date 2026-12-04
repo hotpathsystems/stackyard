@@ -126,15 +126,21 @@ func githubAuth(apiURL, tokenFile string, appID, installID int64, keyFile string
 	return app.Token, nil
 }
 
+// splitList splits a comma-separated flag, trimming spaces and dropping empties.
+func splitList(s string) []string {
+	var out []string
+	for p := range strings.SplitSeq(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // archiveClient returns the external chart client, or nil when no
 // --chart-url-prefix is set (a System naming a chart URL then fails to resolve).
 func archiveClient(prefixes string) *github.ArchiveClient {
-	var allowed []string
-	for p := range strings.SplitSeq(prefixes, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			allowed = append(allowed, p)
-		}
-	}
+	allowed := splitList(prefixes)
 	if len(allowed) == 0 {
 		return nil
 	}
@@ -275,11 +281,7 @@ func run() error {
 		return err
 	}
 	images := &registry.Client{Observe: controller.ObserveRegistryLookup}
-	for h := range strings.SplitSeq(*allowedRegs, ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			images.Allowed = append(images.Allowed, h)
-		}
-	}
+	images.Allowed = splitList(*allowedRegs)
 	// The auth file comes first; Google credentials (Workload Identity) are the
 	// fallback for *.pkg.dev and gcr.io. Other hosts stay anonymous without
 	// touching the metadata server.
