@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   MANIFEST: .github/preview/environment.yaml
@@ -43,7 +44,17 @@ jobs:
 
       # Teardown runs in the cluster, so don't wait for it here.
       - name: Delete Environment
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # A queued or re-run event carries the PR as it was then: keep a
+          # preview whose PR is open and labelled again.
+          wanted=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.state == "open" and any(.labels[]; .name == "preview")')
+          if [ "$wanted" = true ]; then
+            echo "::notice::PR is open and labelled again; keeping the preview"
+            exit 0
+          fi
+
           env=$RUNNER_TEMP/environment.yaml
           # shellcheck disable=SC2016 # literal: envsubst's list of variables to replace
           envsubst '$PR $SHA' < "$MANIFEST" > "$env"

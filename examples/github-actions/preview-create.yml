@@ -52,10 +52,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A queued run carries the labels of its event: re-check the live PR.
-          wanted=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.state == "open" and any(.labels[]; .name == "preview")')
-          if [ "$wanted" != true ]; then
+          # A queued or re-run event carries the PR as it was then: re-check
+          # the live PR and deploy only its current head.
+          live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '"\(.state == "open" and any(.labels[]; .name == "preview")) \(.head.sha)"')
+          if [ "${live% *}" != true ]; then
             echo "::notice::PR closed or unlabelled since this run was queued; nothing to do"
+            exit 0
+          fi
+          if [ "${live#* }" != "$SHA" ]; then
+            echo "::notice::${SHA:0:7} is no longer the PR head; the run for ${live#* } deploys that"
             exit 0
           fi
 
