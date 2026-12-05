@@ -26,10 +26,11 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # Job-level, so skipped events never take the slot: a newer push or the
-    # delete workflow cancels a create that is still waiting.
+    # delete workflow cancels a create that is still waiting. A re-run waits
+    # instead, so an old event cannot cancel the run for the current head.
     concurrency:
       group: preview-${{ github.event.number }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,10 +53,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A queued run carries the labels of its event: re-check the live PR.
-          wanted=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.state == "open" and any(.labels[]; .name == "preview")')
-          if [ "$wanted" != true ]; then
+          # A queued or re-run event carries the PR as it was then: re-check
+          # the live PR and deploy only its current head.
+          live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '"\(.state == "open" and any(.labels[]; .name == "preview")) \(.head.sha)"')
+          if [ "${live% *}" != true ]; then
             echo "::notice::PR closed or unlabelled since this run was queued; nothing to do"
+            exit 0
+          fi
+          if [ "${live#* }" != "$SHA" ]; then
+            echo "::notice::${SHA:0:7} is no longer the PR head; the run for ${live#* } deploys that"
             exit 0
           fi
 
