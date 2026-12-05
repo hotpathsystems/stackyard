@@ -25,9 +25,10 @@ jobs:
        (github.event.action == 'unlabeled' && github.event.label.name == 'preview'))
     runs-on: ubuntu-latest
     # Same group as preview-create: a delete cancels a create still waiting.
+    # A re-run waits instead (see preview-create.yml).
     concurrency:
       group: preview-${{ github.event.number }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

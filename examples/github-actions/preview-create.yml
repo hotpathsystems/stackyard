@@ -26,10 +26,11 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # Job-level, so skipped events never take the slot: a newer push or the
-    # delete workflow cancels a create that is still waiting.
+    # delete workflow cancels a create that is still waiting. A re-run waits
+    # instead, so an old event cannot cancel the run for the current head.
     concurrency:
       group: preview-${{ github.event.number }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
