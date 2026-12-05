@@ -1,4 +1,4 @@
-// Package postgres provisions a logical database per Environment on a shared
+// Package postgres provisions a logical database per postgres dependency of an Environment on a shared
 // CloudNativePG cluster or, in direct mode (direct.go), on any PostgreSQL
 // reached with an admin connection Secret. CNPG objects are handled as
 // unstructured so the CNPG Go module (and its dependency tree) is not imported.
@@ -108,23 +108,26 @@ func (p *Provider) lock(key string) func() {
 }
 
 // Name is the legacy database and role name of an Environment UID: sy_ plus 12
-// hex characters of its sha256. Dependencies recorded by earlier releases keep it.
+// hex characters of its sha256.
+//
+// Deprecated: legacy scheme, kept only for dependencies recorded before scopedNames (LegacyNames); use ScopedName.
 func Name(uid types.UID) string { return hashName(string(uid)) }
 
-// hashName is sy_ plus the first 12 hex characters of sha256(s).
+// hashName is sy_ plus the first 12 hex characters of sha256(s). The names it
+// returns key live databases and roles: never change the hash, prefix, length
+// or the NUL separator ScopedName puts in s.
 func hashName(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return "sy_" + hex.EncodeToString(sum[:6])
 }
 
 // ScopedName is the database and role name of dependency dep of the Environment
-// with the given UID: hashName of both. The dependency name is part of the
-// System, not editable by the Environment's owner, and hashing keeps it out of
-// identifiers whatever its length or characters.
+// with the given UID: hashName of the UID, a NUL byte, and the dependency name.
+// The dependency name is part of the System, not editable by the Environment's
+// owner, and hashing keeps it out of identifiers whatever its length or characters.
 func ScopedName(uid types.UID, dep string) string { return hashName(string(uid) + "\x00" + dep) }
 
-// nameOf is the database and role name of one dependency: hashName of the UID
-// and the dependency name, or Name(uid) when req.LegacyNames.
+// nameOf is ScopedName(uid, dep), or Name(uid) when req.LegacyNames.
 func nameOf(req deps.Request) string {
 	if req.LegacyNames {
 		return Name(req.Env.UID)
@@ -132,10 +135,12 @@ func nameOf(req deps.Request) string {
 	return ScopedName(req.Env.UID, req.Dep.Name)
 }
 
-// objName is the Kubernetes name of the CRs and Secret derived from Name.
+// objName is the Kubernetes name of the CRs and Secret derived from a name
+// returned by Name or ScopedName.
 func objName(name string) string { return "sy-" + name[3:] }
 
-func passwordSecretName(name string) string { return objName(name) + "-password" }
+// PasswordSecretName is the Kubernetes name of the password Secret of the database name.
+func PasswordSecretName(name string) string { return objName(name) + "-password" }
 
 func connLimit(s *v1.PostgresClassSpec) int64 {
 	if s.ConnectionLimit > 0 {
@@ -407,7 +412,7 @@ func (p *Provider) waiting(u *unstructured.Unstructured, what, msg string) error
 // applied reports that the Secret carries the direct-mode mark: the role has
 // this password (a Secret made now is never marked).
 func (p *Provider) password(ctx context.Context, ns, name string, env *v1.Environment) (pw string, applied bool, err error) {
-	key := types.NamespacedName{Namespace: ns, Name: passwordSecretName(name)}
+	key := types.NamespacedName{Namespace: ns, Name: PasswordSecretName(name)}
 	var s corev1.Secret
 	err = p.Reader.Get(ctx, key, &s)
 	if apierrors.IsNotFound(err) {

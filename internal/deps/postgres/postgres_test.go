@@ -36,7 +36,7 @@ func TestName(t *testing.T) {
 	if len(a) != len("sy_")+12 || !strings.HasPrefix(a, "sy_") || strings.Trim(a[3:], "0123456789abcdef") != "" {
 		t.Errorf("Name = %q, want sy_ + 12 hex", a)
 	}
-	if got := objName(a); got != "sy-"+a[3:] || len(passwordSecretName(a)) > 63 {
+	if got := objName(a); got != "sy-"+a[3:] || len(PasswordSecretName(a)) > 63 {
 		t.Errorf("objName = %q", got)
 	}
 }
@@ -364,11 +364,11 @@ func TestProvisionFlow(t *testing.T) {
 			t.Errorf("role spec.%s = %v (%T), want %v", k, spec[k], spec[k], want)
 		}
 	}
-	if pw, _, _ := unstructured.NestedString(spec, "passwordSecret", "name"); pw != passwordSecretName(name) {
+	if pw, _, _ := unstructured.NestedString(spec, "passwordSecret", "name"); pw != PasswordSecretName(name) {
 		t.Errorf("passwordSecret = %q", pw)
 	}
 	var sec corev1.Secret
-	if err := r.c.Get(t.Context(), types.NamespacedName{Namespace: "databases", Name: passwordSecretName(name)}, &sec); err != nil {
+	if err := r.c.Get(t.Context(), types.NamespacedName{Namespace: "databases", Name: PasswordSecretName(name)}, &sec); err != nil {
 		t.Fatal(err)
 	}
 	if sec.Type != corev1.SecretTypeBasicAuth || sec.Labels[labelEnvUID] != "uid-1" {

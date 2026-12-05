@@ -29,7 +29,7 @@ func TestScopedNames(t *testing.T) {
 		}
 		for _, dep := range []string{"db", "cache-db", "données-😀'; DROP"} {
 			got := nameOf(scoped(req(uid, nil), dep))
-			if !ident.MatchString(got) || len(passwordSecretName(got)) > 63 {
+			if !ident.MatchString(got) || len(PasswordSecretName(got)) > 63 {
 				t.Errorf("name(%q,%q) = %q, want sy_ + 12 hex", uid, dep, got)
 			}
 			if got != nameOf(scoped(req(uid, nil), dep)) {
@@ -46,6 +46,59 @@ func TestScopedNames(t *testing.T) {
 	}
 }
 
+// These literals key live databases and roles: changing them would orphan or
+// drop data, whatever the code says.
+func TestNamesAreStable(t *testing.T) {
+	for _, tc := range []struct{ got, want string }{
+		{Name("uid-1"), "sy_4a49acf8a6bd"},
+		{ScopedName("uid-1", "postgres"), "sy_2e8a7ecfd046"},
+		{ScopedName("uid-1", "données-😀"), "sy_b04f04d32efc"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("name = %s, want %s", tc.got, tc.want)
+		}
+	}
+}
+
+// Dependencies recorded by the previous release share one database, role and
+// Secret: both provision onto the same objects (the controller keeps them until
+// the last one is released, see its tests), and the final release removes all.
+func TestDirectLegacyDependenciesShareOneDatabase(t *testing.T) {
+	r := newDirect(t, nil)
+	a, b := dreq("uid-1", nil), dreq("uid-1", nil)
+	a.Dep.Name, b.Dep.Name = "postgres", "db2"
+	for _, rq := range []deps.Request{a, b} {
+		if got, err := r.p.Provision(t.Context(), rq); err != nil || string(got["dbname"]) != Name("uid-1") {
+			t.Fatalf("%s: %v, dbname %q, want %s", rq.Dep.Name, err, got["dbname"], Name("uid-1"))
+		}
+	}
+	if len(r.s.ran("CREATE ROLE")) != 1 || len(r.s.ran("CREATE DATABASE")) != 1 {
+		t.Errorf("created %q and %q, want one role and one database for both", r.s.ran("CREATE ROLE"), r.s.ran("CREATE DATABASE"))
+	}
+	var secrets corev1.SecretList
+	if err := r.c.List(t.Context(), &secrets); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, sec := range secrets.Items {
+		if sec.Name == PasswordSecretName(Name("uid-1")) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d password Secrets, want 1", n)
+	}
+	if err := r.p.Deprovision(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.roleExists || r.s.dbExists {
+		t.Errorf("role %t database %t still exist after the release", r.s.roleExists, r.s.dbExists)
+	}
+	if _, ok := r.password(t, "uid-1"); ok {
+		t.Error("password Secret not deleted")
+	}
+}
+
 // Two dependencies of one Environment on the same instance: their own role,
 // database and password Secret each, with both on the instance at once, and
 // releasing one leaves the other alone.
@@ -58,7 +111,7 @@ func TestDirectTwoDependenciesAreIndependent(t *testing.T) {
 		t.Fatalf("both dependencies are named %s", na)
 	}
 	secret := func(name string) error {
-		return r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: passwordSecretName(name)}, &corev1.Secret{})
+		return r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: PasswordSecretName(name)}, &corev1.Secret{})
 	}
 	for _, rq := range []deps.Request{a, b} {
 		got, err := r.p.Provision(t.Context(), rq)
@@ -124,7 +177,7 @@ func TestClusterTwoDependenciesAreIndependent(t *testing.T) {
 	a, b := scoped(req("uid-1", nil), "db"), scoped(req("uid-1", nil), "cache-db")
 	na, nb := nameOf(a), nameOf(b)
 	secret := func(name string) error {
-		return r.c.Get(t.Context(), types.NamespacedName{Namespace: "databases", Name: passwordSecretName(name)}, &corev1.Secret{})
+		return r.c.Get(t.Context(), types.NamespacedName{Namespace: "databases", Name: PasswordSecretName(name)}, &corev1.Secret{})
 	}
 	for _, rq := range []deps.Request{a, b} {
 		name := nameOf(rq)

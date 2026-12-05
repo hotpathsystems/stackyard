@@ -102,7 +102,7 @@ func TestDeprovisionOrder(t *testing.T) {
 		t.Errorf("SQL = %v, want DROP ROLE IF EXISTS", r.execs)
 	}
 	var sec corev1.Secret
-	if err := r.c.Get(t.Context(), types.NamespacedName{Namespace: "databases", Name: passwordSecretName(name)}, &sec); !apierrors.IsNotFound(err) {
+	if err := r.c.Get(t.Context(), types.NamespacedName{Namespace: "databases", Name: PasswordSecretName(name)}, &sec); !apierrors.IsNotFound(err) {
 		t.Errorf("password Secret left behind: %v", err)
 	}
 

@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,16 @@ func directPSQLIn(t *testing.T, db, sql string) string {
 		t.Fatalf("psql %q: %v\n%s", sql, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// dbAndRoleSQL counts the databases and roles called name (0 when both are gone).
+func dbAndRoleSQL(name string) string {
+	return "select (select count(*) from pg_database where datname = '" + name + "') + (select count(*) from pg_roles where rolname = '" + name + "')"
+}
+
+func dbAndRoleCount(t *testing.T, name string) string {
+	t.Helper()
+	return directPSQLIn(t, "postgres", dbAndRoleSQL(name))
 }
 
 // testPKI makes a CA and a server certificate valid for the Service's DNS names only (no IP).
@@ -287,8 +298,8 @@ func TestPostgresDirect(t *testing.T) {
 		b = waitEnv(t, "dir-b", 5*time.Minute, "dir-b Ready", ready)
 		dbA, dbB = postgres.ScopedName(a.UID, "postgres"), postgres.ScopedName(b.UID, "postgres")
 		dbA2, dbB2 = postgres.ScopedName(a.UID, "db2"), postgres.ScopedName(b.UID, "db2")
-		if all := map[string]bool{dbA: true, dbB: true, dbA2: true, dbB2: true}; len(all) != 4 {
-			t.Fatalf("databases %v are not all distinct", all)
+		if seen := map[string]bool{dbA: true, dbB: true, dbA2: true, dbB2: true}; len(seen) != 4 {
+			t.Fatalf("databases %v are not all distinct", seen)
 		}
 		for _, db := range []string{dbA, dbB, dbA2, dbB2} {
 			if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+db+"'"); got != "1" {
@@ -389,7 +400,7 @@ echo ISOLATED`
 			return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 		})
 		eventually(t, 3*time.Minute, "db2's database and role to be dropped", func(context.Context) (bool, error) {
-			return directPSQLIn(t, "postgres", "select (select count(*) from pg_database where datname = '"+dbB2+"') + (select count(*) from pg_roles where rolname = '"+dbB2+"')") == "0", nil
+			return dbAndRoleCount(t, dbB2) == "0", nil
 		})
 		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+dbB+"'"); got != "1" {
 			t.Errorf("database %s count = %s after removing the second dependency, want 1", dbB, got)
@@ -398,9 +409,11 @@ echo ISOLATED`
 		if !ok || strings.TrimSpace(out) != "7" {
 			t.Errorf("data after removing the other dependency: ok=%t %q", ok, out)
 		}
-		if left := passwordSecrets(t, b.UID); len(left) != 1 || left[0] != "sy-"+dbB[3:]+"-password" {
-			t.Errorf("password Secrets of dir-b = %v, want only the one of its remaining dependency", left)
-		}
+		// The password Secret goes after the database and role, so wait for it.
+		want := []string{postgres.PasswordSecretName(dbB)}
+		eventually(t, time.Minute, "only dir-b's remaining password Secret to be left", func(context.Context) (bool, error) {
+			return slices.Equal(passwordSecrets(t, b.UID), want), nil
+		})
 	})
 
 	t.Run("DeleteWhileSessionIsOpen", func(t *testing.T) {
@@ -423,7 +436,7 @@ echo ISOLATED`
 			return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 		})
 		for _, db := range []string{dbA, dbA2} {
-			if got := directPSQLIn(t, "postgres", "select (select count(*) from pg_database where datname = '"+db+"') + (select count(*) from pg_roles where rolname = '"+db+"')"); got != "0" {
+			if got := dbAndRoleCount(t, db); got != "0" {
 				t.Errorf("database or role %s still exists", db)
 			}
 		}

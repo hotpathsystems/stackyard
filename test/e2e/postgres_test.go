@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,12 +178,16 @@ func TestPostgresDependency(t *testing.T) {
 	sys := &v1.System{}
 	load(t, "shop-pg/system.yaml", sys)
 	sys.Namespace = teamNS
+	// A second dependency on the same cluster: each has its own database and role.
+	db2 := sys.Spec.Dependencies[0]
+	db2.Name = "db2"
+	sys.Spec.Dependencies = append(sys.Spec.Dependencies, db2)
 	if err := c.Create(ctx, sys); err != nil {
 		t.Fatal(err)
 	}
 
 	var a, b *v1.Environment
-	var dbA, dbB string
+	var dbA, dbB, dbA2, dbB2 string // the databases of each environment's dependencies postgres and db2
 	t.Run("EnvironmentsReady", func(t *testing.T) {
 		newEnv(t, "shop-pg", "pg-a")
 		newEnv(t, "shop-pg", "pg-b")
@@ -192,6 +197,12 @@ func TestPostgresDependency(t *testing.T) {
 			t.Fatalf("DependenciesReady = %+v", c)
 		}
 		dbA, dbB = postgres.ScopedName(a.UID, "postgres"), postgres.ScopedName(b.UID, "postgres")
+		dbA2, dbB2 = postgres.ScopedName(a.UID, "db2"), postgres.ScopedName(b.UID, "db2")
+		for _, db := range []string{dbA, dbB, dbA2, dbB2} {
+			if got := superuserPSQL(t, dbAndRoleSQL(db)); got != "2" {
+				t.Errorf("database and role %s count = %s, want 2", db, got)
+			}
+		}
 
 		bind := bindingSecret(t, a.Status.Namespace)
 		for _, k := range []string{"host", "port", "dbname", "username", "password", "uri", "ca.crt"} {
@@ -238,6 +249,41 @@ echo ISOLATED`
 		}
 	})
 
+	t.Run("RemovingOneOfTwoDependenciesDropsOnlyItsDatabase", func(t *testing.T) {
+		if b == nil {
+			t.Skip("EnvironmentsReady did not complete")
+		}
+		nsB := b.Status.Namespace
+		ok, out := runPsql(t, psqlPod(nsB, "psql-b-data", "postgres-binding", `psql -X -q -tA -v ON_ERROR_STOP=1 "$DATABASE_URI" -c 'create table keep (id int)' -c 'insert into keep values (7)'`))
+		if !ok {
+			t.Fatalf("seeding data: %s", out)
+		}
+		var cur v1.System
+		if err := c.Get(ctx, types.NamespacedName{Namespace: teamNS, Name: sys.Name}, &cur); err != nil {
+			t.Fatal(err)
+		}
+		cur.Spec.Dependencies = cur.Spec.Dependencies[:1] // db2 goes
+		if err := c.Update(ctx, &cur); err != nil {
+			t.Fatal(err)
+		}
+		// db2's CRs and password Secret go (the Secret last); postgres's three stay.
+		eventually(t, 4*time.Minute, "only the postgres dependency's objects to be left", func(context.Context) (bool, error) {
+			left := leftovers(t, b.UID)
+			return len(left) == 3 && !slices.ContainsFunc(left, func(o string) bool { return strings.Contains(o, dbB2[3:]) }) &&
+				!slices.ContainsFunc(left, func(o string) bool { return !strings.Contains(o, dbB[3:]) }), nil
+		})
+		if got := superuserPSQL(t, dbAndRoleSQL(dbB2)); got != "0" {
+			t.Errorf("db2's database and role count = %s, want 0", got)
+		}
+		if got := superuserPSQL(t, dbAndRoleSQL(dbB)); got != "2" {
+			t.Errorf("postgres's database and role count = %s, want 2", got)
+		}
+		ok, out = runPsql(t, psqlPod(nsB, "psql-b-after", "postgres-binding", `psql -X -tA "$DATABASE_URI" -c 'select id from keep'`))
+		if !ok || strings.TrimSpace(out) != "7" {
+			t.Errorf("data after removing the other dependency: ok=%t %q", ok, out)
+		}
+	})
+
 	t.Run("DeleteWhileSessionIsOpen", func(t *testing.T) {
 		if a == nil {
 			t.Skip("EnvironmentsReady did not complete")
@@ -272,6 +318,9 @@ echo ISOLATED`
 		}
 		if left := leftovers(t, a.UID); len(left) != 0 {
 			t.Errorf("objects left in %s: %v", clusterNS, left)
+		}
+		if got := superuserPSQL(t, dbAndRoleSQL(dbA2)); got != "0" {
+			t.Errorf("pg-a's second database and role count = %s, want 0", got)
 		}
 		// Only A went: B is untouched.
 		if got := superuserPSQL(t, `select count(*) from pg_database where datname = '`+dbB+`'`); got != "1" {
