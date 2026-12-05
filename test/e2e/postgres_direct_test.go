@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,16 @@ func directPSQLIn(t *testing.T, db, sql string) string {
 		t.Fatalf("psql %q: %v\n%s", sql, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// dbAndRoleSQL counts the databases and roles called name (0 when both are gone).
+func dbAndRoleSQL(name string) string {
+	return "select (select count(*) from pg_database where datname = '" + name + "') + (select count(*) from pg_roles where rolname = '" + name + "')"
+}
+
+func dbAndRoleCount(t *testing.T, name string) string {
+	t.Helper()
+	return directPSQLIn(t, "postgres", dbAndRoleSQL(name))
 }
 
 // testPKI makes a CA and a server certificate valid for the Service's DNS names only (no IP).
@@ -278,24 +289,25 @@ func TestPostgresDirect(t *testing.T) {
 	}
 
 	var a, b, byCA *v1.Environment
-	var dbA, dbB string
+	var dbA, dbB, dbA2, dbB2 string // the databases of each environment's dependencies postgres and db2
 	t.Run("EnvironmentsReady", func(t *testing.T) {
-		// Both dependencies of an Environment use one class, so they share one database.
+		// Each dependency of an Environment has its own database and role, even on one class.
 		newDirectEnv(t, "dir-a", map[string]string{"postgres": classFull, "db2": classFull})
 		newDirectEnv(t, "dir-b", map[string]string{"postgres": classFull, "db2": classFull})
 		a = waitEnv(t, "dir-a", 5*time.Minute, "dir-a Ready", ready)
 		b = waitEnv(t, "dir-b", 5*time.Minute, "dir-b Ready", ready)
-		dbA, dbB = postgres.Name(a.UID), postgres.Name(b.UID)
-		if dbA == dbB {
-			t.Fatalf("both environments got database %s", dbA)
+		dbA, dbB = postgres.ScopedName(a.UID, "postgres"), postgres.ScopedName(b.UID, "postgres")
+		dbA2, dbB2 = postgres.ScopedName(a.UID, "db2"), postgres.ScopedName(b.UID, "db2")
+		if seen := map[string]bool{dbA: true, dbB: true, dbA2: true, dbB2: true}; len(seen) != 4 {
+			t.Fatalf("databases %v are not all distinct", seen)
 		}
-		for _, db := range []string{dbA, dbB} {
+		for _, db := range []string{dbA, dbB, dbA2, dbB2} {
 			if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+db+"'"); got != "1" {
 				t.Errorf("database %s count = %s, want 1", db, got)
 			}
 		}
-		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname like 'sy\\_%'"); got != "2" {
-			t.Errorf("%s sy_ databases, want 2 (one per environment, shared by its two dependencies)", got)
+		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname like 'sy\\_%'"); got != "4" {
+			t.Errorf("%s sy_ databases, want 4 (one per dependency: two environments with two dependencies each)", got)
 		}
 		dc := cond(a, "DependenciesReady")
 		if dc == nil || dc.Status != metav1.ConditionTrue {
@@ -361,12 +373,12 @@ echo ISOLATED`
 		}
 		// The server certificate has no IP SAN: only verify-ca (chain, no name) can pass.
 		ok, out := runPsql(t, psqlPod(byCA.Status.Namespace, "psql-c", "postgres-binding", `psql -X -tA -v ON_ERROR_STOP=1 "$DATABASE_URI" -c 'select current_database()'`))
-		if !ok || !strings.Contains(out, postgres.Name(byCA.UID)) {
+		if !ok || !strings.Contains(out, postgres.ScopedName(byCA.UID, "postgres")) {
 			t.Fatalf("psql by ClusterIP with verify-ca: ok=%t\n%s", ok, out)
 		}
 	})
 
-	t.Run("RemovingOneOfTwoSharingDependenciesKeepsData", func(t *testing.T) {
+	t.Run("RemovingOneOfTwoDependenciesDropsOnlyItsDatabase", func(t *testing.T) {
 		if b == nil {
 			t.Skip("EnvironmentsReady did not complete")
 		}
@@ -387,18 +399,21 @@ echo ISOLATED`
 			err := c.Get(ctx, types.NamespacedName{Namespace: nsB, Name: "db2-binding"}, &corev1.Secret{})
 			return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 		})
-		// Give the manager time to (wrongly) tear the shared database down, then look.
-		time.Sleep(15 * time.Second)
+		eventually(t, 3*time.Minute, "db2's database and role to be dropped", func(context.Context) (bool, error) {
+			return dbAndRoleCount(t, dbB2) == "0", nil
+		})
 		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+dbB+"'"); got != "1" {
 			t.Errorf("database %s count = %s after removing the second dependency, want 1", dbB, got)
 		}
 		ok, out = runPsql(t, psqlPod(nsB, "psql-b-after", "postgres-binding", `psql -X -tA "$DATABASE_URI" -c 'select id from keep'`))
 		if !ok || strings.TrimSpace(out) != "7" {
-			t.Errorf("data after removing a sharing dependency: ok=%t %q", ok, out)
+			t.Errorf("data after removing the other dependency: ok=%t %q", ok, out)
 		}
-		if left := passwordSecrets(t, b.UID); len(left) != 1 {
-			t.Errorf("password Secrets of dir-b = %v, want 1", left)
-		}
+		// The password Secret goes after the database and role, so wait for it.
+		want := []string{postgres.PasswordSecretName(dbB)}
+		eventually(t, time.Minute, "only dir-b's remaining password Secret to be left", func(context.Context) (bool, error) {
+			return slices.Equal(passwordSecrets(t, b.UID), want), nil
+		})
 	})
 
 	t.Run("DeleteWhileSessionIsOpen", func(t *testing.T) {
@@ -420,11 +435,10 @@ echo ISOLATED`
 			err := c.Get(ctx, types.NamespacedName{Namespace: teamNS, Name: "dir-a"}, &v1.Environment{})
 			return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 		})
-		if got := directPSQLIn(t, "postgres", "select count(*) from pg_database where datname = '"+dbA+"'"); got != "0" {
-			t.Errorf("database %s still exists", dbA)
-		}
-		if got := directPSQLIn(t, "postgres", "select count(*) from pg_roles where rolname = '"+dbA+"'"); got != "0" {
-			t.Errorf("role %s still exists", dbA)
+		for _, db := range []string{dbA, dbA2} {
+			if got := dbAndRoleCount(t, db); got != "0" {
+				t.Errorf("database or role %s still exists", db)
+			}
 		}
 		if left := passwordSecrets(t, a.UID); len(left) != 0 {
 			t.Errorf("password Secrets left: %v", left)
@@ -458,7 +472,7 @@ echo ISOLATED`
 		}
 		newDirectEnv(t, "dir-h", map[string]string{"postgres": classTpl})
 		h := waitEnv(t, "dir-h", 5*time.Minute, "dir-h Ready", ready)
-		db := postgres.Name(h.UID)
+		db := postgres.ScopedName(h.UID, "postgres")
 		hardened := func() string {
 			return directPSQLIn(t, "postgres", "select shobj_description(oid, 'pg_database') from pg_database where datname = '"+db+"'")
 		}

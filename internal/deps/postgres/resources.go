@@ -75,7 +75,7 @@ func (p *Provider) ensureRole(ctx context.Context, s *v1.PostgresClassSpec, name
 			"replication":               false,
 			"bypassrls":                 false,
 			"connectionLimit":           connLimit(s),
-			"passwordSecret":            map[string]any{"name": passwordSecretName(name)},
+			"passwordSecret":            map[string]any{"name": PasswordSecretName(name)},
 			"databaseRoleReclaimPolicy": "delete",
 		}))
 	})
@@ -335,7 +335,7 @@ func (p *Provider) Deprovision(ctx context.Context, req deps.Request) error {
 // there is none or it is not this environment's.
 func (p *Provider) ownedPassword(ctx context.Context, ns, name string, env *v1.Environment) (*corev1.Secret, error) {
 	var sec corev1.Secret
-	switch err := p.Reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: passwordSecretName(name)}, &sec); {
+	switch err := p.Reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: PasswordSecretName(name)}, &sec); {
 	case apierrors.IsNotFound(err):
 		return nil, nil
 	case err != nil:
@@ -361,7 +361,7 @@ func (p *Provider) deletePassword(ctx context.Context, ns, name string, env *v1.
 func (p *Provider) markPasswordApplied(ctx context.Context, ns, name string, env *v1.Environment) error {
 	sec, err := p.ownedPassword(ctx, ns, name, env)
 	if err == nil && sec == nil {
-		err = deps.Errorf(v1.ReasonDependencyFailed, "password Secret %s/%s disappeared", ns, passwordSecretName(name))
+		err = deps.Errorf(v1.ReasonDependencyFailed, "password Secret %s/%s disappeared", ns, PasswordSecretName(name))
 	}
 	if err != nil {
 		return err
@@ -396,7 +396,7 @@ func (p *Provider) Existing(ctx context.Context, req deps.Request) ([]string, er
 		}
 	}
 	var sec corev1.Secret
-	switch err := p.Reader.Get(ctx, types.NamespacedName{Namespace: s.ClusterNamespace, Name: passwordSecretName(name)}, &sec); {
+	switch err := p.Reader.Get(ctx, types.NamespacedName{Namespace: s.ClusterNamespace, Name: PasswordSecretName(name)}, &sec); {
 	case apierrors.IsNotFound(err):
 	case err != nil:
 		return out, err

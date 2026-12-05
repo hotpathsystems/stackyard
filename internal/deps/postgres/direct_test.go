@@ -265,7 +265,7 @@ func dreq(uid string, mut func(*v1.PostgresClassSpec)) deps.Request {
 func (r *drig) password(t *testing.T, uid string) (string, bool) {
 	t.Helper()
 	var sec corev1.Secret
-	err := r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: passwordSecretName(Name(types.UID(uid)))}, &sec)
+	err := r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: PasswordSecretName(Name(types.UID(uid)))}, &sec)
 	if apierrors.IsNotFound(err) {
 		return "", false
 	}
@@ -453,7 +453,7 @@ func TestDirectPasswordIsSetOnlyWhenNeeded(t *testing.T) {
 
 	// Rotation: the Secret is gone, a new one is generated and applied.
 	old, _ := r.password(t, "uid-1")
-	if err := r.c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: passwordSecretName(Name("uid-1"))}}); err != nil {
+	if err := r.c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: PasswordSecretName(Name("uid-1"))}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.provision(t, "uid-1", nil); err != nil {
@@ -897,7 +897,7 @@ func TestDirectExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := Name("uid-1")
-	for _, want := range []string{"Role " + name, "Database " + name, "Secret " + adminNS + "/" + passwordSecretName(name)} {
+	for _, want := range []string{"Role " + name, "Database " + name, "Secret " + adminNS + "/" + PasswordSecretName(name)} {
 		if !strings.Contains(strings.Join(got, "\n"), want) {
 			t.Errorf("Existing = %q, missing %q", got, want)
 		}
@@ -932,7 +932,7 @@ func TestDirectEgressAndPreflight(t *testing.T) {
 func (r *drig) applied(t *testing.T, uid string) bool {
 	t.Helper()
 	var sec corev1.Secret
-	if err := r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: passwordSecretName(Name(types.UID(uid)))}, &sec); err != nil {
+	if err := r.c.Get(t.Context(), types.NamespacedName{Namespace: adminNS, Name: PasswordSecretName(Name(types.UID(uid)))}, &sec); err != nil {
 		t.Fatal(err)
 	}
 	return sec.Annotations[annPasswordApplied] == "true"
@@ -949,7 +949,7 @@ func failOn(prefix string) func(string) error {
 
 func (r *drig) dropPassword(t *testing.T, uid string) {
 	t.Helper()
-	if err := r.c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: passwordSecretName(Name(types.UID(uid)))}}); err != nil {
+	if err := r.c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: adminNS, Name: PasswordSecretName(Name(types.UID(uid)))}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -978,7 +978,7 @@ func TestDirectPasswordAppliedMark(t *testing.T) {
 			t.Fatal(err)
 		}
 		var sec corev1.Secret
-		key := types.NamespacedName{Namespace: adminNS, Name: passwordSecretName(Name("uid-1"))}
+		key := types.NamespacedName{Namespace: adminNS, Name: PasswordSecretName(Name("uid-1"))}
 		if err := r.c.Get(t.Context(), key, &sec); err != nil {
 			t.Fatal(err)
 		}
