@@ -153,6 +153,7 @@ The template decides which tag the manager looks up for a commit when an Environ
 | `envQuota.requestsCpu` | `"8"` | ResourceQuota `requests.cpu`. |
 | `envQuota.requestsMemory` | `16Gi` | ResourceQuota `requests.memory`. |
 | `envQuota.secrets` | `"100"` | ResourceQuota `secrets`. |
+| `envQuota.ingresses` | `"5"` | ResourceQuota `count/ingresses.networking.k8s.io`. |
 
 A DependencyClass can set its own `maxEnvironments` on top of the cluster-wide cap (see [dependencies.md](dependencies.md)).
 

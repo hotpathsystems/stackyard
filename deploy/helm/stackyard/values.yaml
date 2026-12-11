@@ -120,6 +120,7 @@ envQuota:
   requestsCpu: "8"
   requestsMemory: 16Gi
   secrets: "100"
+  ingresses: "5"
 
 leaderElection:
   # Required when replicas > 1.

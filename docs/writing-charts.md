@@ -229,7 +229,7 @@ Every workload namespace has these limits. The quota values marked with an aster
 | PersistentVolumeClaims | 20 |
 | Services of type LoadBalancer | 0 |
 | Services of type NodePort | 0 |
-| Ingresses | 5 |
+| Ingresses | 5 (*) |
 
 The `LimitRange` `stackyard-defaults` fills in values for any container that does not set them:
 
