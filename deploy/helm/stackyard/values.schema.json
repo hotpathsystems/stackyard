@@ -103,7 +103,8 @@
         "pods": {"type": "string", "minLength": 1},
         "requestsCpu": {"type": "string", "minLength": 1},
         "requestsMemory": {"type": "string", "minLength": 1},
-        "secrets": {"type": "string", "minLength": 1}
+        "secrets": {"type": "string", "minLength": 1},
+        "ingresses": {"type": "string", "minLength": 1}
       }
     },
     "leaderElection": {

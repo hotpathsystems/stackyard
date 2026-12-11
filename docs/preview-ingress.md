@@ -131,7 +131,7 @@ spec:
 
 The chart needs no `tls` block for the wildcard certificate the controller serves. If your controller needs one, its hosts must be the preview host, as the fence requires.
 
-Each environment may have up to five Ingresses. The `count/ingresses.networking.k8s.io` quota is fixed at 5.
+Each environment may have up to five Ingresses by default. The platform admin can change the `count/ingresses.networking.k8s.io` quota with `envQuota.ingresses`, for example for apps that create one Ingress per game server or per replica at runtime.
 
 ## Subdomains
 
