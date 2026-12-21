@@ -4,7 +4,7 @@
 
 ## Prerequisites
 
-- **Go**: the version in the `go` line of [go.mod](go.mod) (currently 1.27.4). Tools such as `controller-gen` and `setup-envtest` are pinned in the `tool` block of `go.mod` and run with `go tool`.
+- **Go**: the version in the `go` line of [go.mod](go.mod) (currently 1.27.5). Tools such as `controller-gen` and `setup-envtest` are pinned in the `tool` block of `go.mod` and run with `go tool`.
 - **Task**: runs the dev commands in [Taskfile.yml](Taskfile.yml). See [Task's installation guide](https://taskfile.dev/installation/), or install the version CI uses with Go: `go install github.com/go-task/task/v3/cmd/task@v3.54.0`.
 - **gcc**: `task test` runs the race detector, which needs a C compiler.
 - **Docker**: builds the manager image (`task docker-build`) and the e2e images.
