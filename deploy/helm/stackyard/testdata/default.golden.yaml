@@ -2082,6 +2082,7 @@ spec:
             - "--env-quota-requests-cpu=8"
             - "--env-quota-requests-memory=16Gi"
             - "--env-quota-secrets=100"
+            - "--env-quota-ingresses=5"
           env:
             - name: GOMEMLIMIT
               value: "230MiB"

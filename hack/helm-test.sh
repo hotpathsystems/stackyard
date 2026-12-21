@@ -185,9 +185,10 @@ out=$(tpl --set 'chartUrlPrefixes={https://charts.example.com/a/,https://charts.
 check "chartUrlPrefixes joined" has '"--chart-url-prefix=https://charts.example.com/a/,https://charts.example.com/b/"' <<<"$out"
 refused "non-https chart URL prefix refused" "chartUrlPrefixes" --set 'chartUrlPrefixes={http://charts.example.com/}'
 
-out=$(tpl --set 'registry.allowedRegistries={ghcr.io,example.com}' --set maxEnvironments=7 --set replicas=1 --set leaderElection.enabled=false --set goMemLimit=)
+out=$(tpl --set 'registry.allowedRegistries={ghcr.io,example.com}' --set maxEnvironments=7 --set-string envQuota.ingresses=12 --set replicas=1 --set leaderElection.enabled=false --set goMemLimit=)
 check "allowedRegistries joined" has '--allowed-registries=ghcr.io,example.com' <<<"$out"
 check "maxEnvironments flag" has '--max-environments=7' <<<"$out"
+check "envQuota.ingresses flag" has '--env-quota-ingresses=12' <<<"$out"
 check "leaderElection=false drops the flag" lacks '--leader-elect' <<<"$out"
 check "empty goMemLimit drops GOMEMLIMIT" lacks GOMEMLIMIT <<<"$out"
 

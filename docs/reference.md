@@ -265,6 +265,7 @@ You normally set these through Helm values, not flags. The chart's `extraArgs` v
 | `--env-quota-requests-cpu` | `8` | `envQuota.requestsCpu` | `"8"` |
 | `--env-quota-requests-memory` | `16Gi` | `envQuota.requestsMemory` | `16Gi` |
 | `--env-quota-secrets` | `100` | `envQuota.secrets` | `"100"` |
+| `--env-quota-ingresses` | `5` | `envQuota.ingresses` | `"5"` |
 | `--preview-domain` | empty (previews off) | `preview.domain` | `""` |
 | `--preview-ingress-class` | empty | `preview.ingressClass` | `""` |
 | `--preview-ingress-annotations` | empty | `preview.ingressAnnotations` | `[]` |

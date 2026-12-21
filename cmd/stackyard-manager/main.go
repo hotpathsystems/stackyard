@@ -295,6 +295,7 @@ func run() error {
 		allowedRegs   = flag.String("allowed-registries", "ghcr.io,docker.io,index.docker.io,registry.k8s.io,quay.io,gcr.io", "comma-separated registry hosts images may be looked up on")
 		registryAuth  = flag.String("registry-auth-file", "", "Docker config JSON with registry credentials (optional; anonymous otherwise)")
 		quotaSecrets  = flag.String("env-quota-secrets", "100", "ResourceQuota count/secrets per environment namespace")
+		quotaIngress  = flag.String("env-quota-ingresses", "5", "ResourceQuota count/ingresses.networking.k8s.io per environment namespace")
 		maxEnvs       = flag.Int("max-environments", controller.DefaultMaxEnvironments, "maximum Environments across all namespaces; later ones report CapacityExceeded")
 		depTimeout    = flag.Duration("dependency-timeout", postgres.DefaultTimeout, "how long a dependency may take to provision before DependenciesReady reports DependencyFailed")
 	)
@@ -332,6 +333,7 @@ func run() error {
 	for name, v := range map[corev1.ResourceName]string{
 		corev1.ResourcePods: *quotaPods, corev1.ResourceRequestsCPU: *quotaCPU,
 		corev1.ResourceRequestsMemory: *quotaMemory, "count/secrets": *quotaSecrets,
+		"count/ingresses.networking.k8s.io": *quotaIngress,
 	} {
 		q, err := resource.ParseQuantity(v)
 		if err != nil {
