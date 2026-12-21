@@ -9,6 +9,11 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: docker
-    directory: /
+    # Both Dockerfiles pin the Go image; bump them in one PR so the e2e
+    # fakegithub image never lags the go line in go.mod.
+    directories: [/, /test/e2e/fakegithub]
     schedule:
       interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
