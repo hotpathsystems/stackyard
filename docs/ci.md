@@ -62,14 +62,15 @@ Triggers and guards:
 
 Concurrency:
 
-- The job's group is `preview-<PR number>`, with `cancel-in-progress: true`. A newer push, or a delete for the same pull request, cancels a create that is still waiting.
+- The job's group is `preview-<PR number>`. A newer push, or a delete for the same pull request, cancels a create that is still waiting.
+- `cancel-in-progress` is true only on a run's first attempt. A re-run waits for the running job instead of cancelling it, so re-running an old run cannot cancel the run for the current head.
 
 Steps:
 
 1. **Checkout** the pull request's head commit, so the manifest comes from the commit under review.
 2. **Configure cluster access** writes the `STACKYARD_KUBECONFIG` secret to a temporary file and points `KUBECONFIG` at it. Replace this step with your cloud's OIDC login if you do not want a stored credential.
 3. **Deploy**:
-   - It re-checks the pull request through the API. A queued run carries the labels from the event that queued it, so this stops the run if the pull request was closed or unlabelled in the meantime.
+   - It re-checks the pull request through the API. A queued or re-run event carries the pull request as it was when the event fired, so the step stops if the pull request has since been closed or unlabelled, or if its head is no longer `${SHA}`. Re-running an old run therefore does not roll the preview back to an old commit.
    - It substitutes `${PR}` and `${SHA}`, then applies the manifest.
    - It waits up to 15 minutes, polling every 10 seconds, until `Ready` is `True` and its `observedGeneration` matches `metadata.generation`.
    - It writes the workload namespace to the job summary.
@@ -92,7 +93,8 @@ Copy to `.github/workflows/preview-delete.yml`.
 - It runs on `closed` and `unlabeled` events.
 - On `closed`, it deletes only if the pull request still has the `preview` label. Removing the label already deleted the Environment, so this avoids a second delete.
 - On `unlabeled`, it deletes only when the label removed is `preview`.
-- It uses the same concurrency group as the create workflow, so a delete cancels a create that is still waiting.
+- It uses the same concurrency group as the create workflow, so a delete cancels a create that is still waiting. As in the create workflow, a re-run waits instead of cancelling.
+- Before deleting, it re-checks the pull request through the API. If the pull request is open and labelled `preview` again, for example when an old `unlabeled` run is re-run after the label was added back, it keeps the preview and exits. `permissions` is `contents: read` and `pull-requests: read` for this check.
 - It runs `kubectl delete -f ... --ignore-not-found --wait=false`. If nothing was deleted, for example because the TTL already removed the Environment, it prints a warning instead of failing.
 
 ### `ci-rbac.yaml`
