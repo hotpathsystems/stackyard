@@ -4,6 +4,16 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # The k8s.io modules only build at one shared version, so bump them in one PR.
+    groups:
+      kubernetes:
+        patterns: ["k8s.io/*", "sigs.k8s.io/*"]
+    # A k8s.io minor needs a controller-runtime built for it (0.38 broke the
+    # build against controller-runtime 0.25). Those minors arrive through the
+    # controller-runtime bump instead.
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
