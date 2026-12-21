@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/banner.svg" alt="stackyard: isolated, short-lived environments for multi-repo systems on Kubernetes" width="100%"></p>
+
 # stackyard
 
 stackyard gives every branch or pull request its own preview environment. An **Environment** is a namespace holding the app's Helm charts, rendered at exact git commits, with images pinned by digest and any dependencies such as a PostgreSQL database provisioned for it. Environments expire on a TTL and are torn down completely, dependencies included. You drive it with plain `kubectl`.
