@@ -107,17 +107,51 @@ jobs:
           version: ${{ env.TASK_VERSION }}
       - run: task e2e # kind, helm and kubectl ship on ubuntu-latest
 
-  # The release builds both platforms; build them here too so a break shows on the PR.
+  # The release builds both platforms; build them here too so a break shows on
+  # the PR. Pushes on main publish :main and :sha-<commit>.
   image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push on main only
+      id-token: write # keyless cosign signing, main only
+    # A slower run for an older commit must not move :main back.
+    concurrency:
+      group: image-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      IMAGE: ghcr.io/hotpathsystems/stackyard
+      PUSH: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Same build as release.yml. On main it is pushed by digest, signed, then
+      # tagged :main and :sha-<commit>; PRs only build.
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: false
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }}
+          sbom: ${{ env.PUSH }}
+          provenance: ${{ env.PUSH == 'true' && 'mode=max' || 'false' }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          annotations: index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - if: env.PUSH == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign and tag the main image
+        if: env.PUSH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE@$DIGEST"
+          docker buildx imagetools create -t "$IMAGE:main" -t "$IMAGE:sha-$GITHUB_SHA" "$IMAGE@$DIGEST"
 
   govulncheck:
     runs-on: ubuntu-latest
