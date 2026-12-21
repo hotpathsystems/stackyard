@@ -272,6 +272,17 @@ cosign verify \
 
 Replace `<image-digest>` and `<chart-digest>` with the `sha256:` values from the release notes.
 
+### Image tags
+
+| Tag | Points at |
+|---|---|
+| `vX.Y.Z` | That release. Never moves. |
+| `latest` | The newest stable release (not a `-pre`). |
+| `main` | The newest commit on `main`. Unreleased; for trying a fix before it ships. |
+| `sha-<commit>` | That commit on `main` (40 hex characters). Never moves. |
+
+`main` and `sha-<commit>` images are signed by `ci.yml`, not `release.yml`, so the commands above reject them. To verify one, use the identity `'^https://github.com/hotpathsystems/stackyard/\.github/workflows/ci\.yml@refs/heads/main$'`. The chart is published by releases only; to run a `main` image, override `image.digest` on a released chart with that image's digest (a released chart sets one, and it wins over `image.tag`).
+
 ## Upgrade
 
 ```sh

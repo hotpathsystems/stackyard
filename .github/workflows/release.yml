@@ -4,7 +4,8 @@ name: release
 # vX.Y.Z-pre. Once its checks pass it creates the tag at the run's commit, so a
 # version is used once, then publishes, in order:
 #   1. the multi-arch manager image to GHCR, with SBOM and provenance attached
-#      and a keyless cosign signature on its digest;
+#      and a keyless cosign signature on its digest, tagged vX.Y.Z (and :latest
+#      unless it is a -pre);
 #   2. the Helm chart, packaged with image.digest set to that digest, to
 #      oci://ghcr.io/hotpathsystems/charts (also cosign-signed);
 #   3. a GitHub release for the tag.
@@ -100,7 +101,12 @@ jobs:
       - name: Tag the signed digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: docker buildx imagetools create -t "$IMAGE:$TAG" "$IMAGE@$DIGEST"
+        # :latest follows stable releases only, never a -pre.
+        # ponytail: assumes one release line; a patch to an older minor would move :latest back.
+        run: |
+          tags=(-t "$IMAGE:$TAG")
+          [[ "$TAG" == *-* ]] || tags+=(-t "$IMAGE:latest")
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST"
 
   chart:
     needs: image
